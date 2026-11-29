@@ -42,13 +42,21 @@ jobs:
             "$RUNNER_TEMP/banner-${test}-test"
           done
       - name: Install native RootHide toolchain
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           brew install dpkg ldid xz
           git clone --recursive --depth 1 --shallow-submodules https://github.com/roothide/theos.git "$RUNNER_TEMP/theos"
           cd "$RUNNER_TEMP/theos"
           git checkout 958fea4f779943505b15b93c88bb4db8d97b346d
           git submodule update --init --recursive --depth 1
-          THEOS="$RUNNER_TEMP/theos" "$RUNNER_TEMP/theos/bin/install-sdk" latest
+          for attempt in 1 2 3 4; do
+            if THEOS="$RUNNER_TEMP/theos" GITHUB_TOKEN="$GITHUB_TOKEN" "$RUNNER_TEMP/theos/bin/install-sdk" latest; then
+              break
+            fi
+            if [ "$attempt" = 4 ]; then exit 1; fi
+            sleep $((attempt * 20))
+          done
       - name: Compile integrated Theseus shader resource
         run: python3 tools/prepare-switch-resources.py "$RUNNER_TEMP/switch-resources"
       - name: Build real RootHide arm64e package
