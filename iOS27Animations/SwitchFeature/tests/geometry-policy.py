@@ -9,9 +9,11 @@ assert 'center.x -= source.transform.tx;' in native
 assert 'center.y -= source.transform.ty;' in native
 assert 'source.hidden || CGRectIsEmpty(source.bounds)' in native
 sync=native.split('void NGSyncSwitchGeometry(UISwitch *source) {',1)[1].split('\nvoid NGRefreshSwitch',1)[0]
-assert 'NGIsClock()' in sync and 'binding.refreshing' in sync
-assert 'binding.overlay.superview != parent' in sync
-assert 'NGApplySwitchGeometry(source, binding, parent)' in sync
+assert 'NGIsClock()' in sync and 'NGScheduleRefresh(source)' in sync
+body=native.split('static void NGPerformRefresh(UISwitch *source) {',1)[1].split('\nvoid ',1)[0]
+assert 'binding.refreshing' in body and '!source.window' in body
+assert 'binding.overlay.superview != parent' in body
+assert 'NGApplySwitchGeometry(source, binding, parent)' in body
 assert 'NGScheduleSwitchSync' not in sync and 'resetForClockReuse' not in sync and 'NGSwitchBinding new' not in sync
 for name,selector in [('Frame','Frame'),('Bounds','Bounds'),('Center','Center'),('Transform','Transform')]:
     assert f'@selector(set{selector}:),(IMP)NGSwitch{name}' in hooks

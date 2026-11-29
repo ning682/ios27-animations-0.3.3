@@ -44,6 +44,7 @@ static void NGScheduleSwitchSyncAfter(UISwitch *source, NSTimeInterval delay);
 @property(nonatomic) BOOL modifyingNative;
 @property(nonatomic) BOOL syncScheduled;
 @property(nonatomic) BOOL refreshing;
+@property(nonatomic) BOOL refreshScheduled;
 @property(nonatomic) BOOL enabledKnown;
 @property(nonatomic) BOOL mirroredEnabled;
 @property(nonatomic) NSUInteger clockResetVersion;
@@ -295,18 +296,34 @@ static void NGApplySwitchGeometry(UISwitch *source, NGSwitchBinding *binding, UI
     if (binding.overlay.hidden != hidden) binding.overlay.hidden = hidden;
 }
 
+static void NGPerformRefresh(UISwitch *source);
+
+// Never mutate the host's view tree from inside a UIKit layout pass: a
+// specifier reload can lay out the same switch many times per turn, and
+// inserting or re-framing a sibling there feeds the layout engine back into
+// itself. Coalesce to one refresh per runloop turn instead.
+static void NGScheduleRefresh(UISwitch *source) {
+    NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
+    if (!binding || binding.refreshScheduled) return;
+    binding.refreshScheduled = YES;
+    __weak UISwitch *weakSource = source;
+    __weak NGSwitchBinding *weakBinding = binding;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NGSwitchBinding *expected = weakBinding;
+        if (expected) expected.refreshScheduled = NO;
+        UISwitch *current = weakSource;
+        if (!current || !expected || objc_getAssociatedObject(current, &kNGBindingKey) != expected) return;
+        NGPerformRefresh(current);
+    });
+}
+
 void NGSyncSwitchGeometry(UISwitch *source) {
     if (NGIsQQSwitchHost()) { NGQQRefreshSwitch(source); return; }
     // Clock already has transaction-specific layout and replay handling.
     // Leave that proven path unchanged in this targeted fix.
     if (!NSThread.isMainThread || NGIsClock() || !NGSwitchFeatureEnabled()) return;
-    NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
-    UIView *parent = source.superview;
-    if (!binding || binding.refreshing || !parent || !source.window || binding.overlay.superview != parent) return;
-    binding.refreshing = YES;
-    @try {
-        NGWithoutAnimation(^{ NGApplySwitchGeometry(source, binding, parent); });
-    } @finally { binding.refreshing = NO; }
+    if (!source.window) { NGScheduleRefresh(source); return; }
+    NGScheduleRefresh(source);
 }
 
 void NGRefreshSwitch(UISwitch *source) {
@@ -328,6 +345,12 @@ void NGRefreshSwitch(UISwitch *source) {
         binding.overlay.clipsToBounds = NO;
         objc_setAssociatedObject(source,&kNGBindingKey,binding,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [NGBoundSwitches() addObject:source];
+    }
+    if (!NGIsClock()) {
+        // First binding also goes through the coalesced path so nothing is
+        // inserted while the host is mid-layout.
+        NGScheduleRefresh(source);
+        return;
     }
     if (binding.refreshing) return;
     binding.refreshing = YES;
@@ -356,6 +379,29 @@ void NGRefreshSwitch(UISwitch *source) {
     } @finally { binding.refreshing = NO; binding.modifyingNative = NO; }
     if (newlyBound || (NGIsClock() && parentChanged)) NGApplySwitchState(source, binding);
     else NGScheduleSwitchSync(source);
+}
+
+// The deferred, non-Clock half of a refresh. Runs after the host's layout
+// transaction has finished, so touching overlay geometry cannot re-enter it.
+static void NGPerformRefresh(UISwitch *source) {
+    if (!NSThread.isMainThread || !NGSwitchFeatureEnabled()) { NGRemoveSwitch(source); return; }
+    NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
+    if (!binding || binding.refreshing) return;
+    if (!source.superview || !source.window || CGRectIsEmpty(source.bounds) || !binding.overlay) { NGRemoveSwitch(source); return; }
+    binding.refreshing = YES;
+    UIView *parent = source.superview;
+    @try {
+        NGWithoutAnimation(^{
+            if (binding.overlay.superview != parent) { [binding.overlay removeFromSuperview]; [parent insertSubview:binding.overlay aboveSubview:source]; }
+            NGApplySwitchGeometry(source, binding, parent);
+            if (binding.overlay.userInteractionEnabled != source.userInteractionEnabled) binding.overlay.userInteractionEnabled = source.userInteractionEnabled;
+            binding.modifyingNative = YES;
+            if (source.alpha != 0) source.alpha = 0;
+            if (source.isAccessibilityElement) source.isAccessibilityElement = NO;
+            binding.modifyingNative = NO;
+        });
+    } @finally { binding.refreshing = NO; binding.modifyingNative = NO; }
+    NGApplySwitchState(source, binding);
 }
 
 BOOL NGHandleSwitchAlpha(UISwitch *source, CGFloat alpha) {
