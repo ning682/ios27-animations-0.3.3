@@ -7,7 +7,7 @@
   "Vendor/Theseus/Sources/Theseus/Rendering/TheseusRenderer.swift": {
     "upstream_sha256": "cba7c8ff8ef15c2db1b2230980f0bd07a7e9eda45cf482765cd7eb23a7a505fa",
     "reason": "Retain existing lifecycle and GPU wait behavior; duplicate immediate/display-link submissions are guarded per refresh slot.",
-    "patched_sha256": "c193ad5166f8318998819b8a0cf664d3d7f4809e7598358cd3465fa040408731"
+    "patched_sha256": "c7020b09969d18afea7531775d0cdf85939fff97cc3bb0cd4cbbfb559f1ae9fc"
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/BackgroundCaptureDraw.swift": {
     "upstream_sha256": "adc48d72a6dd63fca5285e19b6d575a540254c3a756e1d9735b885b8f3614465",

@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     control = run("dpkg-deb", "-f", str(package))
     fields = dict(line.split(": ", 1) for line in control.splitlines() if ": " in line)
     assert fields["Package"] == "com.ning.ios2627anims", fields
-    assert fields["Version"] == "0.3.2" and fields["Architecture"] == "iphoneos-arm64", fields
+    assert fields["Version"] == "0.3.4" and fields["Architecture"] == "iphoneos-arm64", fields
     assert fields["Author"] == fields["Maintainer"] == "Ning", fields
     assert fields["Name"] == "iOS 27 动画" and "Icon" not in fields, fields
     assert package.name == f"{fields['Package']}_{fields['Version']}_{fields['Architecture']}.deb"

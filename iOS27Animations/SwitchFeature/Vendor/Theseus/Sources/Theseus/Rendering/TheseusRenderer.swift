@@ -183,8 +183,12 @@ final class TheseusRenderer: NSObject {
         displayLink = nil
         isRendering = false
 
-        waitForGPUCompletion()
-        markAllFramesCompleted()
+        if Thread.isMainThread {
+            drainGPUWithoutBlocking()
+        } else {
+            waitForGPUCompletion()
+            markAllFramesCompleted()
+        }
 
         isShuttingDown = false
         if scheduleCleanup { scheduleIdleCleanup() }
@@ -229,6 +233,18 @@ final class TheseusRenderer: NSObject {
         if let flushBuffer = context.commandQueue.makeCommandBuffer() {
             flushBuffer.commit()
             flushBuffer.waitUntilCompleted()
+        }
+    }
+
+    /// Teardown can run on the main thread (cell dealloc, view leaving the
+    /// window). Blocking there for the GPU freezes the page, so just commit an
+    /// empty drain buffer and let its completion handler settle the counters.
+    private func drainGPUWithoutBlocking() {
+        guard frameCounter > lastCompletedFrame else { return }
+        guard let flushBuffer = context.commandQueue.makeCommandBuffer() else { return }
+        flushBuffer.commit()
+        flushBuffer.addCompletedHandler { [weak self] _ in
+            self?.markAllFramesCompleted()
         }
     }
 
