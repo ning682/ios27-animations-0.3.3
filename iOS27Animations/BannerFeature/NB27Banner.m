@@ -259,8 +259,15 @@ static void NB27AnimateEntrance(NB27Session *s,UIView *card) {
  if(!s)return;if(!NB27Enabled()){NB27End(s);return;}
  NB27RemoveCardAnimations(card);if(!s.active)return;s.card=card;
  NB27CompactNoteEntrance(card);
+ // Use the virtual clock-line geometry captured before the system transition.
+ // It is derived from the live status-time view and does not depend on whether
+ // the compact-line overlay is currently visible.
+ if(!s.timeAnchor.valid) s.timeAnchor=NB27CompactPrepareTimeAnchor(card);
  if(!NB27MeasureCompactOrigin(s,card)){NB27End(s);return;}
- if(s.delayedEntrance&&!s.motionOriginReady) { NB27End(s);return; }
+ if(!s.motionOriginReady) {
+  NB27Diagnostic(@"entrance-fallback",@"clock-line origin unavailable; refusing guessed banner position");
+  NB27End(s);return;
+ }
  if(s.delayedEntrance) {
   [CATransaction begin];[CATransaction setDisableActions:YES];card.layer.opacity=s.savedEntranceOpacity;[CATransaction commit];
   s.delayedEntrance=NO;
@@ -589,11 +596,18 @@ static void NB27AnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransi
  NB27Session *outgoing=exit?NB27PrepareExit(animator,context,from,-1):nil;
  NB27Session *incoming=nil;
  if(entrance) {
-  NB27ClearController(to);NB27RemoveCardAnimations(card);incoming=NB27NewSession(to);
-  incoming.timeAnchor=NB27CompactPrepareTimeAnchor(context.containerView);
-  incoming.deadline=CACurrentMediaTime()+NB27ScaledDuration(incoming.transitionScale)+.15;
-  NB27GuardPath(incoming,NB27Root(context,to,YES),context.containerView);
-  NB27GuardPath(incoming,card,context.containerView);
+  NB27CompactAnchor anchor=NB27CompactPrepareTimeAnchor(context.containerView);
+  if(!anchor.valid) {
+   // Do not neutralize the system's entrance if we cannot measure the exact
+   // clock-line origin. A guessed start point is worse than native animation.
+   entrance=NO;
+  } else {
+   NB27ClearController(to);NB27RemoveCardAnimations(card);incoming=NB27NewSession(to);
+   incoming.timeAnchor=anchor;
+   incoming.deadline=CACurrentMediaTime()+NB27ScaledDuration(incoming.transitionScale)+.15;
+   NB27GuardPath(incoming,NB27Root(context,to,YES),context.containerView);
+   NB27GuardPath(incoming,card,context.containerView);
+  }
  }
  NB27OriginalAnimate(animator,cmd,context);
  if(context.transitionWasCancelled){NB27End(incoming);NB27End(outgoing);return;}
