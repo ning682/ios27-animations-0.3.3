@@ -85,6 +85,7 @@ public final class DisplayLinkDriver {
     private let lock = NSRecursiveLock()
     private var currentFrameRate: Int = 0
     private var nextSequence: Int = 0
+    private(set) var currentTickTimestamp: CFTimeInterval?
 
     private init() {}
 
@@ -186,6 +187,8 @@ public final class DisplayLinkDriver {
         lock.unlock()
 
         let timestamp = displayLink.timestamp
+        currentTickTimestamp = timestamp
+        defer { currentTickTimestamp = nil }
         // Half a frame of slack so jitter never starves a subscriber at the display rate.
         let slack = displayLink.duration * 0.5
 

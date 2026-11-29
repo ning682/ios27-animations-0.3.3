@@ -23,6 +23,13 @@ assert renderer.count('generation: poolGeneration') >= 3
 assert 'if !submitted, let captured = capturedSurface' in renderer
 assert 'max(_lastCompletedFrame, newValue)' in renderer
 assert 'maxFramesInFlight: UInt64 = 3' in renderer
+assert 'lastRenderedDisplayTimestamp' in renderer and 'currentTickTimestamp' in renderer
+view = (root / 'Vendor/Theseus/Sources/Theseus/Core/TheseusView.swift').read_text()
+assert 'guard sourceView !== view else { return }' in renderer
+assert 'maxCachedSizes = 3' in (render / 'BackgroundCaptureDraw.swift').read_text()
+assert 'maxCachedBytes = 32 * 1024 * 1024' in (render / 'BackgroundCaptureDraw.swift').read_text()
+assert 'resources.first(where: { $0.width == width && $0.height == height })' in (render / 'BackgroundCaptureDraw.swift').read_text()
+assert 'capture.textureIndex = (capture.textureIndex + 1) % capture.textures.count' in (render / 'BackgroundCaptureDraw.swift').read_text()
 for operation in ('texturePool.drain()', 'viewLayerCapture?.invalidate()',
                   'backgroundCaptureDraw?.invalidate()', 'itemLayerTextures.removeAll()',
                   'blurKernelCalculator.invalidateCache()', 'frostCoarseKernel.invalidateCache()',

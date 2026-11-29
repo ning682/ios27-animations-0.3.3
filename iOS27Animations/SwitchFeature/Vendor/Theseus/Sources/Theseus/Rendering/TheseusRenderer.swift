@@ -35,6 +35,7 @@ final class TheseusRenderer: NSObject {
     private let frostFillKernel: BlurKernelCalculator
 
     private var displayLink: DisplayLinkDriver.Link?
+    private var lastRenderedDisplayTimestamp: CFTimeInterval?
     private(set) var isRendering: Bool = false
     private static let idleCacheGrace: TimeInterval = 3
     private var idleCleanup: DispatchWorkItem?
@@ -246,6 +247,7 @@ final class TheseusRenderer: NSObject {
     }
 
     func updateSourceView(_ view: UIView?) {
+        guard sourceView !== view else { return }
         sourceView = view
         viewLayerCapture?.invalidate()
         backgroundCaptureDraw?.invalidate()
@@ -281,6 +283,8 @@ final class TheseusRenderer: NSObject {
     private func render() {
         guard !isShuttingDown else { return }
         if hostView?.isHidden == true { return }
+        let tick = DisplayLinkDriver.shared.currentTickTimestamp
+        if let tick = tick, lastRenderedDisplayTimestamp == tick { return }
         guard shouldRender() else { return }
 
         let framesInFlight = frameCounter - lastCompletedFrame
@@ -304,6 +308,7 @@ final class TheseusRenderer: NSObject {
         }
 
         needsRender = false
+        if let tick = tick { lastRenderedDisplayTimestamp = tick }
     }
 
     private func shouldRender() -> Bool {
