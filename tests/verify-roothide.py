@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory() as tmp:
     control=run('dpkg-deb','-f',str(p))
     fields=dict(x.split(': ',1) for x in control.splitlines() if ': ' in x)
     assert fields['Architecture']=='iphoneos-arm64e',fields
-    assert fields['Version']=='0.3.7',fields
+    assert fields['Version']=='0.3.9',fields
     assert fields['Author']=='Ning',fields
     assert fields['Maintainer']=='Ning',fields
     assert fields['Package']=='com.ning.ios2627anims',fields

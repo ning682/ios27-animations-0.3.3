@@ -1,4 +1,4 @@
-name: iOS 27 Animations 0.3.6 arm64 + 0.3.7 arm64e
+name: iOS 27 Animations 0.3.8 arm64 + 0.3.9 arm64e
 on:
   workflow_dispatch:
 permissions:

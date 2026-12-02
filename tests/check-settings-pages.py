@@ -26,6 +26,14 @@ assert [x['key'] for x in app_rows if 'key' in x]==['AppAnimations','OpenSpeed',
 assert {x['key'] for x in main if 'key' in x}=={'Enabled','LiquidSwitchEnabled','BannerAnimationEnabled','KeyboardGlassEnabled'}
 assert sum(x.get('cell')=='PSSwitchCell' and x.get('key')=='BannerAnimationEnabled' for x in main)==1
 assert (root/'iOS27Animations/Makefile').read_text().count('$(BANNER_DIR)/NB27Banner.m')==1
+# Every settings page posts the slash notification; the banner must listen to
+# that exact name or slider changes only apply after a respring.
+banner_src=(root/'iOS27Animations/BannerFeature/NB27Banner.m').read_text()
+assert 'notify_register_dispatch("com.ning.ios2627anims/changed"' in banner_src
+for page in pages.values():
+    for item in page['items']:
+        if item.get('PostNotification'):
+            assert item['PostNotification'] in ('com.ning.ios2627anims/changed','com.ning.keyboardglass/ReloadPrefs')
 assert not list((root/'iOS27Animations').glob('**/NB27*.dylib'))
 assert not (res/'en.lproj').exists() and not (res/'ru.lproj').exists()
 assert sum(x.get('label')=='Keyboard Glass' and x.get('plist')=='KeyboardGlass' for x in links)==1

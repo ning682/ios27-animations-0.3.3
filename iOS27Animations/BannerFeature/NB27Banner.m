@@ -834,8 +834,12 @@ __attribute__((constructor)) static void NB27Initialize(void) {
   if(version.majorVersion<15||version.majorVersion>=18)return;
   dispatch_async(dispatch_get_main_queue(),^{
    NB27Sessions=[NSHashTable weakObjectsHashTable];NB27Reload();NB27Install();
-   static int token=-1,originalToken=-1;
-   notify_register_dispatch("com.ning.ios2627anims.changed",&token,dispatch_get_main_queue(),^(int t){(void)t;NB27Reload();});
+   static int token=-1,legacyToken=-1,originalToken=-1;
+   // The settings bundle posts the slash name; every other consumer in this
+   // project already listens to it. Keep the dotted alias for older builds so
+   // a slider change applies immediately instead of only after a respring.
+   notify_register_dispatch("com.ning.ios2627anims/changed",&token,dispatch_get_main_queue(),^(int t){(void)t;NB27Reload();});
+   notify_register_dispatch("com.ning.ios2627anims.changed",&legacyToken,dispatch_get_main_queue(),^(int t){(void)t;NB27Reload();});
    notify_register_dispatch("com.wkk.glasssuitex.preferences.changed",&originalToken,dispatch_get_main_queue(),^(int t){(void)t;NB27Reload();});
    [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification
     object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){(void)note;NB27Reload();}];
