@@ -32,7 +32,11 @@ s=(P/'iOS27Animations/KeyboardGlass/KeyboardBackground.m').read_text()
 assert 'NGBlurMaterial(' not in s and 'UIImageView' not in s and 'host.effect=' not in s
 assert 'NSClassFromString(@"CABackdropLayer")' in s and '@"gaussianBlur"' in s
 assert 'layer.filters=@[filter]' in s and 'layer.filters=state.nativeFilters' in s
-assert 'NGGaussianRadius=28.0*NGNumber(NGCopyPreference(@"GaussianBlurStrength")' in s
+assert 'NGGaussianRadius=42.0*NGNumber(NGCopyPreference(@"GaussianBlurStrength")' in s
+assert 'NGDrawOutline(values)' in s and 'NGDrawGlass(' not in s
+assert 'if (layer.mask && layer.mask!=state.contourMask) return;' in s
+assert 'layer.mask==state.contourMask) layer.mask=nil;' in s
+assert 'NGApplyContour(host,layer,state);' in s
 assert not (P/'iOS27Animations/KeyboardGlass/BackgroundBlur.h').exists()
 assert 'static void NGInstallBackdropHook(void)' in s and s.count('NGInstallBackdropHook();')>=2
 assert 'static BOOL installed=NO' in s
@@ -43,6 +47,6 @@ expected_arch = 'arm64' if os.environ.get('PACKAGE_SCHEME') == 'rootless' else '
 assert 'TARGET := iphone:clang:latest:16.0' in mk and f'ARCHS = {expected_arch}' in mk
 assert 'NGApplyConfigAccessProfile("KeyboardGlass_ReadConfig")' in (P/'iOS27Animations/KeyboardGlass/GlassPreferences.h').read_text()
 root=plistlib.loads((P/'iOS27Animations/Prefs/Resources/KeyboardGlass.plist').read_bytes())['items']
-assert next(v for v in root if v.get('key')=='GaussianBlurStrength')['default'] == 0.5
+assert next(v for v in root if v.get('key')=='GaussianBlurStrength')['default'] == 50
 assert not any(v.get('key') in ('BlurEnabled','BlurStrength','Skin','MaterialBlurEnabled','MaterialBlurStrength') for v in root)
 print('PASS: existing compositor backdrop Gaussian, no skin rendering; iOS16 minimum, distinct rootless/RootHide architecture, paths and read policies. Device behavior not yet verified.')

@@ -18,7 +18,7 @@ jobs:
         env:
           PACKAGE_SCHEME: roothide
           PACKAGE_ARCH: iphoneos-arm64e
-          PACKAGE_VERSION: 0.3.11
+          PACKAGE_VERSION: 0.3.13
           EXPECTED_ARCHS: arm64e
         run: |
           python3 tests/check-localization.py
@@ -81,7 +81,7 @@ jobs:
           strip -x "$PREFS_BIN"
           codesign --force --deep --sign - "$STAGE"
           codesign --force --sign - "$DYLIB"
-          make -C iOS27Animations before-package internal-package after-package PACKAGE_VERSION='0.3.11' TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
+          make -C iOS27Animations before-package internal-package after-package PACKAGE_VERSION='0.3.13' TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
       - name: Verify final deb and code signatures
         run: |
           for PACKAGE in iOS27Animations/packages/*.deb; do
@@ -94,7 +94,7 @@ jobs:
       - name: Upload package and verification
         uses: actions/upload-artifact@v4
         with:
-          name: iOS27Animations-0.3.11-arm64e-roothide
+          name: iOS27Animations-0.3.13-arm64e-roothide
           path: |
             iOS27Animations/packages/*.deb
             iOS27Animations/packages/*.json

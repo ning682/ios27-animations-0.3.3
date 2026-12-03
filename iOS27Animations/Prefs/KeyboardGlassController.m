@@ -1,54 +1,7 @@
-#import <UIKit/UIKit.h>
-#import <Preferences/PSListController.h>
-#import <Preferences/PSSpecifier.h>
-#import "CG27PageController.h"
 #import "KeyboardGlassPageController.h"
 #import "../KeyboardGlass/GlassPreferences.h"
-#import "NGGlassSliderCell.h"
 #import <CoreFoundation/CoreFoundation.h>
 @implementation CG27KeyboardGlassController
-- (NSBundle *)bundle {
-    return [NSBundle bundleForClass:CG27KeyboardGlassController.class];
-}
-- (void)setSpecifiers:(NSMutableArray *)rows {
-    if (self.ngLoading) { [super setSpecifiers:rows]; return; }
-    self.ngLoading=YES;
-    @try {
-        self.ngSpecifiers=rows;
-        [super setSpecifiers:rows];
-    } @finally { self.ngLoading=NO; }
-}
-- (NSArray *)specifiers {
-    if (!self.ngSpecifiers && !self.ngLoading) {
-        self.ngLoading = YES;
-        @try {
-            NSBundle *bundle = [self bundle];
-            NSString *path = [bundle pathForResource:@"KeyboardGlass" ofType:@"plist"];
-            NSMutableArray *rows;
-            if ([self respondsToSelector:@selector(loadSpecifiersFromPlistName:target:bundle:)]) {
-                rows = [[self loadSpecifiersFromPlistName:@"KeyboardGlass" target:self bundle:bundle] mutableCopy];
-            } else {
-                rows = [[self loadSpecifiersFromPlistName:@"KeyboardGlass" target:self] mutableCopy];
-            }
-            // Keep the inherited specifier/group bookkeeping synchronized with
-            // our cache through the framework setter, without guessing ivar offsets.
-            self.ngSpecifiers = rows;
-            [super setSpecifiers:rows];
-            NSString *report = [NSString stringWithFormat:@"[KeyboardGlass Settings] time=%@ bundle=%@ Root=%@ parsed=%lu stored=%lu groups=%ld\n",
-                NSDate.date, bundle.bundlePath, path, (unsigned long)rows.count,
-                (unsigned long)[super specifiers].count, (long)[super numberOfGroups]];
-            NSLog(@"%@", report);
-            NSString *logPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/KeyboardGlass-settings.log"];
-            [report writeToFile:logPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-        } @finally { self.ngLoading = NO; }
-    }
-    return self.ngSpecifiers;
-}
-- (void)ngRebuildSpecifierState {
-    self.ngSpecifiers=nil;
-    [super reloadSpecifiers];
-    (void)[self specifiers];
-}
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
     NSString *key = [specifier propertyForKey:@"key"];
@@ -57,52 +10,14 @@
         id value=NGCopyPreference(key);
         return @([value isKindOfClass:NSNumber.class] && [value boolValue]);
     }
-    if ([key isEqual:@"GaussianBlurStrength"]) return @(NGNumber(NGCopyPreference(key),0.5,0,1));
+    if ([key isEqual:@"GaussianBlurStrength"]) return @(100.0*NGNumber(NGCopyPreference(key),0.5,0,1));
     if ([key isEqual:@"MaterialBlurStrength"]) return @(NGNumber(NGCopyPreference(key),0.5,0,1));
     if ([key isEqual:@"Skin"]) return NGSelectedSkin();
     if ([key isEqual:@"SystemAlpha"]) return @(NGNumber(NGCopyPreference(key), 1, 0, 1));
     return [specifier propertyForKey:@"default"];
 }
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    __weak CG27KeyboardGlassController *weakSelf=self;
-    self.ngActiveObserver=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
-        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
-            // Queue after the system Preferences resume handlers have run.
-            dispatch_async(dispatch_get_main_queue(), ^{
-                CG27KeyboardGlassController *controller=weakSelf;
-                if (controller.isViewLoaded && controller.view.window &&
-                    controller.navigationController.topViewController==controller) {
-                    [controller ngRefreshVisibleSettings];
-                }
-            });
-        }];
-}
-- (void)dealloc {
-    if (self.ngActiveObserver) [NSNotificationCenter.defaultCenter removeObserver:self.ngActiveObserver];
-}
-- (void)ngRefreshVisibleSettings {
-    if (self.ngLoading) return;
-    UITableView *table=[self.view isKindOfClass:UITableView.class] ? (UITableView *)self.view : nil;
-    if (!table) {
-        for (UIView *view in self.view.subviews) {
-            if ([view isKindOfClass:UITableView.class]) { table=(UITableView *)view; break; }
-        }
-    }
-    CGPoint offset=table ? table.contentOffset : CGPointZero;
-    [self ngRebuildSpecifierState];
-    [table reloadData];
-    [table layoutIfNeeded];
-    if (table) {
-        CGFloat lo=-table.adjustedContentInset.top;
-        CGFloat hi=MAX(lo,table.contentSize.height-table.bounds.size.height+table.adjustedContentInset.bottom);
-        offset.y=MAX(lo,MIN(hi,offset.y));
-        [table setContentOffset:offset animated:NO];
-    }
-}
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    [self ngRefreshVisibleSettings];
     // Publish existing values on upgrade without resetting any preferences.
     [self changed];
 }
@@ -139,7 +54,7 @@
         if (![value isKindOfClass:NSNumber.class]) return;
         CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFNumberRef)@([value boolValue]), (__bridge CFStringRef)NGDomain);
     } else if ([key isEqual:@"GaussianBlurStrength"]) {
-        CFPreferencesSetAppValue(CFSTR("GaussianBlurStrength"), (__bridge CFNumberRef)@(NGNumber(value,0.5,0,1)), (__bridge CFStringRef)NGDomain);
+        CFPreferencesSetAppValue(CFSTR("GaussianBlurStrength"), (__bridge CFNumberRef)@(NGNumber(value,50,0,100)/100.0), (__bridge CFStringRef)NGDomain);
     } else if ([key isEqual:@"MaterialBlurStrength"]) {
         CFPreferencesSetAppValue(CFSTR("MaterialBlurStrength"), (__bridge CFNumberRef)@(NGNumber(value,0.5,0,1)), (__bridge CFStringRef)NGDomain);
     } else if ([key isEqual:@"SystemAlpha"]) {
@@ -147,7 +62,7 @@
     } else return;
     [self changed];
     if ([key isEqual:@"Skin"]) {
-        [self ngRebuildSpecifierState];
+        [self reloadSpecifiers];
     }
 }
 - (void)resetCurrentSkin {
@@ -156,12 +71,12 @@
     NSMutableDictionary *all = [saved isKindOfClass:NSDictionary.class] ? [saved mutableCopy] : [NSMutableDictionary dictionary];
     all[@"*"] = @{};
     CFPreferencesSetAppValue(CFSTR("Overrides"), (__bridge CFPropertyListRef)all, (__bridge CFStringRef)NGDomain);
-    [self changed]; [self ngRebuildSpecifierState];
+    [self changed]; [self reloadSpecifiers];
 }
 - (void)resetAll {
-    for (NSString *key in @[@"Skin",@"Overrides",@"SystemAlpha",@"HideCandidateControls",@"HideCandidateHighlight",@"MaterialBlurEnabled",@"MaterialBlurStrength",@"BlurEnabled",@"BlurStrength"]) {
+    for (NSString *key in @[@"Skin",@"Overrides",@"SystemAlpha",@"GaussianBlurStrength",@"HideCandidateControls",@"HideCandidateHighlight",@"MaterialBlurEnabled",@"MaterialBlurStrength",@"BlurEnabled",@"BlurStrength"]) {
         CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL, (__bridge CFStringRef)NGDomain);
     }
-    [self changed]; [self ngRebuildSpecifierState];
+    [self changed]; [self reloadSpecifiers];
 }
 @end

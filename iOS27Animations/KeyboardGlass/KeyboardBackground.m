@@ -3,10 +3,12 @@
 #import <objc/message.h>
 #import <dlfcn.h>
 #import <QuartzCore/QuartzCore.h>
-#import "GlassPreferences.h"
+#import "GlassRenderer.h"
 
 static CGFloat NGSystemAlpha = 1.0;
-static double NGGaussianRadius = 14.0;
+static double NGGaussianRadius = 21.0;
+static NSDictionary *NGContourValues;
+static UIImage *NGContourMask;
 static BOOL NGKeyboardGlassEnabled = YES;
 static BOOL NGHideCandidateControls, NGHideCandidateHighlight;
 static BOOL NGPrefsLoaded, NGReadingPrefs, NGUpdating;
@@ -31,7 +33,15 @@ static void NGReadPrefs(void) {
         NGKeyboardGlassEnabled=![enabled isKindOfClass:NSNumber.class] || [enabled boolValue];
         if (!NGKeyboardGlassEnabled && !wasEnabled) return;
         NGSystemAlpha=NGNumber(NGCopyPreference(@"SystemAlpha"),1,0,1);
-        NGGaussianRadius=28.0*NGNumber(NGCopyPreference(@"GaussianBlurStrength"),0.5,0,1);
+        NGGaussianRadius=42.0*NGNumber(NGCopyPreference(@"GaussianBlurStrength"),0.5,0,1);
+        NSDictionary *effective=NGEffectiveValues(NGSelectedSkin());
+        NSDictionary *contour=@{@"CornerRadius":effective[@"CornerRadius"],
+                                @"CornerShape":effective[@"CornerShape"],
+                                @"EdgeSoftness":@0.4};
+        if (![NGContourValues isEqual:contour]) {
+            NGContourValues=contour;
+            NGContourMask=nil;
+        }
         NGHideCandidateControls=NGKeyboardGlassEnabled && NGNumber(NGCopyPreference(@"HideCandidateControls"),0,0,1)>0;
         NGHideCandidateHighlight=NGKeyboardGlassEnabled && NGNumber(NGCopyPreference(@"HideCandidateHighlight"),0,0,1)>0;
         if (!NGKeyboardGlassEnabled) NGRestoreKeyboardHosts();
@@ -43,7 +53,7 @@ static void NGReadPrefs(void) {
 #import "CandidateControls.h"
 
 // Work on the compositor's existing backdrop, never on the keyboard view's
-// contents, and never replace its effect, purpose, geometry, or masking.
+// contents. Clip only our backdrop; never replace a system-owned mask.
 static const void *NGBackdropStateKey=&NGBackdropStateKey;
 @interface NGKeyboardBackdropState : NSObject
 @property(nonatomic,weak) CALayer *layer;
@@ -52,6 +62,9 @@ static const void *NGBackdropStateKey=&NGBackdropStateKey;
 @property(nonatomic) float nativeOpacity;
 @property(nonatomic) float appliedOpacity;
 @property(nonatomic) double radius;
+@property(nonatomic,strong) CALayer *contourMask;
+@property(nonatomic,strong) CALayer *contourImage;
+@property(nonatomic,strong) UIImage *appliedOutline;
 @end
 @implementation NGKeyboardBackdropState
 @end
@@ -62,6 +75,7 @@ static void NGRestoreBackdrop(NGKeyboardBackdropState *state) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     @try {
+        if (state.contourMask && layer.mask==state.contourMask) layer.mask=nil;
         if ([layer.filters isEqual:state.appliedFilters]) layer.filters=state.nativeFilters;
         if (layer.opacity==state.appliedOpacity && layer.opacity!=state.nativeOpacity) layer.opacity=state.nativeOpacity;
     } @finally { [CATransaction commit]; }
@@ -87,6 +101,87 @@ static CALayer *NGKeyboardBackdrop(UIVisualEffectView *host) {
             if ([layer isKindOfClass:layerClass]) return layer;
     }
     return nil;
+}
+
+static void NGCollect(UIView *root, NSMutableArray<UIVisualEffectView *> *out, NSUInteger depth) {
+    if (!root || depth > 20 || root.hidden || root.alpha <= 0.0) return;
+    if ([NSStringFromClass(root.class) containsString:@"KeyboardDock"]) return;
+    Class backdrop = NSClassFromString(@"UIKBBackdropView");
+    if (backdrop && [root isKindOfClass:backdrop]) {
+        if (root.window && !CGRectIsEmpty(root.bounds)) [out addObject:(UIVisualEffectView *)root];
+        return;
+    }
+    for (UIView *child in root.subviews) NGCollect(child, out, depth + 1);
+}
+static CGRect NGJoinedRect(UIVisualEffectView *host) {
+    UIView *root = host.superview;
+    for (UIView *v = root; v && v != host.window; v = v.superview) {
+        NSString *name = NSStringFromClass(v.class);
+        if ([name containsString:@"InputSetHost"]) { root = v; break; }
+        if ([name containsString:@"KeyboardDock"]) break;
+        if ([name containsString:@"InputSetContainer"]) break;
+    }
+    if (!root) return [host convertRect:host.bounds toView:host.window];
+    NSMutableArray<UIVisualEffectView *> *all = [NSMutableArray array];
+    NGCollect(root, all, 0);
+    CGRect joined = [host convertRect:host.bounds toView:host.window];
+    for (NSUInteger pass = 0; pass < all.count; pass++) {
+        BOOL changed = NO;
+        for (UIVisualEffectView *other in all) {
+            if (other.window != host.window) continue;
+            CGRect r = [other convertRect:other.bounds toView:host.window];
+            if (fabs(CGRectGetMinX(r) - CGRectGetMinX(joined)) > 3.0 ||
+                fabs(CGRectGetWidth(r) - CGRectGetWidth(joined)) > 3.0) continue;
+            if (CGRectGetMinY(r) > CGRectGetMaxY(joined) + 2.0 ||
+                CGRectGetMaxY(r) < CGRectGetMinY(joined) - 2.0) continue;
+            CGRect next = CGRectUnion(joined, r);
+            if (!CGRectEqualToRect(next, joined)) { joined = next; changed = YES; }
+        }
+        if (!changed) break;
+    }
+    return joined;
+}
+// The bitmap is alpha geometry only (the mask's RGB is never displayed).
+// All aligned slices crop the same contour to avoid rounding internal seams.
+static void NGApplyContour(UIVisualEffectView *host, CALayer *layer, NGKeyboardBackdropState *state) {
+    CGRect joined=NGJoinedRect(host);
+    if (layer.mask && layer.mask!=state.contourMask) return;
+    if (CGRectGetWidth(joined)<200 || CGRectGetHeight(joined)<100 ||
+        [NGContourValues[@"CornerRadius"] doubleValue]<=0 || CGRectIsEmpty(layer.bounds)) {
+        if (state.contourMask && layer.mask==state.contourMask) layer.mask=nil;
+        return;
+    }
+    if (!NGContourMask) {
+        NSMutableDictionary *values=[NGBaseValues(@"default") mutableCopy];
+        [values addEntriesFromDictionary:NGContourValues];
+        NGContourMask=NGDrawOutline(values);
+    }
+    UIImage *image=NGContourMask;
+    if (!image.CGImage) return;
+    if (!state.contourMask) {
+        state.contourMask=[CALayer layer];
+        state.contourImage=[CALayer layer];
+        state.contourMask.masksToBounds=YES;
+        [state.contourMask addSublayer:state.contourImage];
+    }
+    CALayer *mask=state.contourMask,*outline=state.contourImage;
+    CGRect bounds=layer.bounds;
+    CGPoint center=CGPointMake(CGRectGetMidX(bounds),CGRectGetMidY(bounds));
+    if (!CGRectEqualToRect(mask.bounds,bounds)) mask.bounds=bounds;
+    if (!CGPointEqualToPoint(mask.position,center)) mask.position=center;
+    if (state.appliedOutline!=image) {
+        outline.contents=(__bridge id)image.CGImage;
+        outline.contentsScale=image.scale;
+        outline.contentsGravity=kCAGravityResize;
+        UIEdgeInsets c=image.capInsets;
+        CGSize size=image.size;
+        outline.contentsCenter=CGRectMake(c.left/size.width,c.top/size.height,
+            (size.width-c.left-c.right)/size.width,(size.height-c.top-c.bottom)/size.height);
+        state.appliedOutline=image;
+    }
+    CGRect target=[layer convertRect:[host convertRect:joined fromView:host.window] fromLayer:host.layer];
+    if (!CGRectEqualToRect(outline.frame,target)) outline.frame=target;
+    if (layer.mask!=mask) layer.mask=mask;
 }
 
 static id NGCreateGaussianFilter(double radius) {
@@ -128,7 +223,6 @@ static void NGApply(UIVisualEffectView *host) {
     if (!ownsFilters) state.nativeFilters=current;
     if (layer.opacity!=state.appliedOpacity) state.nativeOpacity=layer.opacity;
     float opacity=state.nativeOpacity*(float)NGSystemAlpha;
-    if (!replace && layer.opacity==opacity) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     @try {
@@ -143,6 +237,7 @@ static void NGApply(UIVisualEffectView *host) {
         }
         if (layer.opacity!=opacity) layer.opacity=opacity;
         state.appliedOpacity=layer.opacity;
+        NGApplyContour(host,layer,state);
     } @finally { [CATransaction commit]; }
 }
 
