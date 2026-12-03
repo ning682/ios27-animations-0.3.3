@@ -79,6 +79,9 @@ static inline NSDictionary *NGValidateSnapshot(id envelope) {
     if (config[@"MaterialBlurStrength"] && (![config[@"MaterialBlurStrength"] isKindOfClass:NSNumber.class] ||
         !isfinite([config[@"MaterialBlurStrength"] doubleValue]) || [config[@"MaterialBlurStrength"] doubleValue]<0 ||
         [config[@"MaterialBlurStrength"] doubleValue]>1)) return nil;
+    id gaussian=config[@"GaussianBlurStrength"];
+    if (gaussian && (![gaussian isKindOfClass:NSNumber.class] ||
+        !isfinite([gaussian doubleValue]) || [gaussian doubleValue]<0 || [gaussian doubleValue]>1)) return nil;
     double alpha=[config[@"SystemAlpha"] doubleValue];
     if (!isfinite(alpha) || alpha<0 || alpha>1) return nil;
     for (id key in config[@"Overrides"]) {
@@ -137,7 +140,8 @@ static inline BOOL NGPublishGlobalSnapshot(NSError **error) {
     id blur=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("MaterialBlurEnabled"),(__bridge CFStringRef)NGDomain));
     id strength=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("MaterialBlurStrength"),(__bridge CFStringRef)NGDomain));
     id enabled=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("KeyboardGlassEnabled"),(__bridge CFStringRef)NGDomain));
-    NSDictionary *config=@{@"KeyboardGlassEnabled":@(![enabled isKindOfClass:NSNumber.class] || [enabled boolValue]),
+    id gaussian=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("GaussianBlurStrength"),(__bridge CFStringRef)NGDomain));
+    NSDictionary *config=@{@"GaussianBlurStrength":@(NGNumber(gaussian,0.5,0,1)),@"KeyboardGlassEnabled":@(![enabled isKindOfClass:NSNumber.class] || [enabled boolValue]),
         @"MaterialBlurEnabled":@([blur isKindOfClass:NSNumber.class] && [blur boolValue]),
         @"MaterialBlurStrength":@(NGNumber(strength,0.5,0,1)),@"Skin":NGNormalizeSkin(skin),
         @"HideCandidateHighlight":@([highlight isKindOfClass:NSNumber.class] && [highlight boolValue]),

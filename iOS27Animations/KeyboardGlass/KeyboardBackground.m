@@ -2,330 +2,159 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dlfcn.h>
-#import "Material.h"
-#import "GlassRenderer.h"
-#import "MaterialBlur.h"
 #import <QuartzCore/QuartzCore.h>
-#include <unistd.h>
-#import "Diagnostics.h"
+#import "GlassPreferences.h"
 
-// Pre-rendered approximation only. No capture, display link or Metal renderer.
-static const void *NGImageKey = &NGImageKey;
-static UIImage *NGOriginalMaterial(void) {
-    static UIImage *image;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSData *data = [[NSData alloc] initWithBase64EncodedString:NGMaterialBase64 options:0];
-        UIImage *raw = [UIImage imageWithData:data scale:2];
-        image = [raw resizableImageWithCapInsets:UIEdgeInsetsMake(14,14,14,14) resizingMode:UIImageResizingModeStretch];
-    });
-    return image;
-}
-static UIImage *NGCachedMaterial;
-static UIImage *NGCachedOutline;
-static NSDictionary *NGValues;
-static NSString *NGSkin;
 static CGFloat NGSystemAlpha = 1.0;
+static double NGGaussianRadius = 14.0;
 static BOOL NGKeyboardGlassEnabled = YES;
-static BOOL NGHideCandidateControls;
-static BOOL NGHideCandidateHighlight;
-static void NGRefreshCandidateHighlight(void);
-static BOOL NGMaterialBlurEnabled;
-static CGFloat NGMaterialBlurStrength=0.5;
+static BOOL NGHideCandidateControls, NGHideCandidateHighlight;
+static BOOL NGPrefsLoaded, NGReadingPrefs, NGUpdating;
+static CFTimeInterval NGLastPreferenceCheck;
 static void NGRefreshCandidateControls(void);
-static void NGRestoreCandidateControls(UIView *scope);
-static void NGRestoreHighlightViews(UIView *scope);
+static void NGRefreshCandidateHighlight(void);
 static NSHashTable<UIVisualEffectView *> *NGHosts;
 static void NGRestoreKeyboardHosts(void);
-static CFTimeInterval NGLastPreferenceCheck;
+
 static void NGReadPrefs(void) {
-    NGLastPreferenceCheck=CACurrentMediaTime();
-    CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
-    NSDictionary *previous=NGGlobalSnapshot;
-    BOOL loaded=NGLoadGlobalSnapshot();
-    if (NGValues && previous && [previous isEqualToDictionary:NGGlobalSnapshot]) {
-        BOOL enabled=[NGCopyPreference(@"KeyboardGlassEnabled") respondsToSelector:@selector(boolValue)] ? [NGCopyPreference(@"KeyboardGlassEnabled") boolValue] : YES;
-        if (enabled==NGKeyboardGlassEnabled) return;
-    }
-    NSLog(@"[KeyboardGlass Prefs] bundle=%@ global=%@ path=%@",
-        NSBundle.mainBundle.bundleIdentifier, loaded ? @"loaded" : (previous ? @"retained" : @"unavailable"), NGSnapshotPath);
-    NGKeyboardGlassEnabled=[NGCopyPreference(@"KeyboardGlassEnabled") respondsToSelector:@selector(boolValue)] ? [NGCopyPreference(@"KeyboardGlassEnabled") boolValue] : YES;
-    if (!NGKeyboardGlassEnabled) {
-        NGHideCandidateControls=NO;
-        NGHideCandidateHighlight=NO;
-        NGRestoreKeyboardHosts();
+    if (NGReadingPrefs) return;
+    NGReadingPrefs=YES;
+    @try {
+        NGLastPreferenceCheck=CACurrentMediaTime();
+        CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
+        NSDictionary *previous=NGGlobalSnapshot;
+        NGLoadGlobalSnapshot();
+        if (NGPrefsLoaded && previous && [previous isEqual:NGGlobalSnapshot]) return;
+        NGPrefsLoaded=YES;
+        id enabled=NGCopyPreference(@"KeyboardGlassEnabled");
+        BOOL wasEnabled=NGKeyboardGlassEnabled;
+        NGKeyboardGlassEnabled=![enabled isKindOfClass:NSNumber.class] || [enabled boolValue];
+        if (!NGKeyboardGlassEnabled && !wasEnabled) return;
+        NGSystemAlpha=NGNumber(NGCopyPreference(@"SystemAlpha"),1,0,1);
+        NGGaussianRadius=28.0*NGNumber(NGCopyPreference(@"GaussianBlurStrength"),0.5,0,1);
+        NGHideCandidateControls=NGKeyboardGlassEnabled && NGNumber(NGCopyPreference(@"HideCandidateControls"),0,0,1)>0;
+        NGHideCandidateHighlight=NGKeyboardGlassEnabled && NGNumber(NGCopyPreference(@"HideCandidateHighlight"),0,0,1)>0;
+        if (!NGKeyboardGlassEnabled) NGRestoreKeyboardHosts();
         NGRefreshCandidateControls();
         NGRefreshCandidateHighlight();
-        return;
-    }
-    NGSkin = NGSelectedSkin();
-    NGValues = NGEffectiveValues(NGSkin);
-    NGSystemAlpha = NGNumber(NGCopyPreference(@"SystemAlpha"), 1, 0, 1);
-    id hide=NGCopyPreference(@"HideCandidateControls");
-    NGHideCandidateControls=[hide isKindOfClass:NSNumber.class] && [hide boolValue];
-    id blur=NGCopyPreference(@"MaterialBlurEnabled");
-    NGMaterialBlurEnabled=[blur isKindOfClass:NSNumber.class] && [blur boolValue];
-    NGMaterialBlurStrength=NGNumber(NGCopyPreference(@"MaterialBlurStrength"),0.5,0,1);
-    id highlight=NGCopyPreference(@"HideCandidateHighlight");
-    NGHideCandidateHighlight=[highlight isKindOfClass:NSNumber.class] && [highlight boolValue];
-    NGRefreshCandidateControls();
-    NGRefreshCandidateHighlight();
-    NGCachedMaterial = nil;
-    NGCachedOutline = nil;
-    NSString *summary=[NSString stringWithFormat:@"[KeyboardGlass Prefs] bundle=%@ source=%@ skin=%@ alpha=%.4f radius=%.3f shape=%.3f sandboxProfile=%ld readError=%@\n",
-        NSBundle.mainBundle.bundleIdentifier, NGGlobalSnapshot ? @"global-snapshot" : @"CFPreferences-fallback", NGSkin, NGSystemAlpha,
-        [NGValues[@"CornerRadius"] doubleValue],[NGValues[@"CornerShape"] doubleValue],(long)NGConfigAccessStatus,NGConfigReadError ?: @"none"];
-    NSLog(@"%@",summary);
-    NSString *name=[NSString stringWithFormat:@"KeyboardGlass-prefs-%d.log",(int)getpid()];
-    NSString *log=[@"/var/mobile/Library/Accessibility" stringByAppendingPathComponent:name];
-    if (![summary writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
-        log=[[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches"] stringByAppendingPathComponent:name];
-        [summary writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    }
+    } @finally { NGReadingPrefs=NO; }
 }
-static UIImage *NGMaterial(void) {
-    if (!NGValues || CACurrentMediaTime()-NGLastPreferenceCheck>1.0) NGReadPrefs();
-    if (!NGCachedMaterial) {
-        BOOL original = [NGSkin isEqualToString:@"default"] && NGOverridesForSkin(NGSkin).count == 0;
-        NGCachedMaterial = original ? NGOriginalMaterial() : NGDrawGlass(NGValues);
-        if (!NGCachedMaterial) NGCachedMaterial = NGOriginalMaterial();
-        if (NGMaterialBlurEnabled) NGCachedMaterial=NGBlurMaterial(NGCachedMaterial,NGMaterialBlurStrength);
-    }
-    return NGCachedMaterial;
-}
-// Group only directly connected, aligned keyboard backdrops in the same host.
-// Each region crops the same original image; no material or key views change.
-static const void *NGClipKey = &NGClipKey;
-static BOOL NGUpdating = NO;
-static const void *NGOutlineStateKey = &NGOutlineStateKey;
-@interface NGBackdropOutlineState : NSObject
-@property(nonatomic, strong) CALayer *container;
-@property(nonatomic, strong) CALayer *outline;
-@property(nonatomic) BOOL captured;
-@property(nonatomic, strong) UIVisualEffect *effect;
-@property(nonatomic, strong) UIColor *backgroundColor;
-@property(nonatomic, strong) UIColor *contentBackgroundColor;
-@property(nonatomic, weak) UIView *backdropChild;
-@property(nonatomic) BOOL childHidden;
-@property(nonatomic) CGFloat childAlpha;
-@property(nonatomic, strong) CALayer *childMask;
-@end
-@implementation NGBackdropOutlineState
-@end
-static void NGRestoreKeyboardHosts(void) {
-    for (UIVisualEffectView *host in NGHosts.allObjects) {
-        NGBackdropOutlineState *state=objc_getAssociatedObject(host,NGOutlineStateKey);
-        if (!state) continue;
-        UIView *clip=objc_getAssociatedObject(host,NGClipKey);
-        UIImageView *image=objc_getAssociatedObject(host,NGImageKey);
-        [clip removeFromSuperview]; [image removeFromSuperview];
-        host.effect=state.effect;
-        host.backgroundColor=state.backgroundColor;
-        host.contentView.backgroundColor=state.contentBackgroundColor;
-        UIView *child=state.backdropChild;
-        if (child) {
-            child.hidden=state.childHidden;
-            child.alpha=state.childAlpha;
-            child.layer.mask=state.childMask;
-        }
-        objc_setAssociatedObject(host,NGClipKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(host,NGImageKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(host,NGOutlineStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    NGRestoreCandidateControls(nil);
-    NGRestoreHighlightViews(nil);
-}
-static void NGCollect(UIView *root, NSMutableArray<UIVisualEffectView *> *out, NSUInteger depth) {
-    if (!root || depth > 20 || root.hidden || root.alpha <= 0.0) return;
-    if ([NSStringFromClass(root.class) containsString:@"KeyboardDock"]) return;
-    Class backdrop = NSClassFromString(@"UIKBBackdropView");
-    if (backdrop && [root isKindOfClass:backdrop]) {
-        if (root.window && !CGRectIsEmpty(root.bounds)) [out addObject:(UIVisualEffectView *)root];
-        return;
-    }
-    for (UIView *child in root.subviews) NGCollect(child, out, depth + 1);
-}
-static CGRect NGJoinedRect(UIVisualEffectView *host) {
-    UIView *root = host.superview;
-    for (UIView *v = root; v && v != host.window; v = v.superview) {
-        NSString *name = NSStringFromClass(v.class);
-        if ([name containsString:@"InputSetHost"]) { root = v; break; }
-        if ([name containsString:@"KeyboardDock"]) break;
-        if ([name containsString:@"InputSetContainer"]) break;
-    }
-    if (!root) return [host convertRect:host.bounds toView:host.window];
-    NSMutableArray<UIVisualEffectView *> *all = [NSMutableArray array];
-    NGCollect(root, all, 0);
-    CGRect joined = [host convertRect:host.bounds toView:host.window];
-    for (NSUInteger pass = 0; pass < all.count; pass++) {
-        BOOL changed = NO;
-        for (UIVisualEffectView *other in all) {
-            if (other.window != host.window) continue;
-            CGRect r = [other convertRect:other.bounds toView:host.window];
-            if (fabs(CGRectGetMinX(r) - CGRectGetMinX(joined)) > 3.0 ||
-                fabs(CGRectGetWidth(r) - CGRectGetWidth(joined)) > 3.0) continue;
-            if (CGRectGetMinY(r) > CGRectGetMaxY(joined) + 2.0 ||
-                CGRectGetMaxY(r) < CGRectGetMinY(joined) - 2.0) continue;
-            CGRect next = CGRectUnion(joined, r);
-            if (!CGRectEqualToRect(next, joined)) { joined = next; changed = YES; }
-        }
-        if (!changed) break;
-    }
-    return joined;
-}
-// Only the candidate arrow's background is redundant when the full-width
-// candidate backdrop already covers its region. Never hide the button itself.
-static BOOL NGArrowHasSharedBackground(UIVisualEffectView *host) {
-    UIView *arrow=nil, *scope=nil;
-    Class arrowClass=NSClassFromString(@"TUICandidateArrowButton");
-    if (!arrowClass || !host.window) return NO;
-    NSUInteger depth=0;
-    for (UIView *v=host.superview; v && v!=host.window && depth<24; v=v.superview,depth++) {
-        if ([v isKindOfClass:arrowClass]) arrow=v;
-        if ([NSStringFromClass(v.class) containsString:@"InputSetHost"]) { scope=v; break; }
-    }
-    if (!arrow || !scope || host.bounds.size.width>80 || host.bounds.size.height>80) return NO;
-    CGRect target=[host convertRect:host.bounds toView:host.window];
-    NSMutableArray<UIVisualEffectView *> *all=[NSMutableArray array];
-    NGCollect(scope,all,0);
-    for (UIVisualEffectView *other in all) {
-        if (other==host || other.window!=host.window || [other isDescendantOfView:arrow]) continue;
-        CGRect rect=[other convertRect:other.bounds toView:host.window];
-        if (rect.size.width<200 || rect.size.height<20 || other.hidden || other.alpha<=0) continue;
-        if (CGRectContainsRect(CGRectInset(rect,-0.5,-0.5),target)) return YES;
-    }
-    return NO;
-}
+
 #import "CandidateControls.h"
 
-static void NGApplyBackdropOutline(UIView *child, CGRect joined, BOOL enabled) {
-    NGBackdropOutlineState *state=objc_getAssociatedObject(child,NGOutlineStateKey);
-    if (!enabled) {
-        if (state && child.layer.mask==state.container) {
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            child.layer.mask=nil;
-            state.outline.mask=nil;
-            [CATransaction commit];
-        }
-        objc_setAssociatedObject(child,NGOutlineStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-    if (!NGCachedOutline) NGCachedOutline=NGDrawOutline(NGValues);
-    UIImage *image=NGCachedOutline;
-    if (!image) return;
-    if (!state) {
-        state=[NGBackdropOutlineState new];
-        state.container=[CALayer layer];
-        state.outline=[CALayer layer];
-        state.container.masksToBounds=YES;
-        [state.container addSublayer:state.outline];
-        objc_setAssociatedObject(child,NGOutlineStateKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    // Do not replace an unexpected native mask. Current device evidence has mask=nil.
-    if (child.layer.mask && child.layer.mask!=state.container) return;
+// Work on the compositor's existing backdrop, never on the keyboard view's
+// contents, and never replace its effect, purpose, geometry, or masking.
+static const void *NGBackdropStateKey=&NGBackdropStateKey;
+@interface NGKeyboardBackdropState : NSObject
+@property(nonatomic,weak) CALayer *layer;
+@property(nonatomic,copy) NSArray *nativeFilters;
+@property(nonatomic,copy) NSArray *appliedFilters;
+@property(nonatomic) float nativeOpacity;
+@property(nonatomic) float appliedOpacity;
+@property(nonatomic) double radius;
+@end
+@implementation NGKeyboardBackdropState
+@end
+
+static void NGRestoreBackdrop(NGKeyboardBackdropState *state) {
+    CALayer *layer=state.layer;
+    if (!layer || !state.appliedFilters) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    state.container.bounds=child.bounds;
-    state.container.position=CGPointMake(CGRectGetMidX(child.bounds),CGRectGetMidY(child.bounds));
-    state.outline.contents=(__bridge id)image.CGImage;
-    state.outline.contentsScale=image.scale;
-    state.outline.contentsGravity=kCAGravityResize;
-    state.outline.minificationFilter=kCAFilterLinear;
-    state.outline.magnificationFilter=kCAFilterLinear;
-    UIEdgeInsets caps=image.capInsets;
-    CGSize size=image.size;
-    state.outline.contentsCenter=CGRectMake(caps.left/size.width,caps.top/size.height,
-        (size.width-caps.left-caps.right)/size.width,(size.height-caps.top-caps.bottom)/size.height);
-    // Every joined backdrop sees a crop of one common outline, including internal seams.
-    state.outline.frame=[child convertRect:joined fromView:child.window];
-    child.layer.mask=state.container;
-    [CATransaction commit];
+    @try {
+        if ([layer.filters isEqual:state.appliedFilters]) layer.filters=state.nativeFilters;
+        if (layer.opacity==state.appliedOpacity && layer.opacity!=state.nativeOpacity) layer.opacity=state.nativeOpacity;
+    } @finally { [CATransaction commit]; }
+}
+
+static void NGRestoreKeyboardHosts(void) {
+    for (UIVisualEffectView *host in NGHosts.allObjects) {
+        NGKeyboardBackdropState *state=objc_getAssociatedObject(host,NGBackdropStateKey);
+        objc_setAssociatedObject(host,NGBackdropStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NGRestoreBackdrop(state);
+    }
+    [NGHosts removeAllObjects];
+}
+
+static CALayer *NGKeyboardBackdrop(UIVisualEffectView *host) {
+    Class viewClass=NSClassFromString(@"_UIVisualEffectBackdropView");
+    Class layerClass=NSClassFromString(@"CABackdropLayer");
+    if (!viewClass || !layerClass) return nil;
+    for (UIView *child in host.subviews) {
+        if (![child isKindOfClass:viewClass]) continue;
+        if ([child.layer isKindOfClass:layerClass]) return child.layer;
+        for (CALayer *layer in child.layer.sublayers)
+            if ([layer isKindOfClass:layerClass]) return layer;
+    }
+    return nil;
+}
+
+static id NGCreateGaussianFilter(double radius) {
+    Class cls=NSClassFromString(@"CAFilter");
+    SEL factory=NSSelectorFromString(@"filterWithName:");
+    if (![cls respondsToSelector:factory]) return nil;
+    @try {
+        id filter=((id (*)(id,SEL,id))objc_msgSend)(cls,factory,@"gaussianBlur");
+        [filter setValue:@(radius) forKey:@"inputRadius"];
+        [filter setValue:@YES forKey:@"inputNormalizeEdges"];
+        return filter;
+    } @catch (__unused NSException *exception) { return nil; }
 }
 
 static void NGApply(UIVisualEffectView *host) {
-    if (!NGKeyboardGlassEnabled) { NGRestoreKeyboardHosts(); return; }
-    if (!host.window || CGRectIsEmpty(host.bounds)) return;
-    if (!NGHosts) NGHosts = [NSHashTable weakObjectsHashTable];
-    [NGHosts addObject:host];
-    NGBackdropOutlineState *state=objc_getAssociatedObject(host,NGOutlineStateKey);
+    NGKeyboardBackdropState *state=objc_getAssociatedObject(host,NGBackdropStateKey);
+    CALayer *layer=host.window && !CGRectIsEmpty(host.bounds) ? NGKeyboardBackdrop(host) : nil;
+    if (state && state.layer!=layer) {
+        NGRestoreBackdrop(state);
+        objc_setAssociatedObject(host,NGBackdropStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [NGHosts removeObject:host];
+        state=nil;
+    }
+    if (!layer) return; // Unknown host: leave UIKit unchanged.
+    NSArray *current=layer.filters;
+    BOOL ownsFilters=state.appliedFilters && [current isEqual:state.appliedFilters];
+    BOOL replace=!ownsFilters || state.radius!=NGGaussianRadius;
+    id filter=replace ? NGCreateGaussianFilter(NGGaussianRadius) : nil;
+    if (replace && !filter) return;
     if (!state) {
-        state=[NGBackdropOutlineState new];
-        state.effect=host.effect;
-        state.backgroundColor=host.backgroundColor;
-        state.contentBackgroundColor=host.contentView.backgroundColor;
-        Class backdropHostClass=NSClassFromString(@"UIKBBackdropView");
-        Class backdropChildClass=NSClassFromString(@"_UIVisualEffectBackdropView");
-        if (backdropHostClass && backdropChildClass && [host isKindOfClass:backdropHostClass]) {
-            for (UIView *child in host.subviews) if (object_getClass(child)==backdropChildClass) {
-                state.backdropChild=child; state.childHidden=child.hidden; state.childAlpha=child.alpha; state.childMask=child.layer.mask; break;
+        state=[NGKeyboardBackdropState new];
+        state.layer=layer;
+        state.nativeOpacity=layer.opacity;
+        state.appliedOpacity=layer.opacity;
+        objc_setAssociatedObject(host,NGBackdropStateKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!NGHosts) NGHosts=[NSHashTable weakObjectsHashTable];
+        [NGHosts addObject:host];
+    }
+    if (!ownsFilters) state.nativeFilters=current;
+    if (layer.opacity!=state.appliedOpacity) state.nativeOpacity=layer.opacity;
+    float opacity=state.nativeOpacity*(float)NGSystemAlpha;
+    if (!replace && layer.opacity==opacity) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    @try {
+        if (replace) {
+            layer.filters=@[filter];
+            state.appliedFilters=layer.filters;
+            state.radius=NGGaussianRadius;
+            if (!state.appliedFilters.count) {
+                layer.filters=state.nativeFilters;
+                return;
             }
         }
-        objc_setAssociatedObject(host,NGOutlineStateKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    UIImage *material = NGMaterial();
-    if (!NGKeyboardGlassEnabled) return;
-    if (!material) return; // Do not remove native background if asset fails.
-    UIView *clip = objc_getAssociatedObject(host, NGClipKey);
-    if (!clip) {
-        clip = [[UIView alloc] initWithFrame:host.contentView.bounds];
-        clip.userInteractionEnabled = NO;
-        clip.isAccessibilityElement = NO;
-        clip.backgroundColor = UIColor.clearColor;
-        clip.clipsToBounds = YES;
-        [host.contentView insertSubview:clip atIndex:0];
-        objc_setAssociatedObject(host, NGClipKey, clip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    UIImageView *view = objc_getAssociatedObject(host, NGImageKey);
-    if (!view) {
-        view = [[UIImageView alloc] initWithImage:material];
-        view.userInteractionEnabled = NO;
-        view.isAccessibilityElement = NO;
-        [clip addSubview:view];
-        objc_setAssociatedObject(host, NGImageKey, view, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (view.image != material) view.image = material;
-    clip.frame = host.contentView.bounds;
-    CGRect joined=NGJoinedRect(host);
-    view.frame = [clip convertRect:joined fromView:host.window];
-    BOOL original=[NGSkin isEqualToString:@"default"] && NGOverridesForSkin(NGSkin).count==0;
-    BOOL sharedArrow=NGArrowHasSharedBackground(host);
-    clip.hidden=sharedArrow;
-    BOOL applyOutline=!sharedArrow && !original && CGRectGetWidth(joined)>=200 && CGRectGetHeight(joined)>=100;
-    if (host.effect) host.effect = nil;
-    // Single-variable test: only the direct system backdrop child.
-    Class backdropHostClass = NSClassFromString(@"UIKBBackdropView");
-    Class backdropChildClass = NSClassFromString(@"_UIVisualEffectBackdropView");
-    if (backdropHostClass && backdropChildClass && [host isKindOfClass:backdropHostClass]) {
-        for (UIView *child in host.subviews) {
-            if (object_getClass(child) == backdropChildClass) {
-                child.hidden = sharedArrow;
-                child.alpha = NGSystemAlpha;
-                NGApplyBackdropOutline(child,joined,applyOutline);
-            }
-        }
-    }
-    host.backgroundColor = UIColor.clearColor;
-    host.contentView.backgroundColor = UIColor.clearColor;
+        if (layer.opacity!=opacity) layer.opacity=opacity;
+        state.appliedOpacity=layer.opacity;
+    } @finally { [CATransaction commit]; }
 }
+
 static void (*NGOriginalLayout)(id,SEL);
 static void NGLayout(id self, SEL cmd) {
     NGOriginalLayout(self,cmd);
-    if (NGUpdating) return;
-    NGUpdating = YES;
+    if (NGUpdating || NGReadingPrefs) return;
+    NGUpdating=YES;
     @try {
-        NGDiagnostic(self, NO);
-        NGApply(self);
-        NGDiagnostic(self, YES);
-        UIView *root = [self superview];
-        for (UIView *v = root; v && v != [self window]; v = v.superview) {
-            if ([NSStringFromClass(v.class) containsString:@"InputSetHost"]) { root = v; break; }
-            if ([NSStringFromClass(v.class) containsString:@"KeyboardDock"]) break;
-        }
-        NSMutableArray<UIVisualEffectView *> *all = [NSMutableArray array];
-        NGCollect(root, all, 0);
-        for (UIVisualEffectView *other in all) if (other != self) NGApply(other);
-    } @finally { NGUpdating = NO; }
+        if (!NGPrefsLoaded || CACurrentMediaTime()-NGLastPreferenceCheck>1) NGReadPrefs();
+        if (NGKeyboardGlassEnabled) NGApply(self);
+    } @finally { NGUpdating=NO; }
 }
 static void NGPreferenceChanged(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef info) {
     (void)center; (void)observer; (void)name; (void)object; (void)info;

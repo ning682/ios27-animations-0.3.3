@@ -57,6 +57,7 @@
         id value=NGCopyPreference(key);
         return @([value isKindOfClass:NSNumber.class] && [value boolValue]);
     }
+    if ([key isEqual:@"GaussianBlurStrength"]) return @(NGNumber(NGCopyPreference(key),0.5,0,1));
     if ([key isEqual:@"MaterialBlurStrength"]) return @(NGNumber(NGCopyPreference(key),0.5,0,1));
     if ([key isEqual:@"Skin"]) return NGSelectedSkin();
     if ([key isEqual:@"SystemAlpha"]) return @(NGNumber(NGCopyPreference(key), 1, 0, 1));
@@ -137,6 +138,8 @@
     } else if ([key isEqual:@"HideCandidateControls"] || [key isEqual:@"HideCandidateHighlight"] || [key isEqual:@"MaterialBlurEnabled"]) {
         if (![value isKindOfClass:NSNumber.class]) return;
         CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFNumberRef)@([value boolValue]), (__bridge CFStringRef)NGDomain);
+    } else if ([key isEqual:@"GaussianBlurStrength"]) {
+        CFPreferencesSetAppValue(CFSTR("GaussianBlurStrength"), (__bridge CFNumberRef)@(NGNumber(value,0.5,0,1)), (__bridge CFStringRef)NGDomain);
     } else if ([key isEqual:@"MaterialBlurStrength"]) {
         CFPreferencesSetAppValue(CFSTR("MaterialBlurStrength"), (__bridge CFNumberRef)@(NGNumber(value,0.5,0,1)), (__bridge CFStringRef)NGDomain);
     } else if ([key isEqual:@"SystemAlpha"]) {

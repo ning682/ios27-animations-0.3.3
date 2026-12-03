@@ -49,23 +49,23 @@ int main(int argc,const char *argv[]) {
   NSCAssert(argc==2,@"root argument required");
   NSDictionary *root=[NSDictionary dictionaryWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
   NGCacheTest *controller=[NGCacheTest new];controller.rows=root[@"items"];
-  NSCAssert(controller.rows.count==33,@"input rows missing");
-  NSCAssert(controller.specifiers.count==33,@"getter missing rows");
-  NSCAssert(controller.stored.count==33,@"superclass storage not initialized");
-  NSCAssert(controller.numberOfGroups==10,@"group state missing");
-  NSCAssert(controller.specifiers.count==33 && controller.loads==1,@"cache did not stick");
+  NSCAssert(controller.rows.count==6,@"input rows missing");
+  NSCAssert(controller.specifiers.count==6,@"getter missing rows");
+  NSCAssert(controller.stored.count==6,@"superclass storage not initialized");
+  NSCAssert(controller.numberOfGroups==2,@"group state missing");
+  NSCAssert(controller.specifiers.count==6 && controller.loads==1,@"cache did not stick");
   controller.ngSpecifiers=nil;
-  NSCAssert(controller.specifiers.count==33 && controller.loads==2,@"reload did not repopulate");
+  NSCAssert(controller.specifiers.count==6 && controller.loads==2,@"reload did not repopulate");
   NSCAssert(!controller.ngLoading,@"reentry guard stuck");
   [controller setSpecifiers:nil];
   NSCAssert(controller.ngSpecifiers==nil && controller.stored==nil,@"framework invalidation not mirrored");
-  NSCAssert(controller.specifiers.count==33 && controller.loads==3,@"resume getter did not reload");
+  NSCAssert(controller.specifiers.count==6 && controller.loads==3,@"resume getter did not reload");
   for (int cycle=0;cycle<10;cycle++) {
    [controller ngRebuildSpecifierState];
-   NSCAssert(controller.stored.count==33 && controller.numberOfGroups==10,@"foreground rebuild blank");
+   NSCAssert(controller.stored.count==6 && controller.numberOfGroups==2,@"foreground rebuild blank");
   }
   NSCAssert(controller.loads==13 && !controller.ngLoading,@"foreground reentry or duplicate loads");
-  NSLog(@"PASS: production getter caches 33 rows, synchronizes 10 groups, handles setter reentry and reload. Framework stand-in; not UIKit validation.");
+  NSLog(@"PASS: production getter caches 6 rows, synchronizes 2 groups, handles setter reentry and reload. Framework stand-in; not UIKit validation.");
  }
  return 0;
 }

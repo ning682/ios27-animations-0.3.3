@@ -47,10 +47,10 @@ assert '@property(nonatomic, strong) NSMutableArray *ngSpecifiers;' in kg_header
 kgcontroller=(root/'iOS27Animations/Prefs/KeyboardGlassController.m').read_text()
 assert '- (void)setSpecifiers:(NSMutableArray *)rows' in kgcontroller
 assert 'mutableCopy];' in kgcontroller
-assert sum(x.get('cell')=='PSSwitchCell' for x in pages['KeyboardGlass']['items'])==3
+assert sum(x.get('cell')=='PSSwitchCell' for x in pages['KeyboardGlass']['items'])==2
 assert [x['key'] for x in main if x.get('defaults')=='com.ning.keyboardglass']==['KeyboardGlassEnabled']
-assert sum(x.get('cell')=='PSSliderCell' for x in pages['KeyboardGlass']['items'])==17
-assert sum(x.get('cell')=='PSGroupCell' for x in pages['KeyboardGlass']['items'])==10
+assert sum(x.get('cell')=='PSSliderCell' for x in pages['KeyboardGlass']['items'])==2
+assert sum(x.get('cell')=='PSGroupCell' for x in pages['KeyboardGlass']['items'])==2
 assert all(x.get('cellClass')=='NGGlassSliderCell' and x.get('height')==92 for x in pages['KeyboardGlass']['items'] if x.get('cell')=='PSSliderCell')
 for lang in ('zh-Hans',):
     pairs=re.findall(r'^"([^"\n]+)"\s*=\s*"([^"\n]*)";', (res/(lang+'.lproj')/'KeyboardGlass.strings').read_text(),re.M)

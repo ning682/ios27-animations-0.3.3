@@ -1,4 +1,4 @@
-// Included after preference state and NGArrowHasSharedBackground declarations.
+// Included after the keyboard preference declarations.
 // Only candidate controls are touched; no UILabel, keycap or backdrop is hidden.
 @interface NGControlVisibilityState : NSObject
 @property(nonatomic,weak) UIView *view;
@@ -68,7 +68,7 @@ static void NGCandidateLayoutCore(UIView *view, SEL cmd, void (*original)(id,SEL
         [NGCandidateContainers addObject:view];
         NGRestoreCandidateControls(view);
         original(view,cmd);
-        if (!NGValues || CACurrentMediaTime()-NGLastPreferenceCheck>1) NGReadPrefs();
+        if (!NGPrefsLoaded || CACurrentMediaTime()-NGLastPreferenceCheck>1) NGReadPrefs();
         if (NGHideCandidateControls) NGVisitCandidateControls(view,0);
     } @finally { NGUpdatingControls=NO; }
 }
