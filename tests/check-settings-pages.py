@@ -48,7 +48,7 @@ assert '@interface CG27KeyboardGlassController : CG27PageController' in kg_heade
 assert not any(x in kgcontroller for x in ('reloadData','UIApplicationDidBecomeActiveNotification','ngSpecifiers','loadSpecifiersFromPlistName:'))
 assert sum(x.get('cell')=='PSSwitchCell' for x in pages['KeyboardGlass']['items'])==2
 assert [x['key'] for x in main if x.get('defaults')=='com.ning.keyboardglass']==['KeyboardGlassEnabled']
-assert [x['key'] for x in pages['KeyboardGlass']['items'] if x.get('cell')=='PSSliderCell']==['SystemAlpha','GaussianBlurStrength','CornerRadius','CornerShape']
+assert [x['key'] for x in pages['KeyboardGlass']['items'] if x.get('cell')=='PSSliderCell']==['SystemAlpha','CornerRadius','CornerShape']
 assert sum(x.get('cell')=='PSGroupCell' for x in pages['KeyboardGlass']['items'])==3
 assert all('cellClass' not in x and 'height' not in x for x in pages['KeyboardGlass']['items'] if x.get('cell')=='PSSliderCell')
 for lang in ('zh-Hans',):

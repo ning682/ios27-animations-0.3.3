@@ -6,7 +6,6 @@
 #import "GlassRenderer.h"
 
 static CGFloat NGSystemAlpha = 1.0;
-static double NGGaussianRadius = 21.0;
 static NSDictionary *NGContourValues;
 static UIImage *NGContourMask;
 static BOOL NGKeyboardGlassEnabled = YES;
@@ -33,7 +32,6 @@ static void NGReadPrefs(void) {
         NGKeyboardGlassEnabled=![enabled isKindOfClass:NSNumber.class] || [enabled boolValue];
         if (!NGKeyboardGlassEnabled && !wasEnabled) return;
         NGSystemAlpha=NGNumber(NGCopyPreference(@"SystemAlpha"),1,0,1);
-        NGGaussianRadius=42.0*NGNumber(NGCopyPreference(@"GaussianBlurStrength"),0.5,0,1);
         NSDictionary *effective=NGEffectiveValues(NGSelectedSkin());
         NSDictionary *contour=@{@"CornerRadius":effective[@"CornerRadius"],
                                 @"CornerShape":effective[@"CornerShape"],
@@ -57,11 +55,11 @@ static void NGReadPrefs(void) {
 static const void *NGBackdropStateKey=&NGBackdropStateKey;
 @interface NGKeyboardBackdropState : NSObject
 @property(nonatomic,weak) CALayer *layer;
-@property(nonatomic,copy) NSArray *nativeFilters;
-@property(nonatomic,copy) NSArray *appliedFilters;
+@property(nonatomic,weak) UIVisualEffectView *host;
+@property(nonatomic,strong) UIVisualEffect *nativeEffect;
+@property(nonatomic,strong) UIVisualEffect *appliedEffect;
 @property(nonatomic) float nativeOpacity;
 @property(nonatomic) float appliedOpacity;
-@property(nonatomic) double radius;
 @property(nonatomic,strong) CALayer *contourMask;
 @property(nonatomic,strong) CALayer *contourImage;
 @property(nonatomic,strong) UIImage *appliedOutline;
@@ -71,12 +69,13 @@ static const void *NGBackdropStateKey=&NGBackdropStateKey;
 
 static void NGRestoreBackdrop(NGKeyboardBackdropState *state) {
     CALayer *layer=state.layer;
-    if (!layer || !state.appliedFilters) return;
+    if (!layer) return;
+    UIVisualEffectView *host=state.host;
+    if (host && state.appliedEffect && host.effect==state.appliedEffect) host.effect=state.nativeEffect;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     @try {
         if (state.contourMask && layer.mask==state.contourMask) layer.mask=nil;
-        if ([layer.filters isEqual:state.appliedFilters]) layer.filters=state.nativeFilters;
         if (layer.opacity==state.appliedOpacity && layer.opacity!=state.nativeOpacity) layer.opacity=state.nativeOpacity;
     } @finally { [CATransaction commit]; }
 }
@@ -184,18 +183,6 @@ static void NGApplyContour(UIVisualEffectView *host, CALayer *layer, NGKeyboardB
     if (layer.mask!=mask) layer.mask=mask;
 }
 
-static id NGCreateGaussianFilter(double radius) {
-    Class cls=NSClassFromString(@"CAFilter");
-    SEL factory=NSSelectorFromString(@"filterWithName:");
-    if (![cls respondsToSelector:factory]) return nil;
-    @try {
-        id filter=((id (*)(id,SEL,id))objc_msgSend)(cls,factory,@"gaussianBlur");
-        [filter setValue:@(radius) forKey:@"inputRadius"];
-        [filter setValue:@YES forKey:@"inputNormalizeEdges"];
-        return filter;
-    } @catch (__unused NSException *exception) { return nil; }
-}
-
 static void NGApply(UIVisualEffectView *host) {
     NGKeyboardBackdropState *state=objc_getAssociatedObject(host,NGBackdropStateKey);
     CALayer *layer=host.window && !CGRectIsEmpty(host.bounds) ? NGKeyboardBackdrop(host) : nil;
@@ -206,34 +193,31 @@ static void NGApply(UIVisualEffectView *host) {
         state=nil;
     }
     if (!layer) return; // Unknown host: leave UIKit unchanged.
-    NSArray *current=layer.filters;
-    BOOL ownsFilters=state.appliedFilters && [current isEqual:state.appliedFilters];
-    BOOL replace=!ownsFilters || state.radius!=NGGaussianRadius;
-    id filter=replace ? NGCreateGaussianFilter(NGGaussianRadius) : nil;
-    if (replace && !filter) return;
+    if (state && host.effect!=state.appliedEffect) {
+        state.nativeEffect=host.effect;
+        state.appliedEffect=nil;
+    }
+    UIBlurEffect *light=[UIBlurEffect effectWithStyle:UIBlurEffectStyleLight];
+    if (!light) return;
     if (!state) {
         state=[NGKeyboardBackdropState new];
         state.layer=layer;
+        state.host=host;
         state.nativeOpacity=layer.opacity;
         state.appliedOpacity=layer.opacity;
+        state.nativeEffect=host.effect;
         objc_setAssociatedObject(host,NGBackdropStateKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!NGHosts) NGHosts=[NSHashTable weakObjectsHashTable];
         [NGHosts addObject:host];
     }
-    if (!ownsFilters) state.nativeFilters=current;
     if (layer.opacity!=state.appliedOpacity) state.nativeOpacity=layer.opacity;
     float opacity=state.nativeOpacity*(float)NGSystemAlpha;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     @try {
-        if (replace) {
-            layer.filters=@[filter];
-            state.appliedFilters=layer.filters;
-            state.radius=NGGaussianRadius;
-            if (!state.appliedFilters.count) {
-                layer.filters=state.nativeFilters;
-                return;
-            }
+        if (host.effect!=state.appliedEffect) {
+            host.effect=light;
+            state.appliedEffect=host.effect;
         }
         if (layer.opacity!=opacity) layer.opacity=opacity;
         state.appliedOpacity=layer.opacity;

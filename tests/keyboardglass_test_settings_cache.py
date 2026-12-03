@@ -15,14 +15,14 @@ assert [row.get('plist') for row in root['items']
         if row.get('detail') == 'CG27KeyboardGlassController'] == ['KeyboardGlass']
 
 rows = page['items']
-assert len(rows) == 9  # Six controls and three group specifiers.
+assert len(rows) == 8  # Five controls and three group specifiers.
 assert [row.get('key', row.get('label')) for row in rows] == [
     'Candidate bar', 'HideCandidateControls', 'HideCandidateHighlight',
-    'Gaussian blur', 'SystemAlpha', 'GaussianBlurStrength',
+    'Light blur', 'SystemAlpha',
     'Contour', 'CornerRadius', 'CornerShape',
 ]
 assert [row['label'] for row in rows if row['cell'] == 'PSGroupCell'] == [
-    'Candidate bar', 'Gaussian blur', 'Contour',
+    'Candidate bar', 'Light blur', 'Contour',
 ]
 assert [row['key'] for row in rows if row['cell'] == 'PSSwitchCell'] == [
     'HideCandidateControls', 'HideCandidateHighlight',
@@ -40,7 +40,6 @@ for row in rows:
         slider_ranges[row['key']] = (row['min'], row['max'], row['default'])
 assert slider_ranges == {
     'SystemAlpha': (0, 1, 1),
-    'GaussianBlurStrength': (0, 100, 50),
     'CornerRadius': (0, 40, 14),
     'CornerShape': (2, 5, 2),
 }

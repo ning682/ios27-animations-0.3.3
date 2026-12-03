@@ -50,7 +50,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Gaussian blur</string>
+			<string>Light blur</string>
 			<key>footerText</key>
 			<string>Live keyboard backdrop blur. Keys and text stay sharp.</string>
 		</dict>
@@ -58,7 +58,7 @@
 			<key>cell</key>
 			<string>PSSliderCell</string>
 			<key>label</key>
-			<string>Blur opacity</string>
+			<string>Light blur opacity</string>
 			<key>key</key>
 			<string>SystemAlpha</string>
 			<key>defaults</key>
@@ -69,28 +69,6 @@
 			<real>1.0</real>
 			<key>default</key>
 			<real>1.0</real>
-			<key>showValue</key>
-			<true/>
-			<key>get</key>
-			<string>readPreferenceValue:</string>
-			<key>set</key>
-			<string>setPreferenceValue:specifier:</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>Gaussian blur strength</string>
-			<key>key</key>
-			<string>GaussianBlurStrength</string>
-			<key>defaults</key>
-			<string>com.ning.keyboardglass</string>
-			<key>min</key>
-			<real>0.0</real>
-			<key>max</key>
-			<real>100.0</real>
-			<key>default</key>
-			<real>50.0</real>
 			<key>showValue</key>
 			<true/>
 			<key>get</key>

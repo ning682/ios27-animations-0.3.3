@@ -3,10 +3,10 @@
 "Hide the top-right collapse arrow and vertical separator. Candidate text and keyboard layout are unchanged." = "隐藏右上角收起箭头和竖分割线；不改变候选文字或键盘布局。";
 "Hide candidate collapse control" = "隐藏候选栏收起按钮";
 "Hide candidate highlight background" = "隐藏候选词高亮底框";
-"Gaussian blur" = "高斯模糊";
-"Blur opacity" = "模糊透明度";
-"Live keyboard backdrop blur. Keys and text stay sharp." = "实时模糊键盘后方的画面，不模糊按键和文字。";
-"Gaussian blur strength" = "高斯模糊强度";
+"Light blur" = "Light 模糊";
+
+"Live keyboard backdrop blur. Keys and text stay sharp." = "使用系统 Light 效果实时模糊键盘后方画面，按键和文字保持清晰。";
+"Light blur opacity" = "Light 模糊透明度";
 "Contour" = "轮廓";
 "Corner radius is in points; keyboard size and seam position stay unchanged." = "圆角单位为 pt；边缘形状由圆润（2）逐渐变为更方正（5）。不改变键盘大小和接缝位置。";
 "Corner radius" = "圆角大小";
