@@ -186,7 +186,7 @@ int main(void) { @autoreleasepool {
     CHECK(overlay.superview==content && content.subviews.firstObject==overlay,"owned background below keys");
     CHECK(key.superview==content && key.userInteractionEnabled,"key ownership and interaction unchanged");
     CHECK(!overlay.userInteractionEnabled && !tint.userInteractionEnabled && !overlay.isAccessibilityElement,"non-interactive overlay");
-    CHECK(Near(tint.backgroundColor.white,0) && Near(tint.backgroundColor.alpha,0.08),"default black 8 percent tint");
+    CHECK(Near(tint.backgroundColor.white,0.88) && Near(tint.backgroundColor.alpha,0.10),"light gray 10 percent tint");
     CHECK(Near(overlay.alpha,0.74) && Near(old.alpha,0),"system opacity and hidden native backdrop");
     CHECK([host.backgroundColor isEqual:UIColor.clearColor] && !host.opaque && !content.opaque,"host cleared");
     CHECK(contourCalls==1 && overlay.layer.mask==state.contourMask,"corner contour invoked");

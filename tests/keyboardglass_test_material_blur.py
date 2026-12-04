@@ -6,7 +6,7 @@ s=(P/'iOS27Animations/KeyboardGlass/KeyboardBackground.m').read_text()
 assert 'UIBlurEffectStyleLight' in s and 'gaussianBlur' not in s
 assert '[host.contentView insertSubview:state.lightOverlay atIndex:0];' in s
 assert 'state.lightOverlay.alpha=NGSystemAlpha' in s
-assert 'state.tintOverlay.backgroundColor=[UIColor colorWithWhite:0 alpha:0.08]' in s
+assert 'state.tintOverlay.backgroundColor=[UIColor colorWithWhite:0.88 alpha:0.10]' in s
 assert 'state.lightOverlay.userInteractionEnabled=NO;' in s
 assert 'state.tintOverlay.userInteractionEnabled=NO;' in s
 assert 'state.lightOverlay removeFromSuperview' in s

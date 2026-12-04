@@ -98,11 +98,39 @@ static void NGRestoreKeyboardHosts(void) {
     [NGHosts removeAllObjects];
 }
 
+// Some auxiliary keyboard backgrounds use UIKBVisualEffectView. Only enroll
+// that background class inside
+// those exact containers; never treat cells, buttons or app blur views as hosts.
+static BOOL NGIsAuxiliaryKeyboardBackground(UIView *view) {
+    Class visual=NSClassFromString(@"UIKBVisualEffectView");
+    Class main=NSClassFromString(@"UIKBBackdropView");
+    if (!visual || ![view isKindOfClass:visual] ||
+        ![view isKindOfClass:UIVisualEffectView.class] ||
+        (main && [view isKindOfClass:main])) return NO;
+    BOOL scoped=NO;
+    for (UIView *parent=view.superview; parent; parent=parent.superview) {
+        // Never stack another Light inside a material already handled by the
+        // main or auxiliary route. Check beyond the nearest candidate container.
+        if ([parent isKindOfClass:visual] || (main && [parent isKindOfClass:main])) return NO;
+        for (NSString *name in @[@"TUICandidateCell",@"TUICandidateBaseCell",
+                                @"TUICandidateArrowButton",@"TUIPredictionViewCell"]) {
+            Class cls=NSClassFromString(name);
+            if (cls && [parent isKindOfClass:cls]) return NO;
+        }
+        for (NSString *name in @[@"TUICandidateView",@"TUISystemInputAssistantView"]) {
+            Class cls=NSClassFromString(name);
+            if (cls && [parent isKindOfClass:cls]) scoped=YES;
+        }
+        if (parent==view.window) break;
+    }
+    return scoped;
+}
+
 static void NGCollect(UIView *root, NSMutableArray<UIVisualEffectView *> *out, NSUInteger depth) {
     if (!root || depth > 20 || root.hidden || root.alpha <= 0.0) return;
     if ([NSStringFromClass(root.class) containsString:@"KeyboardDock"]) return;
     Class backdrop = NSClassFromString(@"UIKBBackdropView");
-    if (backdrop && [root isKindOfClass:backdrop]) {
+    if ((backdrop && [root isKindOfClass:backdrop]) || NGIsAuxiliaryKeyboardBackground(root)) {
         if (root.window && !CGRectIsEmpty(root.bounds)) [out addObject:(UIVisualEffectView *)root];
         return;
     }
@@ -219,7 +247,7 @@ static void NGApply(UIVisualEffectView *host) {
         state.lightOverlay.isAccessibilityElement=NO;
         state.tintOverlay=[UIView new];
         state.tintOverlay.userInteractionEnabled=NO;
-        state.tintOverlay.backgroundColor=[UIColor colorWithWhite:0 alpha:0.08];
+        state.tintOverlay.backgroundColor=[UIColor colorWithWhite:0.88 alpha:0.10];
         [state.lightOverlay.contentView addSubview:state.tintOverlay];
     }
     if (state.lightOverlay.superview!=host.contentView) {
@@ -327,7 +355,74 @@ static void NGInstallCandidateHooks(void) {
         hook(arrowClass,selector,(IMP)NGArrowLayout,(IMP *)&NGOriginalArrowLayout);
     }
 }
+static void (*NGAuxiliaryOriginalLayout)(id,SEL);
+static void (*NGAuxiliaryOriginalWindow)(id,SEL);
+static void (*NGAuxiliaryOriginalParent)(id,SEL);
+static void NGApplyAuxiliaryBackground(UIVisualEffectView *host) {
+    // UIKBBackdropView may inherit the hooked base methods. Its dedicated
+    // wrappers own that state; the auxiliary path must not restore/recreate it.
+    Class main=NSClassFromString(@"UIKBBackdropView");
+    if (main && [host isKindOfClass:main]) return;
+    if (NGUpdating || NGReadingPrefs) return;
+    BOOL scoped=NGIsAuxiliaryKeyboardBackground(host);
+    NGKeyboardBackdropState *previous=objc_getAssociatedObject(host,NGBackdropStateKey);
+    if (!scoped && !previous) return;
+    NGUpdating=YES;
+    @try {
+        if (!NGPrefsLoaded || CACurrentMediaTime()-NGLastPreferenceCheck>1) NGReadPrefs();
+        if (scoped) {
+            NGApply(host); // Same Light, alpha, tint and contour as the main host.
+        } else {
+            // A reused material that left the candidate subtree is not ours.
+            NGKeyboardBackdropState *state=objc_getAssociatedObject(host,NGBackdropStateKey);
+            if (state) {
+                objc_setAssociatedObject(host,NGBackdropStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [NGHosts removeObject:host];
+                NGRestoreBackdrop(state);
+            }
+        }
+        if (previous!=objc_getAssociatedObject(host,NGBackdropStateKey)) {
+            // Joining/leaving a slice changes the shared outer contour. Only
+            // invalidate on ownership changes, not every layout (no ping-pong).
+            for (UIVisualEffectView *other in NGHosts.allObjects)
+                if (other!=host) [other setNeedsLayout];
+        }
+    } @finally { NGUpdating=NO; }
+}
+static void NGAuxiliaryLayout(id self,SEL cmd) {
+    NGAuxiliaryOriginalLayout(self,cmd);
+    NGApplyAuxiliaryBackground(self);
+}
+static void NGAuxiliaryWindow(id self,SEL cmd) {
+    NGAuxiliaryOriginalWindow(self,cmd);
+    NGApplyAuxiliaryBackground(self);
+}
+static void NGAuxiliaryParent(id self,SEL cmd) {
+    NGAuxiliaryOriginalParent(self,cmd);
+    NGApplyAuxiliaryBackground(self);
+}
+static void NGInstallAuxiliaryBackgroundHooks(void) {
+    typedef void (*Hook)(Class,SEL,IMP,IMP *);
+    Hook hook=(Hook)dlsym(RTLD_DEFAULT,"MSHookMessageEx");
+    Class cls=NSClassFromString(@"UIKBVisualEffectView");
+    if (!hook || !cls || ![cls isSubclassOfClass:UIVisualEffectView.class]) return;
+    static BOOL layoutDone=NO,windowDone=NO,parentDone=NO;
+    if (!layoutDone && NGHasVoidMethod(cls,@selector(layoutSubviews))) {
+        layoutDone=YES;
+        hook(cls,@selector(layoutSubviews),(IMP)NGAuxiliaryLayout,(IMP *)&NGAuxiliaryOriginalLayout);
+    }
+    if (!windowDone && NGHasVoidMethod(cls,@selector(didMoveToWindow))) {
+        windowDone=YES;
+        hook(cls,@selector(didMoveToWindow),(IMP)NGAuxiliaryWindow,(IMP *)&NGAuxiliaryOriginalWindow);
+    }
+    if (!parentDone && NGHasVoidMethod(cls,@selector(didMoveToSuperview))) {
+        parentDone=YES;
+        hook(cls,@selector(didMoveToSuperview),(IMP)NGAuxiliaryParent,(IMP *)&NGAuxiliaryOriginalParent);
+    }
+}
+
 static void NGInstallBackdropHook(void) {
+        NGInstallAuxiliaryBackgroundHooks();
         Class cls=NSClassFromString(@"UIKBBackdropView");
         SEL sel=@selector(layoutSubviews);
         if (!cls || ![cls isSubclassOfClass:UIVisualEffectView.class] || !NGHasVoidMethod(cls,sel)) return;
