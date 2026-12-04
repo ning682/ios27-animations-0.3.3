@@ -68,6 +68,7 @@ static void NGCandidateLayoutCore(UIView *view, SEL cmd, void (*original)(id,SEL
         [NGCandidateContainers addObject:view];
         NGRestoreCandidateControls(view);
         original(view,cmd);
+        NGApplyCandidateBackgrounds(view);
         if (!NGPrefsLoaded || CACurrentMediaTime()-NGLastPreferenceCheck>1) NGReadPrefs();
         if (NGHideCandidateControls) NGVisitCandidateControls(view,0);
     } @finally { NGUpdatingControls=NO; }

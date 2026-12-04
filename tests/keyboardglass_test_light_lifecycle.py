@@ -87,6 +87,7 @@ static BOOL Near(CGFloat a, CGFloat b) { return fabs(a-b)<0.00001; }
 - (void)addSubview:(UIView *)view;
 - (void)insertSubview:(UIView *)view atIndex:(NSInteger)index;
 - (void)removeFromSuperview;
+- (CGRect)convertRect:(CGRect)rect toView:(UIView *)view;
 @end
 @implementation UIView {
     NSMutableArray<UIView *> *_children;
@@ -104,6 +105,15 @@ static BOOL Near(CGFloat a, CGFloat b) { return fabs(a-b)<0.00001; }
     CHECK(view!=self,"self-parenting"); [view removeFromSuperview];
     [_children insertObject:view atIndex:(NSUInteger)index]; view.superview=self;
 }
+- (CGRect)convertRect:(CGRect)rect toView:(UIView *)view {
+    (void)view;
+    CGPoint origin=self.frame.origin;
+    for (UIView *parent=self.superview; parent && !parent.rootWindow; parent=parent.superview) {
+        origin.x+=parent.frame.origin.x; origin.y+=parent.frame.origin.y;
+    }
+    rect.origin.x+=origin.x; rect.origin.y+=origin.y;
+    return rect;
+}
 - (void)removeFromSuperview {
     UIView *parent=self.superview;
     if (parent) [parent->_children removeObjectIdenticalTo:self];
@@ -111,7 +121,10 @@ static BOOL Near(CGFloat a, CGFloat b) { return fabs(a-b)<0.00001; }
 }
 @end
 typedef NS_ENUM(NSInteger, UIBlurEffectStyle) { UIBlurEffectStyleLight=0 };
-@interface UIBlurEffect : NSObject
+@interface UIVisualEffect : NSObject @end
+@implementation UIVisualEffect
+@end
+@interface UIBlurEffect : UIVisualEffect
 @property(nonatomic) UIBlurEffectStyle style;
 + (instancetype)effectWithStyle:(UIBlurEffectStyle)style;
 @end
@@ -120,12 +133,12 @@ typedef NS_ENUM(NSInteger, UIBlurEffectStyle) { UIBlurEffectStyleLight=0 };
 @end
 @interface UIVisualEffectView : UIView
 @property(nonatomic,strong) UIView *contentView;
-@property(nonatomic,strong) UIBlurEffect *effect;
-- (instancetype)initWithEffect:(UIBlurEffect *)effect;
+@property(nonatomic,strong) UIVisualEffect *effect;
+- (instancetype)initWithEffect:(UIVisualEffect *)effect;
 @end
 @implementation UIVisualEffectView
 - (instancetype)init { return [self initWithEffect:nil]; }
-- (instancetype)initWithEffect:(UIBlurEffect *)effect {
+- (instancetype)initWithEffect:(UIVisualEffect *)effect {
     if ((self=[super init])) { _effect=effect; self.contentView=[UIView new]; } return self;
 }
 - (void)setContentView:(UIView *)view {
@@ -148,10 +161,11 @@ CONTOUR = r'''
 // give it an owned mask so production NGRestoreBackdrop must clean it up.
 static NSUInteger contourCalls;
 static void NGApplyContour(UIVisualEffectView *host, CALayer *layer, NGKeyboardBackdropState *state) {
-    CHECK(host==state.host && layer==state.lightOverlay.layer,"contour targets plugin layer");
+    CHECK(host==state.host && layer==state.nativeBackdropChild.layer,"contour targets native system backdrop");
     CHECK([NGContourValues[@"CornerRadius"] doubleValue]==24,"corner preferences supplied");
     CHECK([NGContourValues[@"CornerShape"] doubleValue]==2,"corner shape supplied");
     contourCalls++;
+    if (layer.mask && layer.mask!=state.contourMask) return; // Keep UIKit-owned masks.
     if (!state.contourMask) state.contourMask=[CALayer new];
     layer.mask=state.contourMask;
 }
@@ -179,79 +193,69 @@ int main(void) { @autoreleasepool {
     NGSystemAlpha=0.74;
     NGApply(host);
     NGKeyboardBackdropState *state=State(host);
-    UIVisualEffectView *overlay=state.lightOverlay;
-    UIView *tint=state.tintOverlay;
-    CHECK(state && overlay && tint,"initial state and children retained");
-    CHECK(overlay.effect.style==UIBlurEffectStyleLight && overlay.effect,"native Light effect");
-    CHECK(overlay.superview==content && content.subviews.firstObject==overlay,"owned background below keys");
+    CHECK(state && state.systemEffectOwned,"state owns system effect");
+    CHECK(host.effect==state.systemLightEffect && ((UIBlurEffect *)host.effect).style==UIBlurEffectStyleLight,"host uses UIKit Light effect");
+    CHECK(host.subviews.count==2 && content.subviews.count==1 && content.subviews.firstObject==key,"no plugin blur or tint overlay");
     CHECK(key.superview==content && key.userInteractionEnabled,"key ownership and interaction unchanged");
-    CHECK(!overlay.userInteractionEnabled && !tint.userInteractionEnabled && !overlay.isAccessibilityElement,"non-interactive overlay");
-    CHECK(Near(tint.backgroundColor.white,0.88) && Near(tint.backgroundColor.alpha,0.10),"light gray 10 percent tint");
-    CHECK(Near(overlay.alpha,0.74) && Near(old.alpha,0),"system opacity and hidden native backdrop");
-    CHECK([host.backgroundColor isEqual:UIColor.clearColor] && !host.opaque && !content.opaque,"host cleared");
-    CHECK(contourCalls==1 && overlay.layer.mask==state.contourMask,"corner contour invoked");
+    CHECK(Near(old.alpha,0.63*0.74),"native system backdrop opacity");
+    CHECK(host.backgroundColor==hostColor && content.backgroundColor.white==0.3 && host.opaque && content.opaque,"native backgrounds and opacity untouched");
+    CHECK(contourCalls==1 && old.layer.mask==state.contourMask,"native backdrop contour invoked");
     for (NSUInteger i=0;i<25;i++) {
         host.frame=CGRectMake(0,0,320+i,216+i);
         NGApply(host);
-        CHECK(State(host)==state && state.lightOverlay==overlay && state.tintOverlay==tint,"reuse same retained objects across layouts");
-        CHECK(content.subviews.count==2 && content.subviews.firstObject==overlay,"no duplicate overlays");
-        CHECK(CGRectEqualToRect(overlay.frame,content.bounds) && CGRectEqualToRect(tint.frame,overlay.contentView.bounds),"layout tracks bounds");
+        CHECK(State(host)==state && host.effect==state.systemLightEffect,"reuse system Light across layouts");
+        CHECK(host.subviews.count==2 && content.subviews.count==1,"no duplicate or plugin overlays");
     }
     CHECK(contourCalls==26,"contour reapplied across layouts");
     NGSystemAlpha=0.41; NGApply(host);
-    CHECK(Near(overlay.alpha,0.41),"existing overlay opacity updated");
+    CHECK(Near(old.alpha,0.63*0.41),"native system backdrop opacity updates");
 
     // UIKit can replace its content container while retaining the backdrop host.
     UIView *replacement=[UIView new];
     UIColor *replacementColor=[UIColor colorWithWhite:0.7 alpha:0.6];
     replacement.backgroundColor=replacementColor;
     host.contentView=replacement; NGApply(host);
-    CHECK(State(host)==state && state.lightOverlay==overlay,"content replacement reuses overlay");
-    CHECK(overlay.superview==replacement && replacement.subviews.firstObject==overlay,"reattach to replacement content");
-    CHECK(![content.subviews containsObject:overlay] && key.superview==content,"old content no longer owns overlay");
+    CHECK(State(host)==state && host.effect==state.systemLightEffect,"content replacement retains system Light");
+    CHECK(host.contentView==replacement && replacement.backgroundColor==replacementColor,"native content replacement remains untouched");
+    CHECK(key.superview==content,"keyboard foreground remains outside effect state");
 
-    // A replacement native backdrop must restore the previous child's baseline.
+    // UIKit can replace the native backdrop child; its former state must be restored.
     UIView *next=[_UIVisualEffectBackdropView new]; next.alpha=0.82;
     [old removeFromSuperview]; [host addSubview:next]; NGApply(host);
-    CHECK(Near(old.alpha,0.63) && Near(next.alpha,0),"replacement restores old alpha and hides new backdrop");
-    CHECK(state.nativeBackdropChild==next,"new backdrop tracked");
+    CHECK(Near(old.alpha,0.63*0.41) && old.layer.mask==nil,"old system backdrop restores native state");
+    CHECK(state.nativeBackdropChild==next && Near(next.alpha,0.82*0.41),"new native backdrop receives shared opacity");
     next.alpha=0.91; NGApply(host);
-    CHECK(Near(next.alpha,0) && Near(state.nativeBackdropAlpha,0.91),"UIKit alpha baseline refreshed");
+    CHECK(Near(next.alpha,0.91*0.41) && Near(state.nativeBackdropAlpha,0.91),"UIKit alpha baseline refreshed");
     NGKeyboardGlassEnabled=NO; NGApply(host);
     CHECK(!State(host) && ![NGHosts containsObject:host],"disable removes association and registry entry");
-    CHECK(!overlay.superview && !overlay.layer.mask,"disable removes overlay and owned mask");
-    CHECK(Near(next.alpha,0.91) && [host.backgroundColor isEqual:hostColor],"disable restores alpha and host background");
-    CHECK([replacement.backgroundColor isEqual:replacementColor] && host.opaque && replacement.opaque,"disable restores replacement background and opaque flags");
+    CHECK(Near(next.alpha,0.91) && host.effect==nil,"disable restores original effect and native backdrop");
+    CHECK(host.backgroundColor==hostColor && host.contentView==replacement && replacement.backgroundColor==replacementColor,"disable preserves native backgrounds");
 
     NGKeyboardGlassEnabled=YES; NGApply(host);
-    CHECK(State(host) && State(host)!=state && State(host).lightOverlay!=overlay,"re-enable creates fresh lifecycle");
-    UIVisualEffectView *detachedOverlay=State(host).lightOverlay;
+    CHECK(State(host) && State(host)!=state && State(host).systemEffectOwned,"re-enable creates fresh native lifecycle");
     [host removeFromSuperview]; NGApply(host);
-    CHECK(!State(host) && !detachedOverlay.superview && ![NGHosts containsObject:host],"detached host cleanup");
-    CHECK(Near(next.alpha,0.91) && [host.backgroundColor isEqual:hostColor],"detach restores native state");
-    NGApply(host); CHECK(!State(host),"detached host cannot recreate overlay");
+    CHECK(!State(host) && ![NGHosts containsObject:host],"detached host cleanup");
+    CHECK(Near(next.alpha,0.91) && host.effect==nil,"detach restores native state");
+    NGApply(host); CHECK(!State(host),"detached host cannot recreate state");
 
     [window addSubview:host]; NGApply(host);
-    UIVisualEffectView *emptyOverlay=State(host).lightOverlay;
     host.bounds=CGRectZero; NGApply(host);
-    CHECK(!State(host) && !emptyOverlay.superview && Near(next.alpha,0.91),"empty bounds cleanup");
+    CHECK(!State(host) && Near(next.alpha,0.91) && host.effect==nil,"empty bounds cleanup");
 
-    // Restore only properties still owned by the plugin, not newer native writes.
-    UIVisualEffectView *other=NewHost(window); other.opaque=NO; other.contentView.opaque=NO;
+    // A mask owned by UIKit must never be replaced or cleared.
+    UIVisualEffectView *other=NewHost(window);
+    UIView *otherBackdrop=[_UIVisualEffectBackdropView new]; otherBackdrop.alpha=0.8; [other addSubview:otherBackdrop];
+    CALayer *nativeMask=[CALayer new]; otherBackdrop.layer.mask=nativeMask;
     NGApply(other);
     NGKeyboardBackdropState *otherState=State(other);
-    UIColor *nativeUpdate=[UIColor colorWithWhite:0.4 alpha:1];
-    CALayer *nativeMask=[CALayer new];
-    other.backgroundColor=nativeUpdate; other.contentView.backgroundColor=nativeUpdate;
-    otherState.lightOverlay.layer.mask=nativeMask;
+    CHECK(otherBackdrop.layer.mask==nativeMask && otherState.contourMask==nil,"preserve system-owned mask");
     NGRestoreBackdrop(otherState);
-    CHECK(other.backgroundColor==nativeUpdate && other.contentView.backgroundColor==nativeUpdate,"preserve newer native backgrounds");
-    CHECK(!other.opaque && !other.contentView.opaque,"restore originally transparent flags");
-    CHECK(otherState.lightOverlay.layer.mask==nativeMask,"do not clear foreign mask");
+    CHECK(otherBackdrop.layer.mask==nativeMask,"restore preserves native mask");
+    CHECK(other.effect==nil && Near(otherBackdrop.alpha,0.8),"restore effect and backdrop baseline");
     NGRestoreBackdrop(otherState); NGRestoreBackdrop(nil);
     NGRestoreKeyboardHosts();
     CHECK(!State(other) && NGHosts.count==0,"global preference restore clears tracked hosts");
-    NSLog(@"PASS: production Light reuse, resize, content/backdrop replacement, disable, detach, empty bounds, tint, interaction, contour and ownership-aware restore");
+    NSLog(@"PASS: shared UIKit Light, native system backdrop, opacity, contour, replacement, disable, detach and mask preservation");
 } return 0; }
 '''
 

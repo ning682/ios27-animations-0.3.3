@@ -15,6 +15,8 @@ EXTRA=r'''
 @implementation UIKBBackdropView @end
 @interface TUICandidateView : UIView @end
 @implementation TUICandidateView @end
+@interface UIRemoteKeyboardWindow : UIView @end
+@implementation UIRemoteKeyboardWindow @end
 @interface TUISystemInputAssistantView : UIView @end
 @implementation TUISystemInputAssistantView @end
 @interface TUICandidateCell : UIView @end
@@ -49,14 +51,15 @@ int main(void) { @autoreleasepool {
     CHECK(NGIsAuxiliaryKeyboardBackground(bg),"candidate material eligible");
     NGSystemAlpha=0.61; NGApplyAuxiliaryBackground(bg);
     NGKeyboardBackdropState *state=State(bg);
-    CHECK(state && state.lightOverlay.effect.style==UIBlurEffectStyleLight,"same native Light");
-    CHECK(Near(state.lightOverlay.alpha,0.61) && Near(state.tintOverlay.backgroundColor.alpha,0.10) && Near(state.tintOverlay.backgroundColor.white,0.88),"shared alpha and light gray tint");
+    CHECK(state && bg.effect==state.systemLightEffect && [bg.effect isKindOfClass:UIBlurEffect.class] && ((UIBlurEffect *)bg.effect).style==UIBlurEffectStyleLight,"candidate uses native system Light effect");
+    CHECK(bg.contentView.subviews.count==0,"no plugin blur or tint overlay");
+    CHECK(Near(backdrop.alpha,0.83*0.61),"system backdrop layer obeys shared opacity");
     CHECK(text.superview==candidate && text.userInteractionEnabled && !text.hidden,"candidate foreground unchanged");
     for (NSUInteger i=0;i<40;i++) NGApplyAuxiliaryBackground(bg);
-    CHECK(State(bg)==state && bg.contentView.subviews.count==1,"reuse without duplicate material");
+    CHECK(State(bg)==state && bg.contentView.subviews.count==0,"reuse native layer without duplicate material");
     // Ancestor-scoped background must restore as soon as it moves to an app.
     [window addSubview:bg]; NGApplyAuxiliaryBackground(bg);
-    CHECK(!State(bg) && !state.lightOverlay.superview && Near(backdrop.alpha,0.83),"reparent restores native material");
+    CHECK(!State(bg) && bg.effect==nil && Near(backdrop.alpha,0.83),"reparent restores native material effect and backdrop");
     CHECK(bg.backgroundColor==native,"restores original background");
     TUISystemInputAssistantView *assistant=[TUISystemInputAssistantView new]; [window addSubview:assistant];
     [assistant addSubview:bg]; NGApplyAuxiliaryBackground(bg);
@@ -71,6 +74,20 @@ int main(void) { @autoreleasepool {
     CHECK(!NGIsAuxiliaryKeyboardBackground(bg),"button effect excluded");
     UIVisualEffectView *plain=[UIVisualEffectView new]; [candidate addSubview:plain];
     CHECK(!NGIsAuxiliaryKeyboardBackground(plain),"arbitrary app effect excluded");
+    UIRemoteKeyboardWindow *remote=[UIRemoteKeyboardWindow new]; remote.rootWindow=YES; remote.frame=CGRectMake(0,0,430,932);
+    UIKBVisualEffectView *geometryCandidate=[UIKBVisualEffectView new]; geometryCandidate.frame=CGRectMake(0,700,430,55); [remote addSubview:geometryCandidate];
+    CHECK(NGIsAuxiliaryKeyboardBackground(geometryCandidate),"visible keyboard-band effect accepted without candidate container class");
+    geometryCandidate.hidden=YES;
+    CHECK(!NGIsAuxiliaryKeyboardBackground(geometryCandidate),"hidden zero-state assistant is excluded");
+    geometryCandidate.hidden=NO; geometryCandidate.frame=CGRectMake(0,650,90,44);
+    CHECK(!NGIsAuxiliaryKeyboardBackground(geometryCandidate),"narrow key effect excluded");
+    geometryCandidate.frame=CGRectMake(0,100,430,55);
+    CHECK(!NGIsAuxiliaryKeyboardBackground(geometryCandidate),"non-candidate keyboard background excluded");
+    geometryCandidate.frame=CGRectMake(0,700,430,55); NGApplyAuxiliaryBackground(geometryCandidate);
+    CHECK(State(geometryCandidate),"keyboard-band fallback applies system Light");
+    NGKeyboardGlassEnabled=NO; NGApplyAuxiliaryBackground(geometryCandidate);
+    CHECK(!State(geometryCandidate),"keyboard-band fallback restores on disable");
+    NGKeyboardGlassEnabled=YES;
     UIKBBackdropView *main=[UIKBBackdropView new]; main.frame=CGRectMake(0,44,320,216); [candidate addSubview:main];
     NGApply(main); NGKeyboardBackdropState *mainState=State(main);
     CHECK(mainState && !NGIsAuxiliaryKeyboardBackground(main),"main has dedicated owner");
@@ -84,7 +101,7 @@ int main(void) { @autoreleasepool {
     for (NSUInteger i=0;i<40;i++) NGApplyAuxiliaryBackground(bg);
     CHECK(layoutRequests==requests,"steady layout cannot cause refresh ping-pong");
     [bg removeFromSuperview]; NGApplyAuxiliaryBackground(bg);
-    CHECK(!State(bg) && !state.lightOverlay.superview,"detached material cleanup");
+    CHECK(!State(bg) && bg.effect==nil,"detached candidate restores system effect");
     CHECK(layoutRequests>requests,"detached candidate refreshes remaining contour");
     NGRestoreKeyboardHosts(); CHECK(NGHosts.count==0,"global restore covers both types");
     NSLog(@"PASS: candidate/assistant shared material, foreground safety, cell/button exclusion, reparent/disable/detach and inherited main-hook isolation");
