@@ -222,7 +222,7 @@ int main(void) { @autoreleasepool {
     // UIKit can replace the native backdrop child; its former state must be restored.
     UIView *next=[_UIVisualEffectBackdropView new]; next.alpha=0.82;
     [old removeFromSuperview]; [host addSubview:next]; NGApply(host);
-    CHECK(Near(old.alpha,0.63*0.41) && old.layer.mask==nil,"old system backdrop restores native state");
+    CHECK(Near(old.alpha,0.63) && old.layer.mask==nil,"old system backdrop restores native state");
     CHECK(state.nativeBackdropChild==next && Near(next.alpha,0.82*0.41),"new native backdrop receives shared opacity");
     next.alpha=0.91; NGApply(host);
     CHECK(Near(next.alpha,0.91*0.41) && Near(state.nativeBackdropAlpha,0.91),"UIKit alpha baseline refreshed");
