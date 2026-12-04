@@ -33,6 +33,7 @@ jobs:
           python3 tests/keyboardglass_test_candidate_controls.py
           python3 tests/keyboardglass_test_candidate_highlight.py
           python3 tests/keyboardglass_test_material_blur.py
+          python3 tests/keyboardglass_test_light_lifecycle.py
           python3 tests/keyboardglass_test_global_preferences.py
           python3 tests/keyboardglass_test_settings_cache.py
           python3 iOS27Animations/SwitchFeature/tests/geometry-policy.py

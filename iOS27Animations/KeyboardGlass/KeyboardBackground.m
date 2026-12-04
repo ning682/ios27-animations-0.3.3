@@ -54,12 +54,16 @@ static void NGReadPrefs(void) {
 // contents. Clip only our backdrop; never replace a system-owned mask.
 static const void *NGBackdropStateKey=&NGBackdropStateKey;
 @interface NGKeyboardBackdropState : NSObject
-@property(nonatomic,weak) CALayer *layer;
 @property(nonatomic,weak) UIVisualEffectView *host;
-@property(nonatomic,strong) UIVisualEffect *nativeEffect;
-@property(nonatomic,strong) UIVisualEffect *appliedEffect;
-@property(nonatomic) float nativeOpacity;
-@property(nonatomic) float appliedOpacity;
+@property(nonatomic,strong) UIVisualEffectView *lightOverlay;
+@property(nonatomic,strong) UIView *tintOverlay;
+@property(nonatomic,strong) UIColor *nativeHostBackground;
+@property(nonatomic,strong) UIColor *nativeContentBackground;
+@property(nonatomic,weak) UIView *nativeContent;
+@property(nonatomic) BOOL nativeHostOpaque;
+@property(nonatomic) BOOL nativeContentOpaque;
+@property(nonatomic,weak) UIView *nativeBackdropChild;
+@property(nonatomic) CGFloat nativeBackdropAlpha;
 @property(nonatomic,strong) CALayer *contourMask;
 @property(nonatomic,strong) CALayer *contourImage;
 @property(nonatomic,strong) UIImage *appliedOutline;
@@ -70,15 +74,19 @@ static const void *NGBackdropStateKey=&NGBackdropStateKey;
 static void NGRestoreBackdrop(NGKeyboardBackdropState *state) {
     if (!state) return;
     UIVisualEffectView *host=state.host;
-    if (host && state.appliedEffect && host.effect==state.appliedEffect) host.effect=state.nativeEffect;
-    CALayer *layer=state.layer;
-    if (!layer) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    @try {
-        if (state.contourMask && layer.mask==state.contourMask) layer.mask=nil;
-        if (layer.opacity==state.appliedOpacity && layer.opacity!=state.nativeOpacity) layer.opacity=state.nativeOpacity;
-    } @finally { [CATransaction commit]; }
+    CALayer *layer=state.lightOverlay.layer;
+    if (state.contourMask && layer.mask==state.contourMask) layer.mask=nil;
+    [state.lightOverlay removeFromSuperview];
+    UIView *backdrop=state.nativeBackdropChild;
+    if (backdrop && fabs(backdrop.alpha)<0.0001) backdrop.alpha=state.nativeBackdropAlpha;
+    if (host) {
+        if ([host.backgroundColor isEqual:UIColor.clearColor]) host.backgroundColor=state.nativeHostBackground;
+        UIView *content=state.nativeContent;
+        if ([content.backgroundColor isEqual:UIColor.clearColor])
+            content.backgroundColor=state.nativeContentBackground;
+        if (!host.opaque) host.opaque=state.nativeHostOpaque;
+        if (!content.opaque) content.opaque=state.nativeContentOpaque;
+    }
 }
 
 static void NGRestoreKeyboardHosts(void) {
@@ -88,19 +96,6 @@ static void NGRestoreKeyboardHosts(void) {
         NGRestoreBackdrop(state);
     }
     [NGHosts removeAllObjects];
-}
-
-static CALayer *NGKeyboardBackdrop(UIVisualEffectView *host) {
-    Class viewClass=NSClassFromString(@"_UIVisualEffectBackdropView");
-    Class layerClass=NSClassFromString(@"CABackdropLayer");
-    if (!viewClass || !layerClass) return nil;
-    for (UIView *child in host.subviews) {
-        if (![child isKindOfClass:viewClass]) continue;
-        if ([child.layer isKindOfClass:layerClass]) return child.layer;
-        for (CALayer *layer in child.layer.sublayers)
-            if ([layer isKindOfClass:layerClass]) return layer;
-    }
-    return nil;
 }
 
 static void NGCollect(UIView *root, NSMutableArray<UIVisualEffectView *> *out, NSUInteger depth) {
@@ -186,7 +181,7 @@ static void NGApplyContour(UIVisualEffectView *host, CALayer *layer, NGKeyboardB
 
 static void NGApply(UIVisualEffectView *host) {
     NGKeyboardBackdropState *state=objc_getAssociatedObject(host,NGBackdropStateKey);
-    if (!host.window || CGRectIsEmpty(host.bounds)) {
+    if (!NGKeyboardGlassEnabled || !host.window || CGRectIsEmpty(host.bounds)) {
         if (state) {
             NGRestoreBackdrop(state);
             objc_setAssociatedObject(host,NGBackdropStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -194,61 +189,73 @@ static void NGApply(UIVisualEffectView *host) {
         }
         return;
     }
-    CALayer *layer=NGKeyboardBackdrop(host);
-    if (state && state.layer && state.layer!=layer) {
-        NGRestoreBackdrop(state);
-        objc_setAssociatedObject(host,NGBackdropStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [NGHosts removeObject:host];
-        state=nil;
-    }
     if (!state) {
         state=[NGKeyboardBackdropState new];
         state.host=host;
-        state.nativeEffect=host.effect;
-        state.layer=layer;
-        state.nativeOpacity=layer ? layer.opacity : 1.0f;
-        state.appliedOpacity=state.nativeOpacity;
+        state.nativeHostBackground=host.backgroundColor;
+        state.nativeContent=host.contentView;
+        state.nativeContentBackground=host.contentView.backgroundColor;
+        state.nativeHostOpaque=host.opaque;
+        state.nativeContentOpaque=host.contentView.opaque;
         objc_setAssociatedObject(host,NGBackdropStateKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!NGHosts) NGHosts=[NSHashTable weakObjectsHashTable];
         [NGHosts addObject:host];
-    } else if (state.appliedEffect && host.effect!=state.appliedEffect) {
-        // UIKit replaced its own effect: preserve that new native baseline.
-        state.nativeEffect=host.effect;
-        state.appliedEffect=nil;
     }
-    // UIKit owns the live blur. Do not gate this setter on the presence of a
-    // private CABackdropLayer: some keyboard hosts expose no such layer.
-    if (!state.appliedEffect) {
-        UIBlurEffect *light=[UIBlurEffect effectWithStyle:UIBlurEffectStyleLight];
-        if (light) {
-            host.effect=light;
-            state.appliedEffect=host.effect;
-        }
+    if (state.nativeContent!=host.contentView) {
+        UIView *oldContent=state.nativeContent;
+        if ([oldContent.backgroundColor isEqual:UIColor.clearColor])
+            oldContent.backgroundColor=state.nativeContentBackground;
+        if (!oldContent.opaque) oldContent.opaque=state.nativeContentOpaque;
+        state.nativeContent=host.contentView;
+        state.nativeContentBackground=host.contentView.backgroundColor;
+        state.nativeContentOpaque=host.contentView.opaque;
     }
-    // The effect setter can replace the backdrop hierarchy. Re-query before
-    // changing only the optional opacity and plugin-owned contour mask.
-    layer=NGKeyboardBackdrop(host);
-    if (layer!=state.layer) {
-        CALayer *old=state.layer;
-        if (old && state.contourMask && old.mask==state.contourMask) old.mask=nil;
-        if (old && old.opacity==state.appliedOpacity) old.opacity=state.nativeOpacity;
-        state.layer=layer;
-        state.contourMask=nil;
-        state.contourImage=nil;
-        state.appliedOutline=nil;
-        state.nativeOpacity=layer ? layer.opacity : 1.0f;
-        state.appliedOpacity=state.nativeOpacity;
+    // The host owns this non-interactive background child. A reused keyboard
+    // cannot leave an orphaned window-level sibling, and keys stay outside it.
+    if (!state.lightOverlay) {
+        state.lightOverlay=[[UIVisualEffectView alloc] initWithEffect:
+            [UIBlurEffect effectWithStyle:UIBlurEffectStyleLight]];
+        state.lightOverlay.userInteractionEnabled=NO;
+        state.lightOverlay.isAccessibilityElement=NO;
+        state.tintOverlay=[UIView new];
+        state.tintOverlay.userInteractionEnabled=NO;
+        state.tintOverlay.backgroundColor=[UIColor colorWithWhite:0 alpha:0.08];
+        [state.lightOverlay.contentView addSubview:state.tintOverlay];
     }
-    if (!layer) return; // Light remains active; no optional private-layer edits.
-    if (layer.opacity!=state.appliedOpacity) state.nativeOpacity=layer.opacity;
-    float opacity=state.nativeOpacity*(float)NGSystemAlpha;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    @try {
-        if (layer.opacity!=opacity) layer.opacity=opacity;
-        state.appliedOpacity=layer.opacity;
-        NGApplyContour(host,layer,state);
-    } @finally { [CATransaction commit]; }
+    if (state.lightOverlay.superview!=host.contentView) {
+        [state.lightOverlay removeFromSuperview];
+        [host.contentView insertSubview:state.lightOverlay atIndex:0];
+    }
+    if (!CGRectEqualToRect(state.lightOverlay.frame,host.contentView.bounds))
+        state.lightOverlay.frame=host.contentView.bounds;
+    if (!CGRectEqualToRect(state.tintOverlay.frame,state.lightOverlay.contentView.bounds))
+        state.tintOverlay.frame=state.lightOverlay.contentView.bounds;
+    if (state.lightOverlay.alpha!=NGSystemAlpha) state.lightOverlay.alpha=NGSystemAlpha;
+
+    Class childClass=NSClassFromString(@"_UIVisualEffectBackdropView");
+    UIView *child=nil;
+    if (childClass) for (UIView *v in host.subviews)
+        if ([v isKindOfClass:childClass]) { child=v; break; }
+    if (child!=state.nativeBackdropChild) {
+        UIView *old=state.nativeBackdropChild;
+        if (old && fabs(old.alpha)<0.0001) old.alpha=state.nativeBackdropAlpha;
+        state.nativeBackdropChild=child;
+        state.nativeBackdropAlpha=child ? child.alpha : 1.0;
+    } else if (child && fabs(child.alpha)>0.0001)
+        state.nativeBackdropAlpha=child.alpha; // UIKit supplied a new baseline.
+    if (child && child.alpha!=0) child.alpha=0;
+    if (![host.backgroundColor isEqual:UIColor.clearColor])
+        state.nativeHostBackground=host.backgroundColor;
+    if (![host.contentView.backgroundColor isEqual:UIColor.clearColor])
+        state.nativeContentBackground=host.contentView.backgroundColor;
+    if (host.opaque) state.nativeHostOpaque=YES;
+    if (host.contentView.opaque) state.nativeContentOpaque=YES;
+    host.backgroundColor=UIColor.clearColor;
+    host.contentView.backgroundColor=UIColor.clearColor;
+    host.opaque=NO;
+    host.contentView.opaque=NO;
+    // Round only the plugin's Light view; no native mask is modified.
+    NGApplyContour(host,state.lightOverlay.layer,state);
 }
 
 static void (*NGOriginalLayout)(id,SEL);
@@ -260,6 +267,30 @@ static void NGLayout(id self, SEL cmd) {
         if (!NGPrefsLoaded || CACurrentMediaTime()-NGLastPreferenceCheck>1) NGReadPrefs();
         if (NGKeyboardGlassEnabled) NGApply(self);
     } @finally { NGUpdating=NO; }
+}
+static void (*NGOriginalWindow)(id,SEL);
+static void (*NGOriginalParent)(id,SEL);
+static void NGHostMoved(UIVisualEffectView *host) {
+    if (NGUpdating || NGReadingPrefs) return;
+    if (host.window && host.superview) {
+        [host setNeedsLayout];
+        return;
+    }
+    NGUpdating=YES;
+    @try {
+        NGKeyboardBackdropState *state=objc_getAssociatedObject(host,NGBackdropStateKey);
+        objc_setAssociatedObject(host,NGBackdropStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [NGHosts removeObject:host];
+        NGRestoreBackdrop(state);
+    } @finally { NGUpdating=NO; }
+}
+static void NGWindow(id self, SEL cmd) {
+    NGOriginalWindow(self,cmd);
+    NGHostMoved(self);
+}
+static void NGParent(id self, SEL cmd) {
+    NGOriginalParent(self,cmd);
+    NGHostMoved(self);
 }
 static void NGPreferenceChanged(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef info) {
     (void)center; (void)observer; (void)name; (void)object; (void)info;
@@ -307,6 +338,15 @@ static void NGInstallBackdropHook(void) {
         if (installed) return;
         installed=YES;
         hook(cls,sel,(IMP)NGLayout,(IMP *)&NGOriginalLayout);
+        static BOOL windowInstalled=NO,parentInstalled=NO;
+        if (!windowInstalled && NGHasVoidMethod(cls,@selector(didMoveToWindow))) {
+            windowInstalled=YES;
+            hook(cls,@selector(didMoveToWindow),(IMP)NGWindow,(IMP *)&NGOriginalWindow);
+        }
+        if (!parentInstalled && NGHasVoidMethod(cls,@selector(didMoveToSuperview))) {
+            parentInstalled=YES;
+            hook(cls,@selector(didMoveToSuperview),(IMP)NGParent,(IMP *)&NGOriginalParent);
+        }
 }
 __attribute__((constructor)) static void NGInstall(void) {
     @autoreleasepool {
