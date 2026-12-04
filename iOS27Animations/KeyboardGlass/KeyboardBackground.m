@@ -68,10 +68,11 @@ static const void *NGBackdropStateKey=&NGBackdropStateKey;
 @end
 
 static void NGRestoreBackdrop(NGKeyboardBackdropState *state) {
-    CALayer *layer=state.layer;
-    if (!layer) return;
+    if (!state) return;
     UIVisualEffectView *host=state.host;
     if (host && state.appliedEffect && host.effect==state.appliedEffect) host.effect=state.nativeEffect;
+    CALayer *layer=state.layer;
+    if (!layer) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     @try {
@@ -185,40 +186,65 @@ static void NGApplyContour(UIVisualEffectView *host, CALayer *layer, NGKeyboardB
 
 static void NGApply(UIVisualEffectView *host) {
     NGKeyboardBackdropState *state=objc_getAssociatedObject(host,NGBackdropStateKey);
-    CALayer *layer=host.window && !CGRectIsEmpty(host.bounds) ? NGKeyboardBackdrop(host) : nil;
-    if (state && state.layer!=layer) {
+    if (!host.window || CGRectIsEmpty(host.bounds)) {
+        if (state) {
+            NGRestoreBackdrop(state);
+            objc_setAssociatedObject(host,NGBackdropStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [NGHosts removeObject:host];
+        }
+        return;
+    }
+    CALayer *layer=NGKeyboardBackdrop(host);
+    if (state && state.layer && state.layer!=layer) {
         NGRestoreBackdrop(state);
         objc_setAssociatedObject(host,NGBackdropStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [NGHosts removeObject:host];
         state=nil;
     }
-    if (!layer) return; // Unknown host: leave UIKit unchanged.
-    if (state && host.effect!=state.appliedEffect) {
-        state.nativeEffect=host.effect;
-        state.appliedEffect=nil;
-    }
-    UIBlurEffect *light=[UIBlurEffect effectWithStyle:UIBlurEffectStyleLight];
-    if (!light) return;
     if (!state) {
         state=[NGKeyboardBackdropState new];
-        state.layer=layer;
         state.host=host;
-        state.nativeOpacity=layer.opacity;
-        state.appliedOpacity=layer.opacity;
         state.nativeEffect=host.effect;
+        state.layer=layer;
+        state.nativeOpacity=layer ? layer.opacity : 1.0f;
+        state.appliedOpacity=state.nativeOpacity;
         objc_setAssociatedObject(host,NGBackdropStateKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!NGHosts) NGHosts=[NSHashTable weakObjectsHashTable];
         [NGHosts addObject:host];
+    } else if (state.appliedEffect && host.effect!=state.appliedEffect) {
+        // UIKit replaced its own effect: preserve that new native baseline.
+        state.nativeEffect=host.effect;
+        state.appliedEffect=nil;
     }
+    // UIKit owns the live blur. Do not gate this setter on the presence of a
+    // private CABackdropLayer: some keyboard hosts expose no such layer.
+    if (!state.appliedEffect) {
+        UIBlurEffect *light=[UIBlurEffect effectWithStyle:UIBlurEffectStyleLight];
+        if (light) {
+            host.effect=light;
+            state.appliedEffect=host.effect;
+        }
+    }
+    // The effect setter can replace the backdrop hierarchy. Re-query before
+    // changing only the optional opacity and plugin-owned contour mask.
+    layer=NGKeyboardBackdrop(host);
+    if (layer!=state.layer) {
+        CALayer *old=state.layer;
+        if (old && state.contourMask && old.mask==state.contourMask) old.mask=nil;
+        if (old && old.opacity==state.appliedOpacity) old.opacity=state.nativeOpacity;
+        state.layer=layer;
+        state.contourMask=nil;
+        state.contourImage=nil;
+        state.appliedOutline=nil;
+        state.nativeOpacity=layer ? layer.opacity : 1.0f;
+        state.appliedOpacity=state.nativeOpacity;
+    }
+    if (!layer) return; // Light remains active; no optional private-layer edits.
     if (layer.opacity!=state.appliedOpacity) state.nativeOpacity=layer.opacity;
     float opacity=state.nativeOpacity*(float)NGSystemAlpha;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     @try {
-        if (host.effect!=state.appliedEffect) {
-            host.effect=light;
-            state.appliedEffect=host.effect;
-        }
         if (layer.opacity!=opacity) layer.opacity=opacity;
         state.appliedOpacity=layer.opacity;
         NGApplyContour(host,layer,state);

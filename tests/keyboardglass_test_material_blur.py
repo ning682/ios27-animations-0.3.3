@@ -9,6 +9,11 @@ assert 'host.effect=light;' in s and 'state.appliedEffect=host.effect;' in s
 assert 'host.effect=state.nativeEffect;' in s and 'if (layer.mask && layer.mask!=state.contourMask) return;' in s
 assert 'NGDrawOutline(values)' in s and 'NGApplyContour(host,layer,state);' in s
 assert 'CornerRadius' in s and 'CornerShape' in s
+apply=s.split('static void NGApply(UIVisualEffectView *host) {',1)[1].split('\nstatic void (*NGOriginalLayout)',1)[0]
+assert apply.index('host.effect=light;') < apply.index('if (!layer) return;')
+assert 'if (!state.appliedEffect)' in apply
+assert 'layer=NGKeyboardBackdrop(host);' in apply
+assert 'if (host && state.appliedEffect && host.effect==state.appliedEffect) host.effect=state.nativeEffect;' in s
 root=plistlib.loads((P/'iOS27Animations/Prefs/Resources/KeyboardGlass.plist').read_bytes())['items']
 assert not any(x.get('key')=='GaussianBlurStrength' for x in root)
 assert [x['key'] for x in root if x.get('cell')=='PSSliderCell']==['SystemAlpha','CornerRadius','CornerShape']
