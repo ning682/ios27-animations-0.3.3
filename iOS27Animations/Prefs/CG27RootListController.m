@@ -150,6 +150,8 @@ static void CG27ApplySliderTint(UIView *view) {
     }
     CFPreferencesAppSynchronize(domain);
     CFPreferencesSetAppValue(CFSTR("KeyboardGlassEnabled"), kCFBooleanTrue, (__bridge CFStringRef)NGDomain);
+    CFPreferencesSetAppValue(CFSTR("EdgeBrightnessPercent"), NULL, (__bridge CFStringRef)NGDomain);
+    CFPreferencesSetAppValue(CFSTR("EdgeThicknessPercent"), NULL, (__bridge CFStringRef)NGDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
     NSError *keyboardError = nil;
     if (!NGPublishGlobalSnapshot(&keyboardError))

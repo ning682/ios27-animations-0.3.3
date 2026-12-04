@@ -17,7 +17,7 @@ assert main[9]['key']=='KeyboardGlassEnabled' and main[9]['label']=='Enabled' an
 assert main[10]['cell']=='PSLinkCell' and main[10]['plist']=='KeyboardGlass'
 assert main[11:]==[{'cell':'PSGroupCell'}, {'action':'resetSettings','cell':'PSButtonCell','label':'Reset settings'}, {'action':'respring','cell':'PSButtonCell','label':'Respring'}]
 links=[x for x in main if x.get('cell')=='PSLinkCell']
-assert [(x['label'],x['plist']) for x in links]==[('ios27动画','AppAnimations'),('通知横幅动画','BannerAnimation'),('Keyboard Glass','KeyboardGlass')]
+assert [(x['label'],x['plist']) for x in links]==[('ios27动画','AppAnimations'),('通知横幅动画','BannerAnimation'),('Keyboard edge glow','KeyboardGlass')]
 assert [x['key'] for x in pages['BannerAnimation']['items'] if 'key' in x]==['BannerElasticity','BannerTransitionScale','BannerDwellScale']
 app_rows=pages['AppAnimations']['items']
 assert not any(x.get('cell')=='PSLinkCell' for x in app_rows), 'nested third-level links remain'
@@ -36,7 +36,7 @@ for page in pages.values():
             assert item['PostNotification'] in ('com.ning.ios2627anims/changed','com.ning.keyboardglass/ReloadPrefs')
 assert not list((root/'iOS27Animations').glob('**/NB27*.dylib'))
 assert not (res/'en.lproj').exists() and not (res/'ru.lproj').exists()
-assert sum(x.get('label')=='Keyboard Glass' and x.get('plist')=='KeyboardGlass' for x in links)==1
+assert sum(x.get('label')=='Keyboard edge glow' and x.get('plist')=='KeyboardGlass' for x in links)==1
 assert sum(bool(x.get('entry')) for x in main)==0
 assert (root/'iOS27Animations/Makefile').read_text().count('KeyboardGlass/KeyboardBackground.m')==1
 assert 'KeyboardGlassController.m' in (root/'iOS27Animations/Prefs/Makefile').read_text()
@@ -46,10 +46,10 @@ assert 'readPreferenceValue:' not in base_header and 'readPreferenceValue:' in k
 kgcontroller=(root/'iOS27Animations/Prefs/KeyboardGlassController.m').read_text()
 assert '@interface CG27KeyboardGlassController : CG27PageController' in kg_header
 assert not any(x in kgcontroller for x in ('reloadData','UIApplicationDidBecomeActiveNotification','ngSpecifiers','loadSpecifiersFromPlistName:'))
-assert sum(x.get('cell')=='PSSwitchCell' for x in pages['KeyboardGlass']['items'])==2
+assert sum(x.get('cell')=='PSSwitchCell' for x in pages['KeyboardGlass']['items'])==0
 assert [x['key'] for x in main if x.get('defaults')=='com.ning.keyboardglass']==['KeyboardGlassEnabled']
-assert [x['key'] for x in pages['KeyboardGlass']['items'] if x.get('cell')=='PSSliderCell']==['SystemAlpha','CornerRadius','CornerShape']
-assert sum(x.get('cell')=='PSGroupCell' for x in pages['KeyboardGlass']['items'])==3
+assert [x['key'] for x in pages['KeyboardGlass']['items'] if x.get('cell')=='PSSliderCell']==['EdgeBrightnessPercent','EdgeThicknessPercent']
+assert sum(x.get('cell')=='PSGroupCell' for x in pages['KeyboardGlass']['items'])==1
 assert all('cellClass' not in x and 'height' not in x for x in pages['KeyboardGlass']['items'] if x.get('cell')=='PSSliderCell')
 for lang in ('zh-Hans',):
     pairs=re.findall(r'^"([^"\n]+)"\s*=\s*"([^"\n]*)";', (res/(lang+'.lproj')/'KeyboardGlass.strings').read_text(),re.M)
@@ -60,7 +60,8 @@ for lang in ('zh-Hans',):
 kgsource=(root/'iOS27Animations/KeyboardGlass/KeyboardBackground.m').read_text()
 mk=(root/'iOS27Animations/Makefile').read_text()
 assert 'KeyboardGlass/KeyboardBackground.m' in mk
-assert 'NGInstallCandidateHooks();' in kgsource and 'NGInstallBackdropHook();' in kgsource
+assert 'NGInstallBackdropHook();' in kgsource
+assert 'NGInstallCandidateHooks' not in kgsource and 'CandidateHighlight' not in kgsource and 'CandidateControls' not in kgsource
 assert 'com.apple.Preferences' not in kgsource[kgsource.index('__attribute__((constructor)) static void NGInstall(void)'):]
 filter_text=(root/'iOS27Animations/iOS2627Anims.plist').read_text()
 assert 'com.apple.Preferences' in filter_text

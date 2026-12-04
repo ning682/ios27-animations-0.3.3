@@ -108,7 +108,7 @@
 			<key>isController</key>
 			<true/>
 			<key>label</key>
-			<string>Keyboard Glass</string>
+			<string>Keyboard edge glow</string>
 			<key>plist</key>
 			<string>KeyboardGlass</string>
 		</dict>

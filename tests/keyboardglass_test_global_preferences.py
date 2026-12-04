@@ -18,6 +18,8 @@ int main(int argc,const char *argv[]) {
    CFPreferencesSetAppValue(CFSTR("MaterialBlurEnabled"),kCFBooleanTrue,(__bridge CFStringRef)NGDomain);
    CFPreferencesSetAppValue(CFSTR("MaterialBlurStrength"),(__bridge CFNumberRef)@0.65,(__bridge CFStringRef)NGDomain);
    CFPreferencesSetAppValue(CFSTR("SystemAlpha"),(__bridge CFNumberRef)@0.42,(__bridge CFStringRef)NGDomain);
+   CFPreferencesSetAppValue(CFSTR("EdgeBrightnessPercent"),(__bridge CFNumberRef)@64,(__bridge CFStringRef)NGDomain);
+   CFPreferencesSetAppValue(CFSTR("EdgeThicknessPercent"),(__bridge CFNumberRef)@22,(__bridge CFStringRef)NGDomain);
    NSDictionary *overrides=@{@"clear":@{@"CornerRadius":@31,@"CornerShape":@3.2}};
    CFPreferencesSetAppValue(CFSTR("Overrides"),(__bridge CFDictionaryRef)overrides,(__bridge CFStringRef)NGDomain);
    NSError *error=nil;NSCAssert(NGPublishGlobalSnapshot(&error),@"publish failed %@",error);
@@ -41,6 +43,10 @@ int main(int argc,const char *argv[]) {
    NSCAssert((NGValidateSnapshot(@{@"Schema":@1,@"Configuration":@{@"Skin":@"clear",@"SystemAlpha":@1,@"Overrides":@{},@"MaterialBlurStrength":@2}})==nil),@"invalid blur strength accepted");
    NSCAssert(NGValidateSnapshot(@{@"Schema":@1,@"Configuration":@{@"Skin":@"clear",@"SystemAlpha":@1,@"Overrides":@{}}})!=nil,@"legacy snapshot rejected");
    NSCAssert(fabs([NGCopyPreference(@"SystemAlpha") doubleValue]-.42)<1e-6,@"alpha not shared");
+   NSCAssert([NGCopyPreference(@"EdgeBrightnessPercent") doubleValue]==64,@"edge brightness not shared");
+   NSCAssert([NGCopyPreference(@"EdgeThicknessPercent") doubleValue]==22,@"edge thickness not shared");
+   NSDictionary *invalidEdge=@{@"Schema":@1,@"Configuration":@{@"Skin":@"clear",@"SystemAlpha":@1,@"Overrides":@{},@"EdgeBrightnessPercent":@101}};
+   NSCAssert(NGValidateSnapshot(invalidEdge)==nil,@"out-of-range edge intensity accepted");
    NSCAssert([NGEffectiveValues(NGSelectedSkin())[@"CornerRadius"] doubleValue]==31,@"radius not shared");
    NSCAssert([NGEffectiveValues(@"clear")[@"CornerRadius"] doubleValue]==31,@"skin reset adjusted radius");
    NSCAssert([NGNormalizeSkin(@"liquid") isEqual:@"clear"],@"retired skin did not fall back to clear");

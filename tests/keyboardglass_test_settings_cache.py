@@ -15,18 +15,14 @@ assert [row.get('plist') for row in root['items']
         if row.get('detail') == 'CG27KeyboardGlassController'] == ['KeyboardGlass']
 
 rows = page['items']
-assert len(rows) == 8  # Five controls and three group specifiers.
+assert len(rows) == 3  # Native-material note plus two GlassPlatter controls.
 assert [row.get('key', row.get('label')) for row in rows] == [
-    'Candidate bar', 'HideCandidateControls', 'HideCandidateHighlight',
-    'Light blur', 'SystemAlpha',
-    'Contour', 'CornerRadius', 'CornerShape',
+    'Native keyboard material', 'EdgeBrightnessPercent', 'EdgeThicknessPercent',
 ]
 assert [row['label'] for row in rows if row['cell'] == 'PSGroupCell'] == [
-    'Candidate bar', 'Light blur', 'Contour',
+    'Native keyboard material',
 ]
-assert [row['key'] for row in rows if row['cell'] == 'PSSwitchCell'] == [
-    'HideCandidateControls', 'HideCandidateHighlight',
-]
+assert [row['key'] for row in rows if row['cell'] == 'PSSwitchCell'] == []
 slider_ranges = {}
 for row in rows:
     if row['cell'] == 'PSGroupCell':
@@ -34,14 +30,11 @@ for row in rows:
     assert row['defaults'] == 'com.ning.keyboardglass'
     assert row['get'] == 'readPreferenceValue:'
     assert row['set'] == 'setPreferenceValue:specifier:'
-    if row['cell'] == 'PSSliderCell':
-        assert not {'cellClass', 'height'} & row.keys(), row['key']
-        assert row['showValue'] is True
-        slider_ranges[row['key']] = (row['min'], row['max'], row['default'])
+    assert row['showValue'] is True
+    slider_ranges[row['key']] = (row['min'], row['max'], row['default'])
 assert slider_ranges == {
-    'SystemAlpha': (0, 1, 1),
-    'CornerRadius': (0, 40, 14),
-    'CornerShape': (2, 5, 2),
+    'EdgeBrightnessPercent': (0, 100, 100),
+    'EdgeThicknessPercent': (0, 100, 50),
 }
 
 strings = (resources / 'zh-Hans.lproj' / 'KeyboardGlass.strings').read_text(encoding='utf-8')
@@ -57,4 +50,4 @@ assert not re.search(r'\b(?:setSpecifiers|loadSpecifiersFromPlistName):|-\s*\([^
 assert not re.search(r'UIApplicationDidBecomeActiveNotification|reloadData|ngSpecifiers', controller + header)
 appearance = re.search(r'- \(void\)viewWillAppear:[^}]+}', controller).group()
 assert '[self changed]' in appearance and 'reload' not in appearance
-print('PASS: 6 native control rows across 3 groups; common specifier loader, no foreground rebuild.')
+print('PASS: native keyboard material note, two edge sliders, common specifier loader; no foreground rebuild.')

@@ -25,7 +25,7 @@ for page in ('Root','AppAnimations','NotificationCenter','Advanced','KeyboardGla
     keys.add(data['title'])
     assert not (keys-set(translations)-{'@bazik1337','GitHub'}),keys-set(translations)
     if page=='Root': assert translations.get('Enabled')=='启用'
-    if page=='Root': assert translations.get('Keyboard Glass')=='键盘仿玻璃'
+    if page=='Root': assert translations.get('Keyboard edge glow')=='键盘边缘光影'
     assert all(translations.values())
     print(page,len(data['items']),len(translations))
 for p in root.rglob('*.plist'):
@@ -38,7 +38,7 @@ entry=plistlib.loads((prefs/'layout/Library/PreferenceLoader/Preferences/iOS2627
 assert entry['label']=='iOS 27 动画' and entry['icon']=='icon.png'
 main=plistlib.loads((prefs/'Resources/Root.plist').read_bytes())['items']
 links=[x for x in main if x.get('cell')=='PSLinkCell']
-assert sum(x.get('label')=='Keyboard Glass' and x.get('plist')=='KeyboardGlass' for x in links)==1
+assert sum(x.get('label')=='Keyboard edge glow' and x.get('plist')=='KeyboardGlass' for x in links)==1
 assert not (prefs/'KeyboardGlassEntry.plist').exists()
 control=dict(line.split(': ',1) for line in (original/'control').read_text().splitlines() if ': ' in line)
 assert control['Version']==os.environ.get('PACKAGE_VERSION','0.3') and control['Architecture']==os.environ.get('PACKAGE_ARCH','iphoneos-arm64e')

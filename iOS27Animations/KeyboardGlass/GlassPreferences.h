@@ -82,6 +82,11 @@ static inline NSDictionary *NGValidateSnapshot(id envelope) {
     id gaussian=config[@"GaussianBlurStrength"];
     if (gaussian && (![gaussian isKindOfClass:NSNumber.class] ||
         !isfinite([gaussian doubleValue]) || [gaussian doubleValue]<0 || [gaussian doubleValue]>1)) return nil;
+    for(NSString *key in @[@"EdgeBrightnessPercent",@"EdgeThicknessPercent"]) {
+        id value=config[key];
+        if(value && (![value isKindOfClass:NSNumber.class] || !isfinite([value doubleValue]) ||
+            [value doubleValue]<0 || [value doubleValue]>100)) return nil;
+    }
     double alpha=[config[@"SystemAlpha"] doubleValue];
     if (!isfinite(alpha) || alpha<0 || alpha>1) return nil;
     for (id key in config[@"Overrides"]) {
@@ -141,7 +146,11 @@ static inline BOOL NGPublishGlobalSnapshot(NSError **error) {
     id strength=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("MaterialBlurStrength"),(__bridge CFStringRef)NGDomain));
     id enabled=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("KeyboardGlassEnabled"),(__bridge CFStringRef)NGDomain));
     id gaussian=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("GaussianBlurStrength"),(__bridge CFStringRef)NGDomain));
-    NSDictionary *config=@{@"GaussianBlurStrength":@(NGNumber(gaussian,0.5,0,1)),@"KeyboardGlassEnabled":@(![enabled isKindOfClass:NSNumber.class] || [enabled boolValue]),
+    id edgeBrightness=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("EdgeBrightnessPercent"),(__bridge CFStringRef)NGDomain));
+    id edgeThickness=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("EdgeThicknessPercent"),(__bridge CFStringRef)NGDomain));
+    NSDictionary *config=@{@"GaussianBlurStrength":@(NGNumber(gaussian,0.5,0,1)),
+        @"EdgeBrightnessPercent":@(NGNumber(edgeBrightness,100,0,100)),
+        @"EdgeThicknessPercent":@(NGNumber(edgeThickness,50,0,100)),@"KeyboardGlassEnabled":@(![enabled isKindOfClass:NSNumber.class] || [enabled boolValue]),
         @"MaterialBlurEnabled":@([blur isKindOfClass:NSNumber.class] && [blur boolValue]),
         @"MaterialBlurStrength":@(NGNumber(strength,0.5,0,1)),@"Skin":NGNormalizeSkin(skin),
         @"HideCandidateHighlight":@([highlight isKindOfClass:NSNumber.class] && [highlight boolValue]),
