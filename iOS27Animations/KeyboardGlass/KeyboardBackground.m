@@ -7,10 +7,9 @@
 #import "KeyboardContourMath.h"
 #import <objc/message.h>
 
-// Native material stays intact: no replacement effect, tint, alpha or filters.
-// Explicit user corner controls own a reversible mask; the two independent
-// candidate visibility switches are restored without changing candidate text.
-static BOOL NGKeyboardGlassEnabled=YES,NGPrefsLoaded,NGReadingPrefs,NGUpdating;
+// Native geometry/material/input stay intact. Only owned CALayers draw inside
+// a verified visible keyboard background region; never mask the full-screen host.
+static BOOL NGKeyboardGlassEnabled=YES,NGPrefsLoaded,NGReadingPrefs,NGUpdating,NGKeyboardHiding;
 static CGFloat NGEdgeBrightness=1.0,NGEdgeThickness=0.5,NGCornerRadius=14,NGCornerShape=2;
 static BOOL NGHideCandidateControls,NGHideCandidateHighlight;
 static void NGRefreshCandidateControls(void);
@@ -42,9 +41,7 @@ static void NGQueueHost(UIView *host);
 @property(nonatomic,strong) NSArray *key;
 @property(nonatomic,strong) NSArray *appliedKey;
 @property(nonatomic,strong) id traitToken;
-@property(nonatomic,strong) CAShapeLayer *contourMask;
-@property(nonatomic) CGFloat nativeRadius;
-@property(nonatomic) BOOL radiusOwned;
+@property(nonatomic) CGRect region;
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic) NSUInteger failures;
 @property(nonatomic) BOOL inFlight;
@@ -62,6 +59,7 @@ static void NGQueueHost(UIView *host);
 @end
 
 #import "KeyboardContour.h"
+#import "KeyboardRegion.h"
 
 static void NGReadPrefs(void) {
     if(NGReadingPrefs) return;
@@ -87,7 +85,7 @@ static void NGReadPrefs(void) {
 static void NGRemoveHost(UIView *host) {
     NGKeyboardEdgeState *state=objc_getAssociatedObject(host,NGEdgeStateKey);
     state.generation++;
-    NGRestoreContour(host,state);
+    // Removal touches only our layer/state; native input geometry is untouched.
     SEL unregister=NSSelectorFromString(@"unregisterForTraitChanges:");
     if(state.traitToken && [host respondsToSelector:unregister])
         ((void(*)(id,SEL,id))objc_msgSend)(host,unregister,state.traitToken);
@@ -104,13 +102,11 @@ static UIView *NGFindHost(UIView *view) {
         if(NGInputHostClass && [view isKindOfClass:NGInputHostClass])return view;
     return nil; // Never fall back to a window, chat input or generic container.
 }
-static CGFloat NGNativeRadius(UIView *host) {
-    // Respect a foreign system mask; otherwise the explicit corner setting
-    // controls the whole keyboard, never individual candidate/backdrop slices.
-    NGKeyboardEdgeState *state=objc_getAssociatedObject(host,NGEdgeStateKey);
-    CGFloat radius=(host.layer.mask && host.layer.mask!=state.contourMask)?host.layer.cornerRadius:NGCornerRadius;
+static CGFloat NGNativeRadius(UIView *host,CGSize size) {
+    // Corner controls shape our perimeter, not the native full-screen host.
+    CGFloat radius=host.layer.mask?host.layer.cornerRadius:NGCornerRadius;
     if(!isfinite(radius))return 0;
-    return MIN(MAX(radius,0),MIN(host.bounds.size.width,host.bounds.size.height)/2);
+    return MIN(MAX(radius,0),MIN(size.width,size.height)/2);
 }
 static NGKeyboardEdgeImages *NGMakeEdgeImages(CGSize size,CGFloat radius,CGFloat scale,BOOL dark,
     CGFloat brightness,CGFloat thickness,CGFloat shape) {
@@ -227,9 +223,10 @@ static void NGApply(UIView *host) {
     if(!host)return;
     if(NGFindHost(host)!=host)return;
     CGRect rect=host.bounds;
-    if(!NGKeyboardGlassEnabled || !host.window || !host.superview || CGRectIsEmpty(rect) ||
+    if(!NGKeyboardGlassEnabled || NGKeyboardHiding || !host.window || !host.superview || CGRectIsEmpty(rect) ||
        !isfinite(rect.origin.x) || !isfinite(rect.origin.y) ||
-       !isfinite(rect.size.width) || !isfinite(rect.size.height)) {
+       !isfinite(rect.size.width) || !isfinite(rect.size.height) ||
+       !NGVisibleKeyboardRegion(host,&rect)) {
         NGRemoveHost(host);return;
     }
     NGKeyboardEdgeState *state=objc_getAssociatedObject(host,NGEdgeStateKey);
@@ -245,7 +242,8 @@ static void NGApply(UIView *host) {
     NGRegisterHostTraits(host,state);
     CGFloat scale=host.traitCollection.displayScale;
     if(!isfinite(scale) || scale<=0)scale=host.window.screen.scale;
-    CGFloat radius=NGNativeRadius(host);
+    state.region=rect;
+    CGFloat radius=NGNativeRadius(host,rect.size);
     BOOL dark=host.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark;
     [CATransaction begin];[CATransaction setDisableActions:YES];
     // Child layers inherit all native geometry, ancestor animation, visibility
@@ -253,15 +251,14 @@ static void NGApply(UIView *host) {
     // shadow: clipping imposed by UIKit is intentionally respected.
     if(state.root.superlayer!=host.layer || host.layer.sublayers.lastObject!=state.root)
         [host.layer addSublayer:state.root];
-    state.root.frame=host.bounds;
+    state.root.frame=rect;
     // Visibility is inherited. Copying a transient host.hidden into our root
     // would latch it off if UIKit later unhides without another layout.
     state.root.hidden=NO;
-    CGRect bounds=CGRectMake(0,0,host.bounds.size.width,host.bounds.size.height);
+    CGRect bounds=CGRectMake(0,0,rect.size.width,rect.size.height);
     state.shade.frame=CGRectInset(bounds,-3,-3);state.glow.frame=state.shade.frame;
     state.shadow.frame=bounds;
-    CGFloat shape=(host.layer.mask && host.layer.mask!=state.contourMask)?2:NGCornerShape;
-    NGApplyContour(host,state,bounds,radius,shape);
+    CGFloat shape=host.layer.mask?2:NGCornerShape;
     CGPathRef path=NGCreateKeyboardContour(bounds,radius,shape);
     state.shadow.shadowPath=path;CGPathRelease(path);
     state.shadow.shadowColor=UIColor.blackColor.CGColor;
@@ -362,7 +359,7 @@ static void NGDiscoverHosts(void) {
     NSArray<UIWindow *> *windows=UIApplication.sharedApplication.windows;
 #pragma clang diagnostic pop
     for(UIWindow *window in windows){
-        if(![NSStringFromClass(window.class) containsString:@"Keyboard"])continue;
+        if(!NGKeyboardWindow(window))continue;
         NSMutableArray<UIView *> *queue=[NSMutableArray arrayWithObject:window];
         NSUInteger visited=0;
         while(queue.count && visited++<256){
@@ -378,8 +375,12 @@ __attribute__((constructor)) static void NGInstall(void) {
             (__bridge CFStringRef)NGChanged,NULL,CFNotificationSuspensionBehaviorCoalesce);
         for(NSNotificationName name in @[UIApplicationDidBecomeActiveNotification,UIKeyboardWillShowNotification,
             UIKeyboardDidShowNotification,UIKeyboardDidChangeFrameNotification,UIWindowDidBecomeKeyNotification])
-            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){
+            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){
+                if([note.name isEqual:UIKeyboardWillShowNotification] || [note.name isEqual:UIKeyboardDidShowNotification])NGKeyboardHiding=NO;
                 NGReadPrefs();NGInstallBackdropHook();NGInstallCandidateHooks();NGDiscoverHosts();NGRefreshHosts();}];
+        for(NSNotificationName name in @[UIKeyboardWillHideNotification,UIKeyboardDidHideNotification])
+            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){
+                NGKeyboardHiding=YES;NGRestoreKeyboardHosts();}];
         dispatch_async(dispatch_get_main_queue(),^{
             NGInstallBackdropHook();NGInstallCandidateHooks();NGReadPrefs();NGDiscoverHosts();
         });

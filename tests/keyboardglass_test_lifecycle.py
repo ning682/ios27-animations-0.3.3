@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PRODUCTION = ROOT / "iOS27Animations/KeyboardGlass"
 FIXTURE = Path(__file__).resolve().parent / "keyboardglass-lifecycle"
 CASES = (
-    "ownership", "contour", "hooks", "traits", "stale-color", "stale-size",
+    "ownership", "contour", "fullscreen", "hooks", "traits", "stale-color", "stale-size",
     "lifecycle", "weak-owner", "failure-alloc-first", "failure-alloc-second",
     "failure-image-first", "failure-image-second",
 )

@@ -25,7 +25,7 @@
     UITraitCollection *_traits;
     NSUInteger _ngLayoutCalls,_ngWindowCalls,_ngParentCalls,_ngTraitCalls;
 }
-- (instancetype)init { if((self=[super init])){_layer=[CALayer layer];_children=[NSMutableArray new];}return self; }
+- (instancetype)init { if((self=[super init])){_layer=[CALayer layer];_children=[NSMutableArray new];_userInteractionEnabled=YES;}return self; }
 - (instancetype)initWithFrame:(CGRect)frame { if((self=[self init]))self.frame=frame;return self; }
 - (CALayer *)layer { return _layer; }
 - (CGRect)frame { return _layer.frame; }
@@ -79,6 +79,8 @@
 + (instancetype)sharedApplication { static UIApplication *a;static dispatch_once_t once;dispatch_once(&once,^{a=[self new];a.windows=@[];});return a; }
 @end
 NSNotificationName const UIApplicationDidBecomeActiveNotification=@"KGL.ApplicationActive";
+NSNotificationName const UIKeyboardWillHideNotification=@"KGL.KeyboardWillHide";
+NSNotificationName const UIKeyboardDidHideNotification=@"KGL.KeyboardDidHide";
 NSNotificationName const UIKeyboardWillShowNotification=@"KGL.KeyboardWillShow";
 NSNotificationName const UIKeyboardDidShowNotification=@"KGL.KeyboardDidShow";
 NSNotificationName const UIKeyboardDidChangeFrameNotification=@"KGL.KeyboardFrame";

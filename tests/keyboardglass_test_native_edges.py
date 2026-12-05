@@ -130,7 +130,7 @@ def native_contract(source):
     imports = re.findall(r'^\s*#\s*(?:import|include)\s*[<"]([^>"\n]+)[>"]', text, re.M)
     allowed = {"UIKit/UIKit.h", "QuartzCore/QuartzCore.h", "objc/runtime.h", "dlfcn.h",
                "GlassPreferences.h", "GlassPlatterEdges.h", "KeyboardContourMath.h",
-               "KeyboardContour.h", "CandidateFeatures.h", "objc/message.h"}
+               "KeyboardContour.h", "KeyboardRegion.h", "CandidateFeatures.h", "objc/message.h"}
     if set(imports) - allowed:
         errors.append("legacy/unapproved import: " + repr(sorted(set(imports) - allowed)))
     if "GlassPlatterEdges.h" not in imports:
@@ -143,7 +143,7 @@ def native_contract(source):
     # Reads are legal. Writes to any receiver, including aliases, are not.
     props = ("effect|alpha|opacity|mask|maskView|filters|backgroundFilters|compositingFilter|"
              "backgroundColor|backgroundContents|opaque|clipsToBounds|masksToBounds|"
-             "cornerRadius|cornerCurve|frame|bounds|hidden|transform|sublayerTransform")
+             "cornerRadius|cornerCurve|frame|bounds|hidden|userInteractionEnabled|transform|sublayerTransform")
     code = re.sub(r'@?"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', '""', text)
     assignment = r'(?:=(?!=)|[+*/&|^-]=|\+\+|--)'
     owned_write = r'\b(?:state|active)\s*\.\s*(?:root|shade|glow|shadow)\s*\.\s*(?:' + props + r')\s*' + assignment
@@ -202,6 +202,12 @@ def native_contract(source):
                  for p in re.findall(r'@property\b[^;]+;', interface[0])]
         if len(names) != len(set(names)):
             errors.append("duplicate ObjC property declaration in " + interface[1])
+    for needle in ("NGVisibleKeyboardRegion(host,&rect)", "state.root.frame=rect;",
+                   "state.region=rect;", "CGRectMake(0,0,rect.size.width,rect.size.height)"):
+        if needle not in apply.replace(" ", ""):
+            errors.append("missing verified visible keyboard region: " + needle)
+    if "state.root.frame=host.bounds" in apply.replace(" ", "") or "NGApplyContour(" in apply:
+        errors.append("full-screen host frame/mask must never define keyboard geometry")
     return errors
 
 
@@ -458,6 +464,7 @@ class NativeEdgeRegression(unittest.TestCase):
             'child.backgroundColor = UIColor.clearColor;', '[child setBackgroundColor:nil];',
             'host.layer.filters = @[];', '[alias setFilters:nil];',
             'host.layer.compositingFilter = @"plusL";', 'host.clipsToBounds = NO;',
+            'host.userInteractionEnabled=NO;', '[host setUserInteractionEnabled:NO];',
             'host.layer.cornerRadius = 14;', 'host.hidden = YES;',
             'UIBlurEffect *replacement;', '#import "Material.h"', '#import "GlassRenderer.h"',
             '#import "CandidateControls.h"', 'Class c=NSClassFromString(@"TUICandidateView");',
@@ -479,6 +486,8 @@ class NativeEdgeRegression(unittest.TestCase):
         baseline = set(native_contract(self.source))
         mutants = [
             ("if(NGFindHost(host)!=host)return;", ""),
+            ("!NGVisibleKeyboardRegion(host,&rect)", "NO"),
+            ("state.root.frame=rect;", "state.root.frame=host.bounds;"),
             ("state.root.hidden=NO;", "state.root.hidden=host.hidden;"),
             ("    state.inFlight=YES;", "    state.inFlight=YES;state.shade.hidden=YES;"),
             ("active.appliedKey=key;", "active.key=key;"),
@@ -490,6 +499,17 @@ class NativeEdgeRegression(unittest.TestCase):
             with self.subTest(old=old):
                 self.assertEqual(self.source.count(old), 1)
                 self.assertTrue(set(native_contract(self.source.replace(old, new))) - baseline)
+
+    def test_region_headers_are_read_only(self):
+        for name in ('KeyboardRegion.h', 'KeyboardContour.h'):
+            header = (DEFAULT_SOURCE.parent / name).read_text()
+            code = without_comments(header)
+            self.assertNotRegex(code, r'\.(?:mask|cornerRadius|alpha|hidden|userInteractionEnabled|frame|bounds)\s*=(?!=)')
+            self.assertNotRegex(code, r'\b(?:setMask|setUserInteractionEnabled|addSubview|insertSubview|hitTest|pointInside)\s*:')
+        region = (DEFAULT_SOURCE.parent / 'KeyboardRegion.h').read_text()
+        for guard in ('NGBackdropClass', 'view.hidden', 'ancestor.hidden', 'CGRectIsNull(backgrounds)',
+                      'viewport.size.height*0.75', 'CGRectGetMaxY(screen)>CGRectGetMaxY(viewport)+1'):
+            self.assertIn(guard, region)
 
     def test_compiled_production_math_and_allocations(self):
         program = C_PREFIX + REFERENCE + C_TESTS + C_ALLOC + allocation_prefix(self.source) + C_ALLOC_TESTS

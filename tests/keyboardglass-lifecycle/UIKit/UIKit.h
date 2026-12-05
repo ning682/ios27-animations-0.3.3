@@ -34,6 +34,7 @@ typedef NS_ENUM(NSInteger, UIImageOrientation) { UIImageOrientationUp };
 @property(nonatomic) CGAffineTransform transform;
 @property(nonatomic,getter=isHidden) BOOL hidden;
 @property(nonatomic) BOOL clipsToBounds;
+@property(nonatomic,getter=isUserInteractionEnabled) BOOL userInteractionEnabled;
 @property(nonatomic,strong) UIView *maskView;
 @property(nonatomic,strong) UIColor *backgroundColor;
 @property(nonatomic,strong) UITraitCollection *traitCollection;
@@ -70,6 +71,8 @@ typedef NS_ENUM(NSInteger, UIImageOrientation) { UIImageOrientationUp };
 + (instancetype)sharedApplication;
 @end
 FOUNDATION_EXPORT NSNotificationName const UIApplicationDidBecomeActiveNotification;
+FOUNDATION_EXPORT NSNotificationName const UIKeyboardWillHideNotification;
+FOUNDATION_EXPORT NSNotificationName const UIKeyboardDidHideNotification;
 FOUNDATION_EXPORT NSNotificationName const UIKeyboardWillShowNotification;
 FOUNDATION_EXPORT NSNotificationName const UIKeyboardDidShowNotification;
 FOUNDATION_EXPORT NSNotificationName const UIKeyboardDidChangeFrameNotification;

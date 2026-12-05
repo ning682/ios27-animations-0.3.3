@@ -21,25 +21,3 @@ static CGPathRef NGCreateKeyboardContour(CGRect rect,CGFloat radius,CGFloat shap
     }
     CGPathCloseSubpath(path);return path;
 }
-static void NGRestoreContour(UIView *host,NGKeyboardEdgeState *state) {
-    if(!state)return;
-    if(host.layer.mask==state.contourMask)host.layer.mask=nil;
-    if(state.radiusOwned && host.layer.cornerRadius==0)host.layer.cornerRadius=state.nativeRadius;
-    state.radiusOwned=NO;
-}
-static void NGApplyContour(UIView *host,NGKeyboardEdgeState *state,CGRect bounds,CGFloat radius,CGFloat shape) {
-    if(host.layer.mask && host.layer.mask!=state.contourMask){
-        // A new native mask takes precedence; never erase or reparent it.
-        if(state.radiusOwned && host.layer.cornerRadius==0)host.layer.cornerRadius=state.nativeRadius;
-        state.radiusOwned=NO;return;
-    }
-    if(!state.contourMask)state.contourMask=[CAShapeLayer layer];
-    if(!state.radiusOwned || host.layer.cornerRadius!=0){state.nativeRadius=host.layer.cornerRadius;state.radiusOwned=YES;}
-    CGPathRef path=NGCreateKeyboardContour(bounds,radius,shape);
-    state.contourMask.frame=host.bounds;state.contourMask.path=path;
-    state.contourMask.fillColor=UIColor.blackColor.CGColor;
-    CGPathRelease(path);
-    // Avoid intersecting the requested radius with a larger inherited radius.
-    // Native clipping flags and any pre-existing system mask remain untouched.
-    host.layer.cornerRadius=0;host.layer.mask=state.contourMask;
-}

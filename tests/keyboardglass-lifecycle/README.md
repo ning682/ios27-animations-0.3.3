@@ -25,22 +25,40 @@ CALayer, CAShapeLayer, CGPath, CGImage, bitmap contexts, ObjC runtime, dispatch,
 NSRunLoop, Foundation collections, KVO and ARC weak references are real Apple
 implementations. The window/hierarchy stand-in sends explicit lifecycle events;
 it does not claim to reproduce UIKit layout, trait propagation, rendering,
-private classes or actual keyboard/candidate behavior on a device.
+private classes or actual keyboard/candidate behavior on a device. It does not implement touch
+hit-testing or claim that clicks/taps have been tested. userInteractionEnabled
+is a stored Boolean (default YES), checked only for zero native modification.
+The window is explicitly 400x900. Ordinary hosts are small and three overlapping
+backdrops cover the complete host. KGLResizeHost explicitly updates host bounds
+and these local backdrop frames together; this is fixture-only layout, not
+UIKit autoresizing. Stale/failure tests therefore change the actual resolved
+background region, including the final size change without another event.
+Real CALayer convertRect:toLayer: performs coordinate conversion; there is no
+fake conversion or hidden/alpha propagation to conceal production mistakes.
 
 ## Cases
 
-- `ownership`: multiple small UIKBBackdropViews resolve to one UIInputSetHostView;
-  one host root and no backdrop state; plain containers/chat inputs rejected;
-  frame, alpha, transforms, native contents and child/layer order preserved;
-  nonzero bounds origin, radius clamping and inherited visibility. A foreign
-  native mask is deliberately present here, and must remain untouched.
-- `contour`: explicitly authorized owned mask/radius changes are allowed, while
-  every other native snapshot field must remain unchanged. Verifies bounds-origin
-  alignment, radius/shape preference reload (14/2 -> 31/4), one root and no new
-  raster work across 80 unchanged host/backdrop events; disable restores native
-  radius/mask, including during a blocked raster, with no stale publication.
-  A later foreign mask supersedes ownership and survives disable; a later native
-  corner-radius write is not overwritten during restoration.
+- `ownership`: three overlapping full-host UIKBBackdropViews resolve to one
+  UIInputSetHostView; one host root and no backdrop state; containers/chat inputs
+  rejected; nonzero bounds origin and region-radius clamp; native geometry,
+  material, mask, radius, interaction and child/layer order preserved. Hidden
+  host removes the root rather than retaining a visibility-latched layer.
+- `contour`: **no native property exceptions**, including mask/radius/input.
+  Only owned edge path and raster parameters change (14/2 -> 31/4); verifies
+  full native snapshots, unchanged-event coalescing, disable during blocked
+  raster with no stale publication, and foreign mask/radius writes respected.
+- `fullscreen`: a 400x900 host without backdrop never gets a root; one bottom
+  400x300 backdrop yields exactly root=(0,600,400,300), never a full-screen edge.
+  Each invalidation blocks a distinct resized real-worker request first:
+  backdrop hidden/alpha-zero/removal/offscreen/fullscreen enlargement, hidden
+  or alpha-zero ancestor/host/window, zero window bounds, width<80, height<50,
+  and >256-node tree all remove state/root on the next production evaluation.
+  Completing the obsolete worker cannot publish or resurrect. Entire native
+  tree snapshots include view count/order, masks, radii and interaction flags.
+  Both WillHide and DidHide notifications gate layouts, preference refresh and
+  foreground discovery even while the native backdrop stays visible; WillShow
+  and DidShow independently allow rediscovery. Hide also invalidates a blocked
+  worker. This is not a UIKit touch or actual keyboard-device test.
 - `hooks`: actual production hook installation, eight distinct class/selector
   slots, repeated installation is a no-op, inherited original methods run once
   without recursive wrapping, invalid selector ABI is rejected.
@@ -54,8 +72,8 @@ private classes or actual keyboard/candidate behavior on a device.
 - `lifecycle`: native removal/reordering of the owned root, detach/reattach while
   a request is blocked, old completion ownership rejection, host/observer parent
   migration, disable/enable via real preference callback/notification/discovery.
-  The explicitly authorized owned mask/corner-radius override is **not** treated
-  as a native-preservation violation: disabling must restore original values.
+  Native mask/corner-radius/input snapshots have no authorized-write exception;
+  disable and re-enable may only remove/recreate owned edge layers.
 - `weak-owner`: owner/native teardown without an extra notification, zeroing
   weak owner/state references, surviving backdrop migration to another host.
 - `failure-alloc-first`, `failure-alloc-second`, `failure-image-first`,
@@ -120,7 +138,7 @@ Add the macOS command above to the chosen CI workflow or test driver. No existin
 workflow, `tests/run.sh` or `keyboardglass_test_native_edges.py` is modified.
 Run the executable scenarios on macOS before calling them passed; ARM iOS syntax
 checks do not prove macOS linking, CALayer KVO notifications or runtime behavior.
-The 12 scenarios include shape-2 pixel equality against the frozen circular
+The 13 scenarios include shape-2 pixel equality against the frozen circular
 renderer and shape-4 publication consistency against the production contour
 renderer. The latter is not an independent numerical oracle for superellipse
 math. The UIKit stand-in deliberately does not implement the dynamic iOS 17

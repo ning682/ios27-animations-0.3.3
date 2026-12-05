@@ -109,18 +109,23 @@ static UITraitCollection *KGLTraits(BOOL dark) {
 @property(nonatomic,strong) NSArray<UIKBBackdropView *> *backdrops;
 @end
 @implementation KGLScene @end
+// Explicit fixture layout, NOT UIKit autoresizing or a device hierarchy.
+// All three overlapping native backdrops cover the host; resize them together
+// so stale/failure cases change the actual resolved region, not only bounds.
+static void KGLResizeHost(KGLScene *s,CGRect bounds) {
+    s.host.bounds=bounds;
+    for(UIKBBackdropView *b in s.backdrops)if(b.superview==s.host)b.frame=bounds;
+}
 static KGLScene *KGLNewScene(void) {
-    KGLScene *s=[KGLScene new];s.window=[UITextEffectsKeyboardWindow new];
-    s.container=[UIView new];[s.window addSubview:s.container];
-    s.host=[[UIInputSetHostView alloc] initWithFrame:CGRectMake(7,11,173,89)];
+    KGLScene *s=[KGLScene new];s.window=[[UITextEffectsKeyboardWindow alloc] initWithFrame:CGRectMake(0,0,400,900)];
+    s.container=[[UIView alloc] initWithFrame:s.window.bounds];[s.window addSubview:s.container];
+    s.host=[[UIInputSetHostView alloc] initWithFrame:CGRectMake(30,40,173,89)];
     s.host.traitCollection=KGLTraits(NO);s.host.layer.cornerRadius=23;
     [s.container addSubview:s.host];
     NSMutableArray *backdrops=[NSMutableArray new];
     for(int i=0;i<3;i++){
-        UIView *local=[[UIVisualEffectView alloc] initWithFrame:CGRectMake(i*3,2,120,16+i)];
-        [s.host addSubview:local];
-        UIKBBackdropView *b=[[UIKBBackdropView alloc] initWithFrame:CGRectMake(0,0,42,9+i)];
-        [local addSubview:b];[backdrops addObject:b];
+        UIKBBackdropView *b=[[UIKBBackdropView alloc] initWithFrame:s.host.bounds];
+        b.userInteractionEnabled=(i!=1);[s.host addSubview:b];[backdrops addObject:b];
     }
     s.backdrops=backdrops;UIApplication.sharedApplication.windows=@[s.window];return s;
 }
@@ -201,11 +206,12 @@ static NSDictionary *KGLSnapshot(UIView *v) {
         @"sublayerTransform":[NSValue valueWithCATransform3D:l.sublayerTransform],
         @"mask":l.mask?:NSNull.null,@"contents":l.contents?:NSNull.null,
         @"children":v.subviews,@"layers":KGLNativeLayers(v),@"radius":@(l.cornerRadius),
-        @"clips":@(v.clipsToBounds),@"hidden":@(v.hidden),@"maskView":v.maskView?:NSNull.null};
+        @"clips":@(v.clipsToBounds),@"hidden":@(v.hidden),@"maskView":v.maskView?:NSNull.null,
+        @"interaction":@(v.userInteractionEnabled),@"background":v.backgroundColor?:NSNull.null};
 }
 static void KGLTestOwnership(void) {
     KGLScene *s=KGLNewScene();
-    s.host.bounds=CGRectMake(-13,9,178,94);s.host.alpha=0.43;
+    KGLResizeHost(s,CGRectMake(-13,9,178,94));s.host.alpha=0.43;
     s.host.transform=CGAffineTransformMakeRotation(0.07);s.host.layer.cornerRadius=300;
     s.host.clipsToBounds=YES;s.host.layer.mask=[CALayer layer];s.host.maskView=[UIView new];
     uint32_t pixel=0xffabcdef;CGColorSpaceRef cs=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -221,72 +227,149 @@ static void KGLTestOwnership(void) {
     NGKeyboardEdgeState *state=KGLState(s.host);CHECK(CGRectEqualToRect(state.root.frame,s.host.bounds));
     CHECK(CGRectEqualToRect(state.shade.frame,CGRectMake(-3,-3,184,100)));
     CHECK(CGRectEqualToRect(CGPathGetBoundingBox(state.shadow.shadowPath),CGRectMake(0,0,178,94)));
-    CHECK([state.key[2] doubleValue]==47);CHECK(NGNativeRadius(s.host)==47);
+    CHECK([state.key[2] doubleValue]==47);CHECK(NGNativeRadius(s.host,state.region.size)==47);
     UIView *chat=[UIView new];[s.container addSubview:chat];UIKBBackdropView *local=[UIKBBackdropView new];[chat addSubview:local];
     CHECK(!NGFindHost(chat) && !NGFindHost(local) && !NGFindHost(s.container));
     [local layoutSubviews];NGApply(chat);NGApply(s.container);KGLPumpFor(0.03);
     CHECK(!KGLState(chat) && !KGLState(local) && !KGLState(s.container));KGLCheckPixels(s.host);
-    s.host.hidden=YES;[s.host layoutSubviews];KGLPumpFor(0.02);CHECK(!state.root.hidden);
-    s.host.hidden=NO;CHECK(!state.root.hidden);puts("PASS ownership: unique host root, small backdrops observe only, native geometry/material/order preserved");
+    s.host.hidden=YES;[s.host layoutSubviews];KGLUntil(^BOOL{return !KGLState(s.host);});
+    CHECK(!state.root.superlayer && KGLRoots(s.host)==0);
+    s.host.hidden=NO;[s.host layoutSubviews];KGLReady(s.host);
+    puts("PASS ownership: unique host root, fullsize backdrop observers, native geometry/material/input preserved; hidden host rejected");
 }
 static void KGLTestContour(void) {
-    KGLScene *s=KGLNewScene();s.host.clipsToBounds=YES;
-    s.host.bounds=CGRectMake(-4,6,173,89);
-    NSDictionary *native=KGLSnapshot(s.host);KGLReady(s.host);
-    NGKeyboardEdgeState *state=KGLState(s.host);
-    CHECK(state.radiusOwned && state.nativeRadius==23);
-    CHECK(s.host.layer.mask==state.contourMask && s.host.layer.cornerRadius==0);
-    CHECK(CGRectEqualToRect(state.contourMask.frame,s.host.bounds));
-    CHECK(CGRectEqualToRect(CGPathGetBoundingBox(state.contourMask.path),CGRectMake(0,0,173,89)));
+    KGLScene *s=KGLNewScene();s.host.clipsToBounds=YES;s.host.userInteractionEnabled=NO;
+    KGLResizeHost(s,CGRectMake(-4,6,173,89));
+    NSArray *views=[@[s.window,s.container,s.host] arrayByAddingObjectsFromArray:s.backdrops];
+    NSMutableArray *native=[NSMutableArray new];for(UIView *v in views)[native addObject:KGLSnapshot(v)];
+    KGLReady(s.host);NGKeyboardEdgeState *state=KGLState(s.host);
+    CHECK(!s.host.layer.mask && s.host.layer.cornerRadius==23);
+    CHECK(CGRectEqualToRect(state.region,s.host.bounds) && CGRectEqualToRect(state.root.frame,state.region));
     CHECK([state.appliedKey[2] doubleValue]==14 && [state.appliedKey[7] doubleValue]==2);
-    // Only the explicitly authorized properties are omitted here. Foreign-mask
-    // ownership above still requires the entire native snapshot to be equal.
-    NSMutableDictionary *expected=[native mutableCopy],*actual=[KGLSnapshot(s.host) mutableCopy];
-    [expected removeObjectsForKeys:@[@"mask",@"radius"]];[actual removeObjectsForKeys:@[@"mask",@"radius"]];
-    CHECK([expected isEqual:actual]);CHECK(KGLRoots(s.host)==1);KGLCheckPixels(s.host);
-    CGPathRef circular=CGPathCreateCopy(state.contourMask.path);
+    for(NSUInteger i=0;i<views.count;i++)CHECK([native[i] isEqual:KGLSnapshot(views[i])]);
+    CHECK(KGLRoots(s.host)==1);KGLCheckPixels(s.host);
+    CGPathRef circular=CGPathCreateCopy(state.shadow.shadowPath);
     KGLPreferences[@"CornerRadius"]=@31;KGLPreferences[@"CornerShape"]=@4;
     NGPreferenceChanged(NULL,NULL,NULL,NULL,NULL);
     KGLUntil(^BOOL{return [state.appliedKey[2] doubleValue]==31 && [state.appliedKey[7] doubleValue]==4;});
-    KGLReady(s.host);CHECK(!CGPathEqualToPath(circular,state.contourMask.path));CGPathRelease(circular);
-    CHECK(s.host.layer.mask==state.contourMask && s.host.layer.cornerRadius==0);
-    CHECK(state.nativeRadius==23 && s.host.clipsToBounds);KGLCheckPixels(s.host);
-    NSUInteger starts=KGLStartCount();
+    KGLReady(s.host);CHECK(!CGPathEqualToPath(circular,state.shadow.shadowPath));CGPathRelease(circular);
+    for(NSUInteger i=0;i<views.count;i++)CHECK([native[i] isEqual:KGLSnapshot(views[i])]);
+    KGLCheckPixels(s.host);NSUInteger starts=KGLStartCount();
     for(int i=0;i<40;i++){[s.host layoutSubviews];[s.backdrops[i%3] layoutSubviews];}
     KGLPumpFor(0.05);CHECK(KGLStartCount()==starts && KGLRoots(s.host)==1);
     KGLPreferences[@"KeyboardGlassEnabled"]=@NO;NGPreferenceChanged(NULL,NULL,NULL,NULL,NULL);
-    KGLUntil(^BOOL{return !KGLState(s.host);});CHECK([native isEqual:KGLSnapshot(s.host)]);
-    CHECK(!state.radiusOwned && !state.root.superlayer && KGLRoots(s.host)==0);
+    KGLUntil(^BOOL{return !KGLState(s.host);});CHECK(!state.root.superlayer && KGLRoots(s.host)==0);
+    for(NSUInteger i=0;i<views.count;i++)CHECK([native[i] isEqual:KGLSnapshot(views[i])]);
 
-    // Disable while rastering must restore the native host immediately; its
-    // detached old state must never publish or grow a root on completion.
     KGLPreferences[@"KeyboardGlassEnabled"]=@YES;NGPreferenceChanged(NULL,NULL,NULL,NULL,NULL);
     KGLReady(s.host);state=KGLState(s.host);
     KGLProbe *probe=[[KGLProbe alloc] initWithState:state];probe.rejectWrites=YES;
     KGLControl(KGLNoFailure,YES);KGLPreferences[@"CornerRadius"]=@27;
     NGPreferenceChanged(NULL,NULL,NULL,NULL,NULL);KGLUntil(^BOOL{return KGLIsBlocked();});
     KGLPreferences[@"KeyboardGlassEnabled"]=@NO;NGPreferenceChanged(NULL,NULL,NULL,NULL,NULL);
-    KGLUntil(^BOOL{return !KGLState(s.host);});CHECK([native isEqual:KGLSnapshot(s.host)]);
+    KGLUntil(^BOOL{return !KGLState(s.host);});
+    for(NSUInteger i=0;i<views.count;i++)CHECK([native[i] isEqual:KGLSnapshot(views[i])]);
     KGLRelease();KGLUntil(^BOOL{return !state.inFlight;});KGLPumpFor(0.03);
     CHECK(probe.writes==0 && !state.root.superlayer && KGLRoots(s.host)==0);[probe stop];
 
-    // A native mask appearing after ownership supersedes the owned contour.
+    // Native mask/radius changes are fixture writes, never plugin ownership.
+    CALayer *foreign=[CALayer layer];s.host.layer.mask=foreign;
     KGLPreferences[@"KeyboardGlassEnabled"]=@YES;NGPreferenceChanged(NULL,NULL,NULL,NULL,NULL);
-    KGLReady(s.host);state=KGLState(s.host);CALayer *foreign=[CALayer layer];s.host.layer.mask=foreign;
-    [s.host layoutSubviews];KGLReady(s.host);
-    CHECK(s.host.layer.mask==foreign && s.host.layer.cornerRadius==23 && !state.radiusOwned);
+    KGLReady(s.host);state=KGLState(s.host);
+    CHECK(s.host.layer.mask==foreign && s.host.layer.cornerRadius==23);
     CHECK([state.appliedKey[2] doubleValue]==23 && [state.appliedKey[7] doubleValue]==2);
     NSDictionary *foreignSnapshot=KGLSnapshot(s.host);
     KGLPreferences[@"KeyboardGlassEnabled"]=@NO;NGPreferenceChanged(NULL,NULL,NULL,NULL,NULL);
     KGLUntil(^BOOL{return !KGLState(s.host);});CHECK([foreignSnapshot isEqual:KGLSnapshot(s.host)]);
-    // A later native corner-radius write must not be overwritten on removal.
-    s.host.layer.mask=nil;s.host.layer.cornerRadius=17;
+    s.host.layer.cornerRadius=9;foreignSnapshot=KGLSnapshot(s.host);
     KGLPreferences[@"KeyboardGlassEnabled"]=@YES;NGPreferenceChanged(NULL,NULL,NULL,NULL,NULL);
-    KGLReady(s.host);state=KGLState(s.host);CHECK(state.nativeRadius==17 && state.radiusOwned);
-    s.host.layer.cornerRadius=9;
+    KGLReady(s.host);CHECK([KGLState(s.host).appliedKey[2] doubleValue]==9);
     KGLPreferences[@"KeyboardGlassEnabled"]=@NO;NGPreferenceChanged(NULL,NULL,NULL,NULL,NULL);
-    KGLUntil(^BOOL{return !KGLState(s.host);});CHECK(!s.host.layer.mask && s.host.layer.cornerRadius==9);
-    puts("PASS contour: authorized mask/radius override only, radius/shape reload, no duplicate work, disable/in-flight restore, native takeover respected");
+    KGLUntil(^BOOL{return !KGLState(s.host);});CHECK([foreignSnapshot isEqual:KGLSnapshot(s.host)]);
+    puts("PASS contour: all native mask/radius/input snapshots unchanged; owned edge radius/shape update only; no stale disable publication");
+}
+static NSArray *KGLTreeSnapshot(UIView *view) {
+    NSMutableArray *result=[NSMutableArray arrayWithObject:KGLSnapshot(view)];
+    for(UIView *child in view.subviews)[result addObjectsFromArray:KGLTreeSnapshot(child)];
+    return result;
+}
+static void KGLTestFullscreen(void) {
+    KGLScene *s=KGLNewScene();
+    for(UIKBBackdropView *b in s.backdrops)[b removeFromSuperview];
+    s.host.frame=s.window.bounds;s.host.bounds=s.window.bounds;s.host.userInteractionEnabled=NO;
+    NSArray *native=KGLTreeSnapshot(s.window);NGApply(s.host);KGLPumpFor(0.02);
+    CHECK(!KGLState(s.host) && KGLRoots(s.host)==0 && [native isEqual:KGLTreeSnapshot(s.window)]);
+    UIKBBackdropView *backdrop=s.backdrops[0];backdrop.frame=CGRectMake(0,600,400,300);
+    [s.host addSubview:backdrop];native=KGLTreeSnapshot(s.window);KGLReady(s.host);
+    NGKeyboardEdgeState *state=KGLState(s.host);
+    CHECK(CGRectEqualToRect(state.region,CGRectMake(0,600,400,300)));
+    CHECK(CGRectEqualToRect(state.root.frame,state.region) && !CGRectEqualToRect(state.root.frame,s.host.bounds));
+    CHECK(KGLRoots(s.host)==1 && !KGLState(backdrop) && KGLRoots(backdrop)==0);
+    CHECK([native isEqual:KGLTreeSnapshot(s.window)]);KGLCheckPixels(s.host);
+    // Every invalidation starts with a distinct, genuinely resized background
+    // and a blocked real worker. No setter propagates hidden/alpha in the stub.
+    for(NSUInteger kind=0;kind<15;kind++){
+        state=KGLState(s.host);KGLProbe *probe=[[KGLProbe alloc] initWithState:state];probe.rejectWrites=YES;
+        KGLControl(KGLNoFailure,YES);backdrop.frame=CGRectMake(0,580,400,301+kind);
+        [backdrop layoutSubviews];KGLUntil(^BOOL{return KGLIsBlocked();});
+        UIView *complex=nil;
+        switch(kind){
+            case 0:backdrop.hidden=YES;break;
+            case 1:backdrop.alpha=0;break;
+            case 2:[backdrop removeFromSuperview];break;
+            case 3:backdrop.frame=CGRectMake(0,-400,400,300);break;
+            case 4:backdrop.frame=s.host.bounds;break;
+            case 5:s.container.hidden=YES;break;
+            case 6:s.host.hidden=YES;break;
+            case 7:s.window.hidden=YES;break;
+            case 8:s.container.alpha=0;break;
+            case 9:s.window.alpha=0;break;
+            case 10:s.host.alpha=0;break;
+            case 11:s.window.bounds=CGRectZero;break;
+            case 12:backdrop.frame=CGRectMake(0,600,79,300);break;
+            case 13:backdrop.frame=CGRectMake(0,600,400,49);break;
+            case 14:complex=[UIView new];[s.host addSubview:complex];
+                for(int j=0;j<257;j++)[complex addSubview:[UIView new]];break;
+        }
+        native=KGLTreeSnapshot(s.window);NSDictionary *backdropNative=KGLSnapshot(backdrop);
+        // Immediate means removal on the next explicit production evaluation;
+        // UIKit setters do not pretend to synthesize hooks or touch dispatch.
+        NGApply(s.host);CHECK(!KGLState(s.host) && !state.root.superlayer && KGLRoots(s.host)==0);
+        [s.host layoutSubviews];KGLPumpFor(0.02);
+        CHECK([native isEqual:KGLTreeSnapshot(s.window)] && [backdropNative isEqual:KGLSnapshot(backdrop)]);
+        KGLRelease();KGLUntil(^BOOL{return !state.inFlight;});KGLPumpFor(0.02);
+        CHECK(!KGLState(s.host) && KGLRoots(s.host)==0 && !state.root.superlayer && probe.writes==0);
+        CHECK([native isEqual:KGLTreeSnapshot(s.window)]);[probe stop];
+        s.container.hidden=NO;s.host.hidden=NO;s.window.hidden=NO;
+        s.container.alpha=1;s.host.alpha=1;s.window.alpha=1;s.window.bounds=CGRectMake(0,0,400,900);
+        backdrop.hidden=NO;backdrop.alpha=1;[complex removeFromSuperview];
+        if(!backdrop.superview)[s.host addSubview:backdrop];
+        backdrop.frame=CGRectMake(0,600,400,300);[backdrop layoutSubviews];KGLReady(s.host);
+        CHECK(CGRectEqualToRect(KGLState(s.host).root.frame,CGRectMake(0,600,400,300)));
+    }
+    // Both hide notifications must gate layout, discovery and preference refresh
+    // while native background geometry is deliberately left visible/stale.
+    NSArray *hides=@[UIKeyboardWillHideNotification,UIKeyboardDidHideNotification];
+    NSArray *shows=@[UIKeyboardWillShowNotification,UIKeyboardDidShowNotification];
+    for(NSUInteger i=0;i<hides.count;i++){
+        state=KGLState(s.host);KGLProbe *probe=[[KGLProbe alloc] initWithState:state];probe.rejectWrites=YES;
+        KGLControl(KGLNoFailure,YES);backdrop.frame=CGRectMake(0,570,400,320+i);
+        [backdrop layoutSubviews];KGLUntil(^BOOL{return KGLIsBlocked();});native=KGLTreeSnapshot(s.window);
+        [NSNotificationCenter.defaultCenter postNotificationName:hides[i] object:nil];
+        CHECK(!KGLState(s.host) && !state.root.superlayer && KGLRoots(s.host)==0);
+        [s.host layoutSubviews];[backdrop layoutSubviews];
+        NGPreferenceChanged(NULL,NULL,NULL,NULL,NULL);
+        [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+        KGLPumpFor(0.03);CHECK(!KGLState(s.host) && KGLRoots(s.host)==0);
+        KGLRelease();KGLUntil(^BOOL{return !state.inFlight;});KGLPumpFor(0.02);
+        CHECK(probe.writes==0 && !KGLState(s.host) && KGLRoots(s.host)==0);
+        CHECK([native isEqual:KGLTreeSnapshot(s.window)]);[probe stop];
+        backdrop.frame=CGRectMake(0,600,400,300);
+        [NSNotificationCenter.defaultCenter postNotificationName:shows[i] object:nil];KGLReady(s.host);
+        CHECK(CGRectEqualToRect(KGLState(s.host).root.frame,CGRectMake(0,600,400,300)));
+    }
+    CHECK(KGLHookCount==8);
+    puts("PASS fullscreen: verified bottom region only; hidden/offscreen/fullscreen/complex backgrounds rejected; stale workers and hide-gated refresh cannot resurrect; native views/mask/radius/input unchanged");
 }
 static void KGLTestHooks(void) {
     CHECK(KGLHookCount==8);
@@ -329,10 +412,10 @@ static void KGLTestStale(BOOL color) {
     KGLScene *s=KGLNewScene();KGLReady(s.host);NGKeyboardEdgeState *state=KGLState(s.host);
     id old=state.shade.contents;KGLProbe *probe=[[KGLProbe alloc] initWithState:state];probe.expectedWidth=197;
     NSUInteger starts=KGLStartCount();KGLControl(KGLNoFailure,YES);
-    if(color)KGLSetStyle(s,YES,YES);else {s.host.bounds=CGRectMake(3,5,181,93);[s.host layoutSubviews];}
+    if(color)KGLSetStyle(s,YES,YES);else {KGLResizeHost(s,CGRectMake(3,5,181,93));[s.host layoutSubviews];}
     KGLUntil(^BOOL{return KGLIsBlocked();});
     // No second worker can enter while the first holds the real serial queue.
-    s.host.bounds=CGRectMake(-6,7,191,101);s.host.traitCollection=KGLTraits(NO);
+    KGLResizeHost(s,CGRectMake(-6,7,191,101));s.host.traitCollection=KGLTraits(NO);
     if(color)[s.backdrops[1] traitCollectionDidChange:KGLTraits(YES)];
     // The size-only case intentionally sends no layout/event for its final size.
     KGLPumpFor(0.03);CHECK(KGLStartCount()==starts+1);CHECK(state.shade.contents==old);
@@ -348,7 +431,7 @@ static void KGLTestLifecycle(void) {
     CALayer *native=[CALayer layer];[s.host.layer addSublayer:native];[s.host layoutSubviews];
     KGLUntil(^BOOL{return s.host.layer.sublayers.lastObject==state.root;});CHECK([KGLNativeLayers(s.host) lastObject]==native);
     // Old worker completion must not resurrect a detached/disassociated state.
-    KGLControl(KGLNoFailure,YES);s.host.bounds=CGRectMake(0,0,197,103);[s.host layoutSubviews];
+    KGLControl(KGLNoFailure,YES);KGLResizeHost(s,CGRectMake(0,0,197,103));[s.host layoutSubviews];
     KGLUntil(^BOOL{return KGLIsBlocked();});[s.host removeFromSuperview];
     CHECK(!KGLState(s.host) && !state.root.superlayer && ![NGHosts containsObject:s.host]);
     UIView *other=[UIView new];[s.window addSubview:other];[other addSubview:s.host];
@@ -387,7 +470,7 @@ static void KGLTestFailure(KGLFailure mode) {
     KGLScene *s=KGLNewScene();KGLReady(s.host);NGKeyboardEdgeState *state=KGLState(s.host);
     id oldShade=state.shade.contents,oldGlow=state.glow.contents;
     KGLProbe *probe=[[KGLProbe alloc] initWithState:state];probe.rejectWrites=YES;
-    NSUInteger starts=KGLStartCount();KGLControl(mode,NO);s.host.bounds=CGRectMake(0,0,199,107);[s.backdrops[0] layoutSubviews];
+    NSUInteger starts=KGLStartCount();KGLControl(mode,NO);KGLResizeHost(s,CGRectMake(0,0,199,107));[s.backdrops[0] layoutSubviews];
     KGLUntil(^BOOL{return state.failures==3 && !state.inFlight;});CHECK(KGLStartCount()==starts+3);
     CHECK(state.shade.contents==oldShade && state.glow.contents==oldGlow && probe.writes==0);
     // Cooldown expiry alone must not cause another automatic attempt.
@@ -409,6 +492,7 @@ int main(int argc,const char **argv) {
         NSString *name=[NSString stringWithUTF8String:argv[1]];
         if([name isEqual:@"ownership"])KGLTestOwnership();
         else if([name isEqual:@"contour"])KGLTestContour();
+        else if([name isEqual:@"fullscreen"])KGLTestFullscreen();
         else if([name isEqual:@"hooks"])KGLTestHooks();
         else if([name isEqual:@"traits"])KGLTestTraits();
         else if([name isEqual:@"stale-color"])KGLTestStale(YES);
