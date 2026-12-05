@@ -327,7 +327,7 @@ static void NGInstallAll(void) {
 }
 
 void I27TBInstallHostHooks(void) {
-    if (!NSThread.isMainThread || !I27TBIsEnabled() || NGSystemTabIsCapturing()) return;
+    if (!NSThread.isMainThread || !I27TBCanInstallHooks() || NGSystemTabIsCapturing()) return;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ NGInstallAll(); });
 }

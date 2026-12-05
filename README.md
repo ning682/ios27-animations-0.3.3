@@ -1,5 +1,10 @@
 # iOS 27 Animations + Liquid Switch
 
+## 0.3.28: restore standalone 27TabBar 0.5 hook and mask parity
+
+- Align integrated `TabBarFeature` runtime directly with standalone `27TabBar 0.5`: install `UITabBar` hooks synchronously inside the constructor on the main thread (before frame-0 layout), restore standalone `if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }` auto-reassertion without `relinquished` blacklisting, remove the 0.3.27 `pendingMounts` retry workaround, and remove noisy `UIWindowDidBecomeVisible` / `UISceneDidActivate` reload/fail-closed detach triggers.
+- Preserve single-dylib requirements: private `I27TB*` symbol namespace, `TabBarResources.bundle`, independent `TabBarEnabled` snapshot switch (retaining last known valid state on transient IO failure), and standalone `NGSystemTabsBridge` conflict detection.
+
 ## 0.3.27: deferred first mount without a user tap
 
 - First-mount retries now exist independently of the refresh timer created after a successful attachment. Incomplete geometry, native buttons, selected item, content, or temporary interaction disabling are rechecked on the main queue with a six-second / 32-attempt upper bound and a maximum of 16 pending weakly-owned bars.

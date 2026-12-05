@@ -57,8 +57,6 @@ private struct TabData: Equatable {
     weak var native: UITabBar?
     let glass = TheseusTabBar(frame: .zero)
     let nativeMask = CALayer()
-    // Snapshot exactly once, before this state ever claims the native layer.
-    private let originalNativeMask: CALayer?
     private var isDetached = false
     private var fallbackWork: DispatchWorkItem?
     private var activationWork: DispatchWorkItem?
@@ -76,7 +74,6 @@ private struct TabData: Equatable {
 
     init(_ bar: UITabBar) {
         native = bar
-        originalNativeMask = bar.layer.mask
         nativeMask.backgroundColor = UIColor.clear.cgColor
         glass.autoresizingMask = []
         glass.barHeight = 63
@@ -93,20 +90,6 @@ private struct TabData: Equatable {
 
     private func canUpdate() -> Bool {
         !isDetached && Thread.isMainThread && !NGSystemTabIsCapturing() && I27TBIsEnabled()
-    }
-
-    func hasExpectedMask(_ bar: UITabBar) -> Bool {
-        isPresented ? bar.layer.mask === nativeMask : bar.layer.mask === originalNativeMask
-    }
-
-    private func maintainsOwnership(of bar: UITabBar) -> Bool {
-        guard canUpdate() else { return false }
-        // This also covers ownership changing DURING an interrupted first mount.
-        if !hasExpectedMask(bar) {
-            SystemTabsBridge.relinquish(bar)
-            return false
-        }
-        return true
     }
 
     /// UIKit animates pushes and pops on the bar's presentation layer while the
@@ -132,7 +115,7 @@ private struct TabData: Equatable {
 
     fileprivate func syncPresentation() {
         guard canUpdate() else { return }
-        guard let bar = native, maintainsOwnership(of: bar), let parent = bar.superview, glass.superview === parent,
+        guard let bar = native, let parent = bar.superview, glass.superview === parent,
               let win = bar.window else {
             stopPresentationTracking()
             glass.isHidden = true
@@ -154,17 +137,19 @@ private struct TabData: Equatable {
                 lastSyncFrame = target
             }
         }
+        // Match standalone 27TabBar 0.5: reassert nativeMask whenever UIKit resets it.
+        if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
         if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds }
     }
 
     func attach(to bar: UITabBar, in parent: UIView, at frame: CGRect) {
-        guard canUpdate(), !isPresented, bar.layer.mask === originalNativeMask else { return }
+        guard canUpdate(), !isPresented else { return }
         generation &+= 1
         let mount = generation
         glass.ngExcludedBar = bar
         glass.ngApplyHostFrame(frame)
         glass.ngPrepareReplacement()
-        guard canUpdate(), bar.layer.mask === originalNativeMask else { return }
+        guard canUpdate() else { return }
         glass.ngGlassDidPresent = { [weak self] in
             guard let self, self.canUpdate(), self.generation == mount else { return }
             self.metalPresented = true
@@ -172,7 +157,7 @@ private struct TabData: Equatable {
             NGSystemTabNote("replacement-metal-ready", self.native)
         }
         UIView.performWithoutAnimation {
-            guard canUpdate(), bar.layer.mask === originalNativeMask else { return }
+            guard canUpdate() else { return }
             parent.insertSubview(glass, aboveSubview: bar)
             reveal(in: bar)
         }
@@ -195,7 +180,8 @@ private struct TabData: Equatable {
         let fallback = DispatchWorkItem { [weak self] in
             guard let self, self.canUpdate(), self.generation == mount, !self.metalPresented else { return }
             NGSystemTabNote("replacement-using-own-material", self.native)
-            // Preserve 0.5's material fallback; never switch renderers on timeout.
+            // Keep our own bar and its library fallback. A slow GPU frame must
+            // never remove the replacement and reveal the system bar.
             self.fallbackWork = nil
         }
         fallbackWork = fallback
@@ -203,7 +189,7 @@ private struct TabData: Equatable {
     }
 
     func reveal(in bar: UITabBar) {
-        guard canUpdate(), !isPresented, bar.layer.mask === originalNativeMask else { return }
+        guard canUpdate(), !isPresented else { return }
         isPresented = true
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -223,7 +209,7 @@ private struct TabData: Equatable {
     }
 
     func preserveReplacement(_ bar: UITabBar) {
-        guard maintainsOwnership(of: bar), isPresented, glass.superview != nil else { return }
+        guard canUpdate(), isPresented, glass.superview != nil else { return }
         syncAppearance(from: bar)
         if let parent = bar.superview, glass.superview === parent,
            let originalIndex = parent.subviews.firstIndex(where: { $0 === bar }),
@@ -234,6 +220,8 @@ private struct TabData: Equatable {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         nativeMask.frame = bar.bounds
+        // Match standalone 27TabBar 0.5: restore nativeMask if UIKit clears it during layout.
+        if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
         let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? Float(bar.alpha))
         glass.isHidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005
         glass.alpha = presentedAlpha
@@ -250,7 +238,6 @@ private struct TabData: Equatable {
     }
 
     private func stopOwnedRendering() {
-        // Only this state's subtree: never pause native/other-module surfaces.
         var queue: [UIView] = [glass]
         var cursor = 0
         while cursor < queue.count, cursor < 4096 {
@@ -293,11 +280,9 @@ private struct TabData: Equatable {
         if let bar = native, bar.layer.mask === nativeMask {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            bar.layer.mask = originalNativeMask
+            bar.layer.mask = nil
             CATransaction.commit()
         }
-        // Removing the owned subtree stops the original Metal surfaces' window links
-        // and ends the hosted lens interaction; no upstream renderer is replaced.
         glass.removeFromSuperview()
         glass.ngExcludedBar = nil
         data.removeAll()
@@ -305,7 +290,7 @@ private struct TabData: Equatable {
     }
 
     func apply(_ tabs: [TabData], index: Int, bar: UITabBar, frame: CGRect) {
-        guard maintainsOwnership(of: bar) else { return }
+        guard canUpdate() else { return }
         // Do not write geometry during Theseus's press / stretch transform.
         if glass.ngHostFrame != frame { glass.ngApplyHostFrame(frame) }
         if nativeMask.frame != bar.bounds {
@@ -358,24 +343,23 @@ private struct TabData: Equatable {
     }
 
     private func activate(_ index: Int) -> Int? {
-        guard canUpdate(), let bar = native, maintainsOwnership(of: bar), isPresented,
-              !activationPending, let items = bar.items, items.indices.contains(index),
+        guard canUpdate(), let bar = native, !activationPending, let items = bar.items, items.indices.contains(index),
               data.indices.contains(index),
               let buttons = NGSystemTabControls(bar, items.count), buttons.indices.contains(index),
               ObjectIdentifier(items[index]) == data[index].identity else { return nil }
-        activationPending = true
         let mount = generation
+        activationPending = true
         defer {
-            let readback = DispatchWorkItem { [weak self] in
-                guard let self, self.canUpdate(), self.generation == mount,
-                      let bar = self.native else { return }
+            activationWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.generation == mount else { return }
                 self.activationWork = nil
                 self.activationPending = false
+                guard self.canUpdate(), let bar = self.native else { return }
                 SystemTabsBridge.update(bar)
             }
-            activationWork?.cancel()
-            activationWork = readback
-            DispatchQueue.main.async(execute: readback)
+            activationWork = work
+            DispatchQueue.main.async(execute: work)
         }
         guard items[index].isEnabled, NGSystemTabControlEnabled(buttons[index]) else { return nil }
         guard NGActivateSystemTabControl(bar, buttons[index], index) else {
@@ -387,30 +371,15 @@ private struct TabData: Equatable {
     }
 }
 
-@MainActor private final class SystemTabsMountRetry {
-    weak var bar: UITabBar?
-    let deadline = ProcessInfo.processInfo.systemUptime + 6.0
-    var attempts = 0
-    var work: DispatchWorkItem?
-
-    init(_ bar: UITabBar) { self.bar = bar }
-    deinit { work?.cancel() }
-}
-
 @MainActor @objc(NGSystemTabsBridge) final class SystemTabsBridge: NSObject {
-    // Independent of SystemTabsState: a failed FIRST mount has no refresh timer.
-    private static let pendingMounts = NSMapTable<UITabBar, SystemTabsMountRetry>.weakToStrongObjects()
     private static let states = NSMapTable<UITabBar, SystemTabsState>.weakToStrongObjects()
     private static let observed = NSHashTable<UITabBar>.weakObjects()
-    private static let relinquished = NSHashTable<UITabBar>.weakObjects()
     private static var refreshGeneration: UInt64 = 0
     private static let lifecycle: [NSObjectProtocol] = [UIApplication.didBecomeActiveNotification,
         UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataDidBecomeAvailableNotification,
         UIAccessibility.voiceOverStatusDidChangeNotification,
         UIAccessibility.reduceTransparencyStatusDidChangeNotification].map { name in
         NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
-            // Foundation delivers this observer on .main; preserve actor isolation
-            // even with Swift 6's @Sendable notification closure checking.
             MainActor.assumeIsolated {
                 let generation = refreshGeneration
                 DispatchQueue.main.async {
@@ -422,94 +391,18 @@ private struct TabData: Equatable {
         }
     }
 
-    private static func cancelMountRetry(_ bar: UITabBar) {
-        let retry = pendingMounts.object(forKey: bar)
-        pendingMounts.removeObject(forKey: bar)
-        retry?.work?.cancel()
-        retry?.work = nil
-    }
-
-    private static func cancelAllMountRetries() {
-        let retries = pendingMounts.objectEnumerator()?.allObjects as? [SystemTabsMountRetry] ?? []
-        pendingMounts.removeAllObjects()
-        for retry in retries { retry.work?.cancel(); retry.work = nil }
-    }
-
-    private static func requestMountRetry(_ bar: UITabBar) {
-        guard pendingMounts.object(forKey: bar) == nil, pendingMounts.count < 16 else { return }
-        let retry = SystemTabsMountRetry(bar)
-        pendingMounts.setObject(retry, forKey: bar)
-        NGSystemTabNote("first-mount-retry-start", bar)
-        scheduleMountRetry(retry)
-    }
-
-    private static func scheduleMountRetry(_ retry: SystemTabsMountRetry) {
-        guard let bar = retry.bar, pendingMounts.object(forKey: bar) === retry else { return }
-        guard retry.attempts < 32, ProcessInfo.processInfo.systemUptime < retry.deadline else {
-            NGSystemTabNote("first-mount-retry-exhausted", bar)
-            cancelMountRetry(bar)
-            return
-        }
-        let delays = [0.05, 0.10, 0.20, 0.35, 0.50]
-        let delay = delays[min(retry.attempts, delays.count - 1)]
-        let work = DispatchWorkItem { [weak retry] in
-            MainActor.assumeIsolated {
-                guard let retry, let bar = retry.bar,
-                      pendingMounts.object(forKey: bar) === retry else { return }
-                retry.work = nil
-                guard retry.attempts < 32, ProcessInfo.processInfo.systemUptime < retry.deadline else {
-                    NGSystemTabNote("first-mount-retry-exhausted", bar)
-                    cancelMountRetry(bar)
-                    return
-                }
-                guard I27TBIsEnabled(), !relinquished.contains(bar),
-                      UIApplication.shared.applicationState != .background,
-                      bar.window != nil, bar.superview != nil,
-                      !bar.isHidden, !bar.isCustomizing else {
-                    cancelMountRetry(bar)
-                    return
-                }
-                guard !NGSystemTabIsCapturing() else {
-                    cancelMountRetry(bar)
-                    I27TBDeferUntilCaptureEnds()
-                    return
-                }
-                retry.attempts += 1
-                // Re-evaluate final UIKit layout; do not force layout from inside
-                // its own hook, and do not restart this attempt's deadline.
-                update(bar, allowMountRetry: false)
-                guard pendingMounts.object(forKey: bar) === retry else { return }
-                if states.object(forKey: bar)?.isPresented == true {
-                    NGSystemTabNote("first-mount-retry-ready", bar)
-                    cancelMountRetry(bar)
-                } else {
-                    scheduleMountRetry(retry)
-                }
-            }
-        }
-        retry.work = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-    }
-
     @objc(suspend:) static func suspend(_ bar: UITabBar) {
         guard Thread.isMainThread else { return }
-        cancelMountRetry(bar)
         guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
         states.object(forKey: bar)?.suspend()
     }
 
     @objc(detach:) static func detach(_ bar: UITabBar) {
         guard Thread.isMainThread else { return }
-        cancelMountRetry(bar)
         guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
         let state = states.object(forKey: bar)
         states.removeObject(forKey: bar)
         state?.detach()
-    }
-
-    fileprivate static func relinquish(_ bar: UITabBar) {
-        relinquished.add(bar)
-        detach(bar)
     }
 
     @objc static func detachAll() {
@@ -517,18 +410,15 @@ private struct TabData: Equatable {
             DispatchQueue.main.async { detachAll() }
             return
         }
-        cancelAllMountRetries()
         guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
         refreshGeneration &+= 1
         let owned = states.objectEnumerator()?.allObjects as? [SystemTabsState] ?? []
-        // Clear before callbacks from didMoveToWindow can reenter the bridge.
         states.removeAllObjects()
         observed.removeAllObjects()
-        relinquished.removeAllObjects()
         for state in owned { state.detach() }
     }
 
-    // Called directly by ObjC after enable, not dependent on a future layout.
+    // Called directly when the switch turns ON while an app is already open.
     @objc static func refreshVisible() {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { refreshVisible() }
@@ -559,7 +449,6 @@ private struct TabData: Equatable {
                 append(window)
             }
         }
-        // UIKit's legacy list is a separate bounded fallback for non-scene apps.
         for window in app.windows.prefix(maxCandidates) {
             guard windows.count < maxWindows else { break }
             append(window)
@@ -571,7 +460,7 @@ private struct TabData: Equatable {
             guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
             let (view, depth) = queue[cursor]
             cursor += 1
-            guard view.window != nil, !view.isHidden, !view.layer.isHidden, view.alpha > 0.01,
+            guard (view is UIWindow || view.window != nil), !view.isHidden, !view.layer.isHidden, view.alpha > 0.01,
                   !(view is TheseusTabBar) else { continue }
             if let bar = view as? UITabBar {
                 update(bar)
@@ -600,29 +489,17 @@ private struct TabData: Equatable {
     }
 
     @objc(update:) static func update(_ bar: UITabBar) {
-        update(bar, allowMountRetry: true)
-    }
-
-    private static func update(_ bar: UITabBar, allowMountRetry: Bool) {
         guard Thread.isMainThread else { return }
         guard I27TBIsEnabled() else { detachAll(); return }
         guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
-        guard !relinquished.contains(bar) else { cancelMountRetry(bar); return }
         observed.add(bar)
         _ = lifecycle
         let previous = states.object(forKey: bar)
-        if let previous, !previous.hasExpectedMask(bar) {
-            relinquish(bar)
-            return
-        }
         if previous?.glass.ngHostIsInteracting == true {
             previous?.preserveReplacement(bar)
             return
         }
-        guard let win = bar.window, let parent = bar.superview else {
-            cancelMountRetry(bar)
-            previous?.suspend(); return
-        }
+        guard let win = bar.window, let parent = bar.superview else { previous?.suspend(); return }
         if let previous, previous.isPresented, previous.glass.superview !== parent {
             previous.glass.removeFromSuperview()
             parent.insertSubview(previous.glass, aboveSubview: bar)
@@ -635,18 +512,9 @@ private struct TabData: Equatable {
         // These conditions suppress updates, not the claimed replacement. Model
         // or presentation alpha during a tab transition never restores native UI.
         guard UIApplication.shared.applicationState != .background,
-              !bar.isHidden, !bar.isCustomizing else { cancelMountRetry(bar); return }
-        guard previous?.isPresented == true || (!UIAccessibility.isVoiceOverRunning && !UIAccessibility.isReduceTransparencyEnabled) else {
-            cancelMountRetry(bar); return
-        }
-        // Register BEFORE readiness gates. Neither incomplete geometry/buttons nor
-        // selection/content metadata can strand an unmounted bar without a timer.
-        if previous?.isPresented == true {
-            cancelMountRetry(bar)
-        } else if allowMountRetry {
-            requestMountRetry(bar)
-        }
-        guard bar.isUserInteractionEnabled else { return }
+              !bar.isHidden, !bar.isCustomizing,
+              bar.isUserInteractionEnabled else { return }
+        guard previous?.isPresented == true || (!UIAccessibility.isVoiceOverRunning && !UIAccessibility.isReduceTransparencyEnabled) else { return }
         guard let frame = layoutFrame(for: bar, in: win, parent: parent) else {
             NGSystemTabNote("geometry-update-deferred", bar); return
         }
@@ -662,7 +530,7 @@ private struct TabData: Equatable {
             NGSystemTabNote("selected-item-update-deferred", bar); return
         }
         if !NGSystemTabControlSelected(buttons[index]) { NGSystemTabNote("native-selected-mismatch", bar) }
-        guard previous != nil || Bundle.hasTabMetalResources else {
+        guard previous?.isPresented == true || Bundle.hasTabMetalResources else {
             NGSystemTabNote("resources-unavailable", bar); return
         }
         let oldData = previous?.data ?? []
@@ -679,10 +547,7 @@ private struct TabData: Equatable {
         if let previous, previous.isPresented, previous.glass.superview === parent {
             state = previous
         } else {
-            // A state allocation is NOT a successful mount. A capture or ownership
-            // change may have interrupted attach before it claimed native UI.
-            states.removeObject(forKey: bar)
-            previous?.detach()
+            detach(bar)
             state = SystemTabsState(bar)
             guard I27TBIsEnabled(), !NGSystemTabIsCapturing() else { return }
             states.setObject(state, forKey: bar)
@@ -691,10 +556,6 @@ private struct TabData: Equatable {
             state.glass.ngHostFrame = frame
             state.apply(tabs, index: index, bar: bar, frame: frame)
             state.attach(to: bar, in: parent, at: frame)
-            if state.isPresented {
-                if pendingMounts.object(forKey: bar) != nil { NGSystemTabNote("first-mount-retry-ready", bar) }
-                cancelMountRetry(bar)
-            }
             return
         }
         state.apply(tabs, index: index, bar: bar, frame: frame)
@@ -703,7 +564,6 @@ private struct TabData: Equatable {
     @objc(usesOverlay:) static func usesOverlay(_ bar: UITabBar) -> Bool {
         guard Thread.isMainThread, I27TBIsEnabled(), !NGSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return false }
-        return state.glass.superview != nil && !state.glass.isHidden &&
-            state.glass.isUserInteractionEnabled && bar.layer.mask === state.nativeMask
+        return state.glass.superview != nil && bar.layer.mask === state.nativeMask
     }
 }

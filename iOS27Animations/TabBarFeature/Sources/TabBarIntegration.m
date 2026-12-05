@@ -16,21 +16,18 @@
 @end
 
 static atomic_bool I27TBEligible = ATOMIC_VAR_INIT(false);
+static atomic_bool I27TBHasValidConfig = ATOMIC_VAR_INIT(false);
 static atomic_bool I27TBEnabled = ATOMIC_VAR_INIT(false);
 static atomic_bool I27TBLegacyConflict = ATOMIC_VAR_INIT(false);
 static atomic_bool I27TBImageCheckPending = ATOMIC_VAR_INIT(false);
-static NSUInteger I27TBScanGeneration;
 static BOOL I27TBNeedsCaptureReconcile;
 
 static void I27TBRestoreOwnedUI(void);
-static BOOL I27TBReadEnabled(void);
+static BOOL I27TBLoadEnabled(BOOL *outEnabled);
 static BOOL I27TBAllowsMainApplication(void);
-static void I27TBScanVisibleWindows(NSUInteger generation);
-static void I27TBScheduleVisibleScans(void);
 static void I27TBPreferencesChanged(CFNotificationCenterRef center, void *observer,
                                    CFStringRef name, const void *object, CFDictionaryRef userInfo);
 static void I27TBImageAdded(const struct mach_header *header, intptr_t slide);
-static void I27TBInitializeOnMain(void);
 static void I27TBInitialize(void);
 
 static void I27TBRestoreOwnedUI(void) {
@@ -38,12 +35,10 @@ static void I27TBRestoreOwnedUI(void) {
         dispatch_async(dispatch_get_main_queue(), ^{ I27TBRestoreOwnedUI(); });
         return;
     }
-    ++I27TBScanGeneration;
     if (NGSystemTabIsCapturing()) {
         I27TBNeedsCaptureReconcile = YES;
         return;
     }
-    // Deliberately no enabled gate: a fail-closed transition must also restore.
     [NGSystemTabsBridge detachAll];
 }
 
@@ -62,11 +57,13 @@ BOOL I27TBIsEnabled(void) {
     return atomic_load(&I27TBEnabled) && I27TBCanInstallHooks();
 }
 
-static BOOL I27TBReadEnabled(void) {
+static BOOL I27TBLoadEnabled(BOOL *outEnabled) {
     BOOL enabled = NO;
     // Exact-file libSandy access + shared snapshot; NEVER another app's CFPreferences.
     CG27TBAcquireReadAccess();
-    return CG27TBReadSnapshot(&enabled) && enabled;
+    if (!CG27TBReadSnapshot(&enabled)) return NO;
+    if (outEnabled) *outEnabled = enabled;
+    return YES;
 }
 
 static BOOL I27TBAllowsMainApplication(void) {
@@ -78,8 +75,7 @@ static BOOL I27TBAllowsMainApplication(void) {
             [path containsString:@".appex/"] ||
             [bundle.infoDictionary[@"NSExtension"] isKindOfClass:NSDictionary.class] ||
             [identifier isEqualToString:@"com.apple.springboard"] ||
-            [NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"] ||
-            UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return NO;
+            [NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"]) return NO;
         NSString *executable = bundle.executableURL.lastPathComponent;
         if (!executable.length || ![executable isEqualToString:NSProcessInfo.processInfo.processName]) return NO;
         // Superset of KeyboardGlass/ApplicationHookScope.h's WeType exclusion.
@@ -96,35 +92,27 @@ static BOOL I27TBAllowsMainApplication(void) {
     return NO;
 }
 
-static void I27TBScanVisibleWindows(NSUInteger generation) {
-    if (generation != I27TBScanGeneration || !I27TBIsEnabled()) return;
-    if (NGSystemTabIsCapturing()) { I27TBDeferUntilCaptureEnds(); return; }
-    // Swift refresh owns the bounded scenes/windows/view walk and calls update:.
-    [NGSystemTabsBridge refreshVisible];
-}
-
-static void I27TBScheduleVisibleScans(void) {
-    NSUInteger generation = ++I27TBScanGeneration;
-    const double delays[] = {0.0, 0.20, 0.60};
-    for (NSUInteger i = 0; i < sizeof(delays) / sizeof(delays[0]); ++i) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[i] * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ I27TBScanVisibleWindows(generation); });
-    }
-}
-
 void I27TBReloadPreferences(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ I27TBReloadPreferences(); });
         return;
     }
-    ++I27TBScanGeneration;
-    BOOL enabled = I27TBCanInstallHooks() && I27TBReadEnabled();
-    atomic_store(&I27TBEnabled, enabled);
+    if (!I27TBCanInstallHooks()) {
+        atomic_store(&I27TBEnabled, false);
+        I27TBRestoreOwnedUI();
+        return;
+    }
+    BOOL enabled = NO;
+    // Retain last known valid state on transient sandbox/IO failure instead of detaching live bars.
+    if (!I27TBLoadEnabled(&enabled)) return;
+    BOOL wasKnown = atomic_exchange(&I27TBHasValidConfig, true);
+    BOOL previous = atomic_exchange(&I27TBEnabled, enabled);
     if (NGSystemTabIsCapturing()) { I27TBDeferUntilCaptureEnds(); return; }
     I27TBNeedsCaptureReconcile = NO;
+    if (wasKnown && previous == enabled) return;
     if (!enabled) { I27TBRestoreOwnedUI(); return; }
     I27TBInstallHostHooks();
-    I27TBScheduleVisibleScans();
+    [NGSystemTabsBridge refreshVisible];
 }
 
 void I27TBDeferUntilCaptureEnds(void) {
@@ -139,8 +127,10 @@ void I27TBDeferUntilCaptureEnds(void) {
 void I27TBReconcileAfterCapture(void) {
     if (!NSThread.isMainThread || NGSystemTabIsCapturing() || !I27TBNeedsCaptureReconcile) return;
     I27TBNeedsCaptureReconcile = NO;
-    // Do not mutate a renderer's view tree while its capture stack is unwinding.
-    dispatch_async(dispatch_get_main_queue(), ^{ I27TBReloadPreferences(); });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!I27TBIsEnabled()) I27TBRestoreOwnedUI();
+        else [NGSystemTabsBridge refreshVisible];
+    });
 }
 
 static void I27TBPreferencesChanged(__unused CFNotificationCenterRef center, __unused void *observer,
@@ -158,28 +148,37 @@ static void I27TBImageAdded(__unused const struct mach_header *header, __unused 
     });
 }
 
-static void I27TBInitializeOnMain(void) {
-    if (!I27TBAllowsMainApplication()) return;
-    atomic_store(&I27TBEligible, true);
-    _dyld_register_func_for_add_image(I27TBImageAdded);
-    if (!I27TBCanInstallHooks()) return;
-    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
-        I27TBPreferencesChanged, (__bridge CFStringRef)CG27TBChanged, NULL,
-        CFNotificationSuspensionBehaviorDeliverImmediately);
-    for (NSNotificationName name in @[UIApplicationDidFinishLaunchingNotification,
-            UIApplicationDidBecomeActiveNotification, UIWindowDidBecomeVisibleNotification,
-            UISceneDidActivateNotification]) {
-        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil
-            queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
-                I27TBReloadPreferences();
-            }];
-    }
-    I27TBReloadPreferences();
-}
-
-// The only constructor in the runtime Sources / generated TabBar feature.
+// Match standalone 27TabBar 0.5: install UITabBar hooks synchronously during load
+// so frame-0 didMoveToWindow/layoutSubviews are never missed.
 __attribute__((constructor)) static void I27TBInitialize(void) {
     @autoreleasepool {
-        dispatch_async(dispatch_get_main_queue(), ^{ I27TBInitializeOnMain(); });
+        if (!I27TBAllowsMainApplication()) return;
+        atomic_store(&I27TBEligible, true);
+        _dyld_register_func_for_add_image(I27TBImageAdded);
+        if (!I27TBCanInstallHooks()) return;
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+            I27TBPreferencesChanged, (__bridge CFStringRef)CG27TBChanged, NULL,
+            CFNotificationSuspensionBehaviorDeliverImmediately);
+        BOOL enabled = NO;
+        if (I27TBLoadEnabled(&enabled)) {
+            atomic_store(&I27TBHasValidConfig, true);
+            atomic_store(&I27TBEnabled, enabled);
+        }
+        if (NSThread.isMainThread) I27TBInstallHostHooks();
+        else dispatch_async(dispatch_get_main_queue(), ^{ I27TBInstallHostHooks(); });
+        // Bounded recovery only if snapshot was unavailable during early dyld load.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!atomic_load(&I27TBHasValidConfig)) {
+                I27TBReloadPreferences();
+                for (NSNumber *delay in @[@0.5, @2.0, @5.0]) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{
+                        if (!atomic_load(&I27TBHasValidConfig)) I27TBReloadPreferences();
+                    });
+                }
+            } else if (I27TBIsEnabled()) {
+                [NGSystemTabsBridge refreshVisible];
+            }
+        });
     }
 }

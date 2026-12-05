@@ -35,6 +35,10 @@ check(sum(p.read_text().count("__attribute__((constructor))") for p in HERE.glob
       "exactly one runtime constructor")
 check("NGStart" not in host and "dispatch_once(&once" in host,
       "old constructor removed; hook installer is dispatch_once")
+check("if (NSThread.isMainThread) I27TBInstallHostHooks();" in integration,
+      "constructor installs UITabBar hooks synchronously on main thread like standalone 0.5")
+check("I27TBCanInstallHooks()" in host.split("void I27TBInstallHostHooks", 1)[1],
+      "hook installation gated on process eligibility/conflict, not delayed snapshot read")
 check("if (NGOrigHit) return YES;" in host and "if (*original ||" in host,
       "hit and void hook original IMPs are idempotent")
 check("objc_lookUpClass(\"NGSystemTabsBridge\")" in integration,
@@ -43,7 +47,7 @@ check("_dyld_register_func_for_add_image(I27TBImageAdded)" in integration and
       "I27TBRestoreOwnedUI();" in integration, "late image conflict detection restores owned UI")
 check("I27TBEnabled = ATOMIC_VAR_INIT(false)" in integration,
       "independent default OFF")
-read = integration.split("static BOOL I27TBReadEnabled(void) {", 1)[1].split("\n}", 1)[0]
+read = integration.split("static BOOL I27TBLoadEnabled(BOOL *outEnabled) {", 1)[1].split("\n}", 1)[0]
 check("BOOL enabled = NO;" in read and "CG27TBAcquireReadAccess();" in read and
       "CG27TBReadSnapshot(&enabled)" in read and "CFPreferencesCopyAppValue(" not in read,
       "runtime reads only exact-file snapshot after acquiring access")
@@ -52,26 +56,25 @@ check("CFPreferencesCopyAppValue(" not in integration and
       "shared snapshot header imported; no runtime preferences fallback")
 check("CG27TBChanged" in integration and "CG27TBKey" not in host,
       "shared Darwin notification; no general Enabled dependency")
+check("UIWindowDidBecomeVisibleNotification" not in integration and
+      "UISceneDidActivateNotification" not in integration,
+      "no noisy window/scene notifications resetting or detaching live bars")
 check("com.tencent.wetype" in integration and 'isEqualToString:@"app"' in integration and
       "NSExtension" in integration and "iOS 16.0" in integration and
-      "UIUserInterfaceIdiomPhone" in integration and "com.apple.springboard" in integration,
-      "iPhone/iOS16 main-app filter excludes keyboards/extensions/SpringBoard")
+      "com.apple.springboard" in integration,
+      "iOS16 main-app filter excludes keyboards/extensions/SpringBoard")
 check('static func detachAll()' in bridge and 'static func refreshVisible()' in bridge,
       "ObjC-callable immediate detach and finite discovery entry points")
 check("maxNodes = 4096" in bridge and "maxDepth = 48" in bridge and
       "maxWindows = 32" in bridge and "maxScenes = 16" in bridge and
-      "{0.0, 0.20, 0.60}" in integration, "bounded window scan and three finite enable passes")
+      "(view is UIWindow || view.window != nil)" in bridge,
+      "bounded window scan includes root UIWindow")
 update = bridge.split("@objc(update:) static func update", 1)[1]
 check(update.index("I27TBIsEnabled()") < update.index("ngHostIsInteracting"),
       "update gates before interaction preservation")
-check("originalNativeMask = bar.layer.mask" in bridge and
-      "bar.layer.mask === nativeMask" in bridge and
-      "bar.layer.mask = originalNativeMask" in bridge and
-      "bar.layer.mask = nil" not in bridge,
-      "first native mask snapshot restored only if our mask is still current")
-check("relinquished.contains(bar)" in bridge and
-      "if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }" not in bridge,
-      "foreign replacement mask is not overwritten/reclaimed")
+check("if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }" in bridge and
+      "relinquished" not in bridge and "pendingMounts" not in bridge,
+      "matches standalone 0.5: reasserts nativeMask on UIKit reset without relinquishing or retry workaround")
 check("fallbackWork?.cancel()" in bridge and "activationWork?.cancel()" in bridge and
       "timer?.invalidate()" in bridge and "presentationLink?.invalidate()" in bridge and
       "glass.ngActivateNative = nil" in bridge,

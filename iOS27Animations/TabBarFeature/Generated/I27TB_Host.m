@@ -327,7 +327,7 @@ static void I27TBInstallAll(void) {
 }
 
 void I27TBInstallHostHooks(void) {
-    if (!NSThread.isMainThread || !I27TBIsEnabled() || I27TBSystemTabIsCapturing()) return;
+    if (!NSThread.isMainThread || !I27TBCanInstallHooks() || I27TBSystemTabIsCapturing()) return;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ I27TBInstallAll(); });
 }

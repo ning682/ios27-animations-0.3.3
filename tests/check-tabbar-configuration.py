@@ -90,7 +90,7 @@ def source_checks():
     runtime = ROOT / "iOS27Animations/TabBarFeature/Sources/TabBarIntegration.m"
     if runtime.exists():
         text = runtime.read_text()
-        start = text.index("static BOOL I27TBReadEnabled(void) {")
+        start = text.index("static BOOL I27TBLoadEnabled(BOOL *outEnabled) {")
         body = text[start:text.index("\n}", start)]
         require(body.index("CG27TBAcquireReadAccess()") < body.index("CG27TBReadSnapshot(&enabled)"),
                 "runtime reload must acquire before each snapshot read")
