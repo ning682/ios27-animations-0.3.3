@@ -4,6 +4,7 @@
 #import <dlfcn.h>
 #import <QuartzCore/QuartzCore.h>
 #import <stdatomic.h>
+#import "../../KeyboardGlass/ApplicationHookScope.h"
 
 typedef void (*NGHookFunction)(Class, SEL, IMP, IMP *);
 static NGHookFunction gNGHook;
@@ -148,6 +149,7 @@ static void NGInstallClockReuseHooks(void) {
 
 #ifndef NG_TESTING
 __attribute__((constructor)) static void NGInitialize(void) {
+    if(!NGAllowsApplicationHooks())return;
     if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.ning.ios2627anims.prefs"]) return;
     static dispatch_once_t once;
     dispatch_once(&once, ^{

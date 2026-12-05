@@ -1,4 +1,80 @@
 #import "UIKit/UIKit.h"
+#import <objc/runtime.h>
+
+static NSUInteger KGLNotificationRegistrations,KGLNotificationCallbacks,KGLDarwinRegistrations;
+NSUInteger KGLNotificationObserverCount(void) { return KGLNotificationRegistrations; }
+NSUInteger KGLNotificationCallbackCount(void) { return KGLNotificationCallbacks; }
+NSUInteger KGLDarwinObserverCount(void) { return KGLDarwinRegistrations; }
+void KGLObserveCFRegistration(CFNotificationCenterRef center,const void *observer,
+    CFNotificationCallback callback,CFStringRef name,const void *object,
+    CFNotificationSuspensionBehavior behavior) {
+    if(center==CFNotificationCenterGetDarwinNotifyCenter())KGLDarwinRegistrations++;
+    // Parentheses bypass the function-like fixture macro, not the real CF call.
+    (CFNotificationCenterAddObserver)(center,observer,callback,name,object,behavior);
+}
+@interface NSNotificationCenter (KGLFixtureObservers)
+- (id)kglAddObserverForName:(NSNotificationName)name object:(id)object
+    queue:(NSOperationQueue *)queue usingBlock:(void (^)(NSNotification *))block;
+@end
+@implementation NSNotificationCenter (KGLFixtureObservers)
++ (void)load {
+    method_exchangeImplementations(class_getInstanceMethod(self,@selector(addObserverForName:object:queue:usingBlock:)),
+        class_getInstanceMethod(self,@selector(kglAddObserverForName:object:queue:usingBlock:)));
+}
+- (id)kglAddObserverForName:(NSNotificationName)name object:(id)object
+    queue:(NSOperationQueue *)queue usingBlock:(void (^)(NSNotification *))block {
+    if(self!=NSNotificationCenter.defaultCenter || ![name hasPrefix:@"KGL."])
+        return [self kglAddObserverForName:name object:object queue:queue usingBlock:block];
+    KGLNotificationRegistrations++;
+    return [self kglAddObserverForName:name object:object queue:queue usingBlock:^(NSNotification *note){
+        KGLNotificationCallbacks++;block(note);
+    }];
+}
+@end
+
+// Fixture-only process/mode providers. Production policy remains unchanged.
+@implementation KGLFixtureBundle
+- (NSString *)bundleIdentifier { return self.testIdentifier; }
+- (NSString *)bundlePath { return self.testPath; }
+- (NSDictionary *)infoDictionary { return self.testInfo ?: @{}; }
+@end
+@interface NSBundle (KGLFixtureMain)
++ (NSBundle *)kglFixtureMain;
+@end
+@implementation NSBundle (KGLFixtureMain)
++ (void)load {
+    method_exchangeImplementations(class_getClassMethod(self,@selector(mainBundle)),
+        class_getClassMethod(self,@selector(kglFixtureMain)));
+}
++ (NSBundle *)kglFixtureMain {
+    static KGLFixtureBundle *bundle;static dispatch_once_t once;
+    dispatch_once(&once,^{
+        bundle=[KGLFixtureBundle new];bundle.testIdentifier=@"com.example.fixture";
+        BOOL extension=[NSProcessInfo.processInfo.arguments containsObject:@"extension-process"];
+        bundle.testPath=extension?@"/Fixture/Keyboard.appex":@"/Fixture/Host.app";
+        bundle.testInfo=extension?@{@"NSExtension":@{@"NSExtensionPointIdentifier":@"com.apple.keyboard-service"}}:@{};
+    });return bundle;
+}
+@end
+@implementation KGLFixtureMode
+- (BOOL)isExtensionInputMode { return self.extensionMode; }
+@end
+@implementation KGLInvalidFixtureMode
+- (int)isExtensionInputMode { return 0; }
+@end
+@implementation KGLThrowingFixtureMode
+- (BOOL)isExtensionInputMode { @throw [NSException exceptionWithName:@"KGLFixtureModeFailure" reason:nil userInfo:nil]; }
+@end
+@implementation UIKeyboardInputModeController
++ (instancetype)sharedInputModeController {
+    static UIKeyboardInputModeController *controller;static dispatch_once_t once;
+    dispatch_once(&once,^{
+        controller=[self new];KGLFixtureMode *mode=[KGLFixtureMode new];
+        mode.extensionMode=[NSProcessInfo.processInfo.arguments containsObject:@"thirdparty-start"];
+        controller.currentInputMode=mode;
+    });return controller;
+}
+@end
 @implementation UITraitCollection
 - (instancetype)init { if((self=[super init])){_displayScale=1;_userInterfaceStyle=UIUserInterfaceStyleLight;}return self; }
 @end
@@ -85,3 +161,4 @@ NSNotificationName const UIKeyboardWillShowNotification=@"KGL.KeyboardWillShow";
 NSNotificationName const UIKeyboardDidShowNotification=@"KGL.KeyboardDidShow";
 NSNotificationName const UIKeyboardDidChangeFrameNotification=@"KGL.KeyboardFrame";
 NSNotificationName const UIWindowDidBecomeKeyNotification=@"KGL.WindowKey";
+NSNotificationName const UITextInputCurrentInputModeDidChangeNotification=@"KGL.InputModeChanged";

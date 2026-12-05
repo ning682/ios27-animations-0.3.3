@@ -6,6 +6,7 @@
 #import "GlassPlatterEdges.h"
 #import "KeyboardContourMath.h"
 #import <objc/message.h>
+#import "KeyboardInputPolicy.h"
 
 // Native geometry/material/input stay intact. Only owned CALayers draw inside
 // a verified visible keyboard background region; never mask the full-screen host.
@@ -223,7 +224,7 @@ static void NGApply(UIView *host) {
     if(!host)return;
     if(NGFindHost(host)!=host)return;
     CGRect rect=host.bounds;
-    if(!NGKeyboardGlassEnabled || NGKeyboardHiding || !host.window || !host.superview || CGRectIsEmpty(rect) ||
+    if(!NGKeyboardGlassEnabled || NGKeyboardHiding || !NGSystemKeyboardMode() || !host.window || !host.superview || CGRectIsEmpty(rect) ||
        !isfinite(rect.origin.x) || !isfinite(rect.origin.y) ||
        !isfinite(rect.size.width) || !isfinite(rect.size.height) ||
        !NGVisibleKeyboardRegion(host,&rect)) {
@@ -288,6 +289,7 @@ static void NGQueueHost(UIView *host) {
     });
 }
 static void NGObserveView(UIView *view) {
+    if(!NGSystemKeyboardMode()){NGRestoreKeyboardHosts();return;}
     NGKeyboardOwnerLink *link=objc_getAssociatedObject(view,NGOwnerLinkKey);
     UIView *owner=NGFindHost(view),*previous=link.host;
     if(previous!=owner)NGQueueHost(previous);
@@ -329,6 +331,7 @@ static BOOL NGHasVoidMethod(Class cls,SEL selector,BOOL trait) {
 #import "CandidateFeatures.h"
 
 static void NGInstallBackdropHook(void) {
+    if(!NGSystemKeyboardMode())return;
     NGInputHostClass=NSClassFromString(@"UIInputSetHostView");
     NGBackdropClass=NSClassFromString(@"UIKBBackdropView");
     typedef void (*Hook)(Class,SEL,IMP,IMP *);
@@ -349,6 +352,7 @@ static void NGInstallBackdropHook(void) {
     }
 }
 static void NGDiscoverHosts(void) {
+    if(!NGSystemKeyboardMode()){NGRestoreKeyboardHosts();return;}
     // Bounded discovery for an already-visible keyboard after foregrounding or
     // lazy UIKit class loading. Inspect keyboard windows only; no app view scan.
     // Remote keyboard windows can be absent from UIWindowScene.windows. Keep
@@ -371,6 +375,7 @@ static void NGDiscoverHosts(void) {
 }
 __attribute__((constructor)) static void NGInstall(void) {
     @autoreleasepool {
+        if(!NGAllowsApplicationHooks())return;
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,NGPreferenceChanged,
             (__bridge CFStringRef)NGChanged,NULL,CFNotificationSuspensionBehaviorCoalesce);
         for(NSNotificationName name in @[UIApplicationDidBecomeActiveNotification,UIKeyboardWillShowNotification,
@@ -381,6 +386,16 @@ __attribute__((constructor)) static void NGInstall(void) {
         for(NSNotificationName name in @[UIKeyboardWillHideNotification,UIKeyboardDidHideNotification])
             [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){
                 NGKeyboardHiding=YES;NGRestoreKeyboardHosts();}];
+        [NSNotificationCenter.defaultCenter addObserverForName:UITextInputCurrentInputModeDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){
+            // Invalidate before the old worker or a layout can publish. Resolve
+            // the new provider on the next turn; never change the selected mode.
+            NGInputModeChanging=YES;NGRestoreKeyboardHosts();
+            NGRefreshCandidateControls();NGRefreshCandidateHighlight();
+            dispatch_async(dispatch_get_main_queue(),^{
+                NGInputModeChanging=NO;
+                NGInstallBackdropHook();NGInstallCandidateHooks();NGReadPrefs();NGDiscoverHosts();NGRefreshHosts();
+            });
+        }];
         dispatch_async(dispatch_get_main_queue(),^{
             NGInstallBackdropHook();NGInstallCandidateHooks();NGReadPrefs();NGDiscoverHosts();
         });

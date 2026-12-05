@@ -10,6 +10,11 @@
 static NSUInteger KGLHookCount;
 static Class KGLHookClasses[8];
 static SEL KGLHookSelectors[8];
+static void KGLTestInputModeIsolation(void);
+static void KGLTestModeFailClosed(void);
+static void KGLTestProcessScope(void);
+static void KGLTestExtensionProcess(void);
+static void KGLTestThirdpartyStart(void);
 // Exported from this executable so production dlsym(RTLD_DEFAULT,...) finds it.
 __attribute__((visibility("default"),used))
 void MSHookMessageEx(Class cls,SEL selector,IMP replacement,IMP *original) {
@@ -466,6 +471,96 @@ static void KGLTestWeakOwner(void) {
     CHECK(link.host==s.host && KGLRoots(s.host)==1 && !KGLState(s.backdrops[0]));
     puts("PASS weak-owner: native teardown without notification zeroes owner/state; surviving observer migrates safely");
 }
+static void KGLTestInputModeIsolation(void) {
+    KGLScene *s=KGLNewScene();KGLReady(s.host);NGKeyboardEdgeState *state=KGLState(s.host);
+    CHECK(NGSystemKeyboardMode() && KGLRoots(s.host)==1 && KGLHookCount==8);
+    KGLFixtureMode *mode=(id)UIKeyboardInputModeController.sharedInputModeController.currentInputMode;
+    NSUInteger callbacks=KGLNotificationCallbackCount(),starts=KGLStartCount();
+    KGLControl(KGLNoFailure,YES);KGLResizeHost(s,CGRectMake(0,0,197,103));[s.host layoutSubviews];
+    KGLUntil(^BOOL{return KGLIsBlocked();});CHECK(KGLStartCount()==starts+1);
+    mode.extensionMode=YES;
+    [NSNotificationCenter.defaultCenter postNotificationName:UITextInputCurrentInputModeDidChangeNotification object:nil];
+    CHECK(KGLNotificationCallbackCount()==callbacks+1 && NGInputModeChanging);
+    CHECK(!KGLState(s.host) && !state.root.superlayer && KGLRoots(s.host)==0);
+    // Every ordinary rediscovery route remains gated while the third-party
+    // provider is active, including a completion from the already-running worker.
+    [s.host layoutSubviews];NGPreferenceChanged(NULL,NULL,NULL,NULL,NULL);
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillShowNotification object:nil];
+    [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardDidShowNotification object:nil];
+    [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillHideNotification object:nil];
+    [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardDidHideNotification object:nil];
+    // Clear the independent hide gate while third-party mode remains active.
+    // Show must not bypass mode isolation or revive an owned root.
+    [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillShowNotification object:nil];
+    [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardDidShowNotification object:nil];
+    KGLPumpFor(0.04);CHECK(!NGInputModeChanging && !NGKeyboardHiding && !KGLState(s.host) && KGLRoots(s.host)==0);
+    CHECK(KGLHookCount==8);KGLRelease();KGLUntil(^BOOL{return !state.inFlight;});KGLPumpFor(0.02);
+    CHECK(!state.root.superlayer && !KGLState(s.host) && KGLRoots(s.host)==0);
+
+    callbacks=KGLNotificationCallbackCount();mode.extensionMode=NO;
+    [NSNotificationCenter.defaultCenter postNotificationName:UITextInputCurrentInputModeDidChangeNotification object:nil];
+    CHECK(KGLNotificationCallbackCount()==callbacks+1 && NGInputModeChanging);
+    KGLUntil(^BOOL{return !NGInputModeChanging && KGLState(s.host)!=nil;});
+    KGLReady(s.host);CHECK(KGLRoots(s.host)==1 && KGLHookCount==8);
+    puts("PASS input-mode-isolation: synchronous detach; worker, layout, prefs and app/keyboard notifications cannot restore third-party root; system mode returns one root without rehooking");
+}
+static void KGLTestModeFailClosed(void) {
+    KGLScene *s=KGLNewScene();KGLReady(s.host);CHECK(KGLRoots(s.host)==1);
+    UIKeyboardInputModeController *controller=UIKeyboardInputModeController.sharedInputModeController;
+    id values[]={NSNull.null,[KGLInvalidFixtureMode new],[KGLThrowingFixtureMode new]};
+    const char *labels[]={"nil mode","invalid return ABI","throwing mode getter"};
+    for(NSUInteger i=0;i<3;i++){
+        controller.currentInputMode=values[i]==NSNull.null?nil:values[i];
+        CHECK(!NGSystemKeyboardMode());[s.host layoutSubviews];
+        CHECK(!KGLState(s.host) && KGLRoots(s.host)==0);
+        [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+        [s.host layoutSubviews];KGLPumpFor(0.02);
+        CHECK(!KGLState(s.host) && KGLRoots(s.host)==0 && KGLHookCount==8);
+        (void)labels[i];
+    }
+    controller.currentInputMode=[KGLFixtureMode new];
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+    KGLReady(s.host);CHECK(KGLRoots(s.host)==1 && KGLHookCount==8);
+    puts("PASS mode-fail-closed: nil object, wrong BOOL ABI and thrown getter stay isolated; valid mode recovers one root");
+}
+static void KGLTestProcessScope(void) {
+    KGLFixtureBundle *bundle=[KGLFixtureBundle new];bundle.testIdentifier=@"com.example.app";
+    bundle.testPath=@"/Fixture/Host.app";bundle.testInfo=@{};
+    CHECK(NGAllowsApplicationHooksForBundle(bundle));
+    bundle.testPath=@"/Fixture/Keyboard.appex";CHECK(!NGAllowsApplicationHooksForBundle(bundle));
+    bundle.testPath=@"/Fixture/Host.app";bundle.testInfo=@{@"NSExtension":@{}};
+    CHECK(!NGAllowsApplicationHooksForBundle(bundle));
+    bundle.testInfo=@{};bundle.testIdentifier=@"com.tencent.wetype";
+    CHECK(!NGAllowsApplicationHooksForBundle(bundle));
+    bundle.testIdentifier=@"com.tencent.wetype.keyboard";
+    CHECK(!NGAllowsApplicationHooksForBundle(bundle));
+    bundle.testIdentifier=@"com.tencent.mm";CHECK(NGAllowsApplicationHooksForBundle(bundle));
+    CHECK(!NGAllowsApplicationHooksForBundle(nil) && NGAllowsApplicationHooks());
+    puts("PASS process-scope: .appex path and NSExtension rejected; WeType base/suffix rejected; ordinary WeChat allowed");
+}
+static void KGLTestExtensionProcess(void) {
+    NSBundle *bundle=NSBundle.mainBundle;KGLPumpFor(0.05);
+    CHECK([bundle.bundlePath.pathExtension.lowercaseString isEqualToString:@"appex"]);
+    CHECK([bundle.infoDictionary[@"NSExtension"] isKindOfClass:NSDictionary.class]);
+    CHECK(!NGAllowsApplicationHooks() && KGLHookCount==0);
+    CHECK(KGLDarwinObserverCount()==0 && KGLNotificationObserverCount()==0);
+    CHECK(KGLNotificationCallbackCount()==0);
+    puts("PASS extension-process: extension constructor exits before hooks and all observers are registered");
+}
+static void KGLTestThirdpartyStart(void) {
+    KGLPumpFor(0.03);
+    CHECK(!NGSystemKeyboardMode() && KGLHookCount==0);
+    CHECK(KGLNotificationObserverCount()==8 && KGLDarwinObserverCount()==1);
+    KGLScene *s=KGLNewScene();CHECK(KGLRoots(s.host)==0);
+    KGLFixtureMode *mode=(id)UIKeyboardInputModeController.sharedInputModeController.currentInputMode;
+    mode.extensionMode=NO;NSUInteger callbacks=KGLNotificationCallbackCount();
+    [NSNotificationCenter.defaultCenter postNotificationName:UITextInputCurrentInputModeDidChangeNotification object:nil];
+    CHECK(KGLNotificationCallbackCount()==callbacks+1 && NGInputModeChanging && KGLHookCount==0);
+    KGLUntil(^BOOL{return !NGInputModeChanging && KGLHookCount==8;});
+    KGLReady(s.host);CHECK(NGSystemKeyboardMode() && KGLRoots(s.host)==1 && KGLHookCount==8);
+    puts("PASS thirdparty-start: constructor installs zero hooks in extension mode; notification to system mode installs exactly eight once");
+}
 static void KGLTestFailure(KGLFailure mode) {
     KGLScene *s=KGLNewScene();KGLReady(s.host);NGKeyboardEdgeState *state=KGLState(s.host);
     id oldShade=state.shade.contents,oldGlow=state.glow.contents;
@@ -488,8 +583,11 @@ int main(int argc,const char **argv) {
         KGLPreferences=[@{@"KeyboardGlassEnabled":@YES,@"EdgeBrightnessPercent":@100,@"EdgeThicknessPercent":@50} mutableCopy];
         // The real constructor now defers installation to the main queue.
         // Pump it rather than installing hooks ourselves or requiring sync init.
-        KGLInitGate();KGLUntil(^BOOL{return KGLHookCount==8;});
+        KGLInitGate();
         NSString *name=[NSString stringWithUTF8String:argv[1]];
+        if([name isEqual:@"extension-process"]){KGLPumpFor(0.05);CHECK(KGLHookCount==0);}
+        else if([name isEqual:@"thirdparty-start"]){KGLPumpFor(0.03);CHECK(KGLHookCount==0);}
+        else KGLUntil(^BOOL{return KGLHookCount==8;});
         if([name isEqual:@"ownership"])KGLTestOwnership();
         else if([name isEqual:@"contour"])KGLTestContour();
         else if([name isEqual:@"fullscreen"])KGLTestFullscreen();
@@ -499,6 +597,11 @@ int main(int argc,const char **argv) {
         else if([name isEqual:@"stale-size"])KGLTestStale(NO);
         else if([name isEqual:@"lifecycle"])KGLTestLifecycle();
         else if([name isEqual:@"weak-owner"])KGLTestWeakOwner();
+        else if([name isEqual:@"input-mode-isolation"])KGLTestInputModeIsolation();
+        else if([name isEqual:@"mode-fail-closed"])KGLTestModeFailClosed();
+        else if([name isEqual:@"process-scope"])KGLTestProcessScope();
+        else if([name isEqual:@"extension-process"])KGLTestExtensionProcess();
+        else if([name isEqual:@"thirdparty-start"])KGLTestThirdpartyStart();
         else if([name isEqual:@"failure-alloc-first"])KGLTestFailure(KGLAllocFirst);
         else if([name isEqual:@"failure-alloc-second"])KGLTestFailure(KGLAllocSecond);
         else if([name isEqual:@"failure-image-first"])KGLTestFailure(KGLImageFirst);

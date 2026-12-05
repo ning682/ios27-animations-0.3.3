@@ -20,7 +20,8 @@ FIXTURE = Path(__file__).resolve().parent / "keyboardglass-lifecycle"
 CASES = (
     "ownership", "contour", "fullscreen", "hooks", "traits", "stale-color", "stale-size",
     "lifecycle", "weak-owner", "failure-alloc-first", "failure-alloc-second",
-    "failure-image-first", "failure-image-second",
+    "failure-image-first", "failure-image-second", "input-mode-isolation",
+    "mode-fail-closed", "process-scope", "extension-process", "thirdparty-start",
 )
 ANCHOR = """static NGKeyboardEdgeImages *NGMakeEdgeImages(CGSize size,CGFloat radius,CGFloat scale,BOOL dark,
     CGFloat brightness,CGFloat thickness,CGFloat shape) {

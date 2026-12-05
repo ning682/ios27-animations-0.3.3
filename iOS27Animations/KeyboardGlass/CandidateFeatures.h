@@ -2,6 +2,7 @@
 #import "CandidateHighlight.h"
 
 static void NGInstallCandidateHooks(void) {
+    if(!NGSystemKeyboardMode())return;
     NGInstallCandidateHighlightHooks();
     typedef void (*CandidateHook)(Class,SEL,IMP,IMP *);
     CandidateHook hook=(CandidateHook)dlsym(RTLD_DEFAULT,"MSHookMessageEx");

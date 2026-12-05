@@ -36,7 +36,7 @@ static BOOL NGBackgroundSetter(Class cls,SEL selector) {
     free(ret);free(a);free(b);return ok;
 }
 static void NGPaintCandidateCell(UIView *cell) {
-    if (!NGHideCandidateHighlight || !NGIsCandidateCell(cell)) return;
+    if(!NGSystemKeyboardMode() || !NGHideCandidateHighlight || !NGIsCandidateCell(cell))return;
     SEL selector=NSSelectorFromString(@"updateBackground:color:");
     if (NGBackgroundSetter(object_getClass(cell),selector)) {
         typedef void (*Paint)(id,SEL,id,id);
@@ -44,7 +44,7 @@ static void NGPaintCandidateCell(UIView *cell) {
     }
 }
 static void NGApplySelectedRowHighlight(UIView *grid) {
-    if (!NGHideCandidateHighlight || !grid.window) return;
+    if(!NGSystemKeyboardMode() || !NGHideCandidateHighlight || !grid.window)return;
     SEL getter=NSSelectorFromString(@"selectedRowHighlightView");
     if (!NGObjectGetter(object_getClass(grid),getter)) return;
     id view=((id (*)(id,SEL))objc_msgSend)(grid,getter);
@@ -58,7 +58,7 @@ static void NGApplySelectedRowHighlight(UIView *grid) {
 }
 static void (*NGOriginalCellBackgroundUpdate)(id,SEL,id,id);
 static void NGCellBackgroundUpdate(id self,SEL cmd,id image,id color) {
-    if (NGIsCandidateCell(self)) {
+    if (NGSystemKeyboardMode() && NGIsCandidateCell(self)) {
         NGTrackHighlightHost(self);
         if (NGHideCandidateHighlight) { image=nil;color=UIColor.clearColor; }
     }
@@ -67,6 +67,7 @@ static void NGCellBackgroundUpdate(id self,SEL cmd,id image,id color) {
 static void (*NGOriginalHighlightCellLayout)(id,SEL);
 static void NGHighlightCellLayout(id self,SEL cmd) {
     NGOriginalHighlightCellLayout(self,cmd);
+    if(!NGSystemKeyboardMode())return;
     NGTrackHighlightHost(self);
     NGPaintCandidateCell(self);
 }
@@ -75,6 +76,7 @@ static void (*NGOriginalSelectedRowUpdate)(id,SEL);
 static void NGHighlightGridCore(UIView *grid,SEL cmd,void (*original)(id,SEL)) {
     NGRestoreHighlightViews(grid);
     original(grid,cmd);
+    if(!NGSystemKeyboardMode())return;
     NGTrackHighlightHost(grid);
     NGApplySelectedRowHighlight(grid);
 }
@@ -82,6 +84,7 @@ static void NGHighlightGridLayout(id self,SEL cmd) { NGHighlightGridCore(self,cm
 static void NGSelectedRowUpdate(id self,SEL cmd) { NGHighlightGridCore(self,cmd,NGOriginalSelectedRowUpdate); }
 static void NGRefreshCandidateHighlight(void) {
     NGRestoreHighlightViews(nil);
+    if(!NGSystemKeyboardMode())return;
     Class grid=NSClassFromString(@"TUICandidateGrid");
     for (UIView *view in NGHighlightHosts.allObjects) {
         // Ask the system to repaint using its current state. Never restore a
@@ -95,6 +98,7 @@ static void NGRefreshCandidateHighlight(void) {
     }
 }
 static void NGInstallCandidateHighlightHooks(void) {
+    if(!NGSystemKeyboardMode())return;
     typedef void (*Hook)(Class,SEL,IMP,IMP *);
     Hook hook=(Hook)dlsym(RTLD_DEFAULT,"MSHookMessageEx");
     if (!hook) return;

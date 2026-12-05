@@ -11,6 +11,15 @@ baseline = json.loads((root/'tests/qq-baseline.json').read_text())
 def digest(text): return hashlib.sha256(text.encode()).hexdigest()
 for rel, sha in baseline['unchanged'].items():
     data=(root/rel).read_bytes()
+    if rel == 'iOS27Animations/SwitchFeature/src/Tweak.m':
+        # 0.3.23 adds ONLY the shared early extension/keyboard-app exclusion.
+        # Preserve the frozen 1.5.7 comparison for every application runtime path.
+        scope_import = b'#import "../../KeyboardGlass/ApplicationHookScope.h"\n'
+        scope_guard = b'    if(!NGAllowsApplicationHooks())return;\n'
+        assert data.count(scope_import) == data.count(scope_guard) == 1
+        startup = data[data.index(b'static void NGInitialize(void)'):]
+        assert startup.index(scope_guard) < startup.index(b'CFNotificationCenterAddObserver')
+        data = data.replace(scope_import, b'').replace(scope_guard, b'')
     assert hashlib.sha256(data).hexdigest() == sha, ('baseline changed', rel)
 # Remove ONLY the new early QQ returns. Non-QQ/Clock runtime is then byte-identical.
 core = (f/'src/NGSwitch.m').read_text()
@@ -42,7 +51,7 @@ assert 'source.layer.insertSublayer(backing, at: 0)' in sw and 'backing.removeFr
 assert 'qqOwnerIsCurrent?() == true' in sw
 mk = (root/'iOS27Animations/Makefile').read_text()
 assert 'src/NGQQSwitch.m' in mk and 'src/NGQQBridge.swift' in mk
-print('PASS QQ-only scope: non-QQ/Clock paths normalize byte-for-byte to 1.5.7; renderer/shader/configuration unchanged')
+print('PASS QQ-only scope: except the explicit extension/keyboard-app startup exclusion, application/Clock paths normalize byte-for-byte to 1.5.7; renderer/shader/configuration unchanged')
 # Compile the exact production QQ binding/mask/lifecycle code against native
 # Foundation/QuartzCore with minimal UIKit substitutes. This is not a device test.
 source = qq[qq.index('BOOL NGIsQQSwitchHost(void)'):]

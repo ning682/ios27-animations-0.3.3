@@ -130,7 +130,7 @@ def native_contract(source):
     imports = re.findall(r'^\s*#\s*(?:import|include)\s*[<"]([^>"\n]+)[>"]', text, re.M)
     allowed = {"UIKit/UIKit.h", "QuartzCore/QuartzCore.h", "objc/runtime.h", "dlfcn.h",
                "GlassPreferences.h", "GlassPlatterEdges.h", "KeyboardContourMath.h",
-               "KeyboardContour.h", "KeyboardRegion.h", "CandidateFeatures.h", "objc/message.h"}
+               "KeyboardContour.h", "KeyboardRegion.h", "KeyboardInputPolicy.h", "CandidateFeatures.h", "objc/message.h"}
     if set(imports) - allowed:
         errors.append("legacy/unapproved import: " + repr(sorted(set(imports) - allowed)))
     if "GlassPlatterEdges.h" not in imports:
@@ -202,7 +202,7 @@ def native_contract(source):
                  for p in re.findall(r'@property\b[^;]+;', interface[0])]
         if len(names) != len(set(names)):
             errors.append("duplicate ObjC property declaration in " + interface[1])
-    for needle in ("NGVisibleKeyboardRegion(host,&rect)", "state.root.frame=rect;",
+    for needle in ("!NGSystemKeyboardMode()", "NGVisibleKeyboardRegion(host,&rect)", "state.root.frame=rect;",
                    "state.region=rect;", "CGRectMake(0,0,rect.size.width,rect.size.height)"):
         if needle not in apply.replace(" ", ""):
             errors.append("missing verified visible keyboard region: " + needle)
@@ -486,6 +486,7 @@ class NativeEdgeRegression(unittest.TestCase):
         baseline = set(native_contract(self.source))
         mutants = [
             ("if(NGFindHost(host)!=host)return;", ""),
+            ("!NGSystemKeyboardMode() || !host.window", "!host.window"),
             ("!NGVisibleKeyboardRegion(host,&rect)", "NO"),
             ("state.root.frame=rect;", "state.root.frame=host.bounds;"),
             ("state.root.hidden=NO;", "state.root.hidden=host.hidden;"),
@@ -501,7 +502,7 @@ class NativeEdgeRegression(unittest.TestCase):
                 self.assertTrue(set(native_contract(self.source.replace(old, new))) - baseline)
 
     def test_region_headers_are_read_only(self):
-        for name in ('KeyboardRegion.h', 'KeyboardContour.h'):
+        for name in ('KeyboardRegion.h', 'KeyboardContour.h', 'KeyboardInputPolicy.h', 'ApplicationHookScope.h'):
             header = (DEFAULT_SOURCE.parent / name).read_text()
             code = without_comments(header)
             self.assertNotRegex(code, r'\.(?:mask|cornerRadius|alpha|hidden|userInteractionEnabled|frame|bounds)\s*=(?!=)')
@@ -510,6 +511,38 @@ class NativeEdgeRegression(unittest.TestCase):
         for guard in ('NGBackdropClass', 'view.hidden', 'ancestor.hidden', 'CGRectIsNull(backgrounds)',
                       'viewport.size.height*0.75', 'CGRectGetMaxY(screen)>CGRectGetMaxY(viewport)+1'):
             self.assertIn(guard, region)
+
+    def test_third_party_isolation_contract(self):
+        source = self.source
+        for function in ('NGApply', 'NGObserveView', 'NGDiscoverHosts', 'NGInstallBackdropHook'):
+            self.assertIn('NGSystemKeyboardMode()', definition(source, function))
+        startup = definition(source, 'NGInstall')
+        self.assertLess(startup.index('if(!NGAllowsApplicationHooks())return;'),
+                        startup.index('CFNotificationCenterAddObserver'))
+        self.assertIn('UITextInputCurrentInputModeDidChangeNotification', startup)
+        self.assertIn('NGInputModeChanging=YES;NGRestoreKeyboardHosts();', startup)
+        self.assertIn('NGInputModeChanging=NO;', startup)
+        policy = (DEFAULT_SOURCE.parent / 'KeyboardInputPolicy.h').read_text()
+        for key in ('sharedInputModeController', 'currentInputMode', 'isExtensionInputMode',
+                    'method_getNumberOfArguments(method)!=2', 'strcmp(type,@encode(BOOL))',
+                    'if(!mode)return NO', '@catch'):
+            self.assertIn(key, policy)
+        scope = (DEFAULT_SOURCE.parent / 'ApplicationHookScope.h').read_text()
+        for key in ('appex', 'NSExtension', 'com.tencent.wetype', 'if(!identifier.length)return NO'):
+            self.assertIn(key, scope)
+        switch = (ROOT / 'iOS27Animations/SwitchFeature/src/Tweak.m').read_text()
+        startup_switch = switch[switch.index('static void NGInitialize(void)'):]
+        self.assertLess(startup_switch.index('if(!NGAllowsApplicationHooks())return;'),
+                        startup_switch.index('CFNotificationCenterAddObserver'))
+        for name, function in (('CandidateFeatures.h', 'NGInstallCandidateHooks'),
+                               ('CandidateHighlight.h', 'NGInstallCandidateHighlightHooks'),
+                               ('CandidateControls.h', 'NGCandidateLayoutCore'),
+                               ('CandidateControls.h', 'NGRefreshCandidateControls'),
+                               ('CandidateHighlight.h', 'NGPaintCandidateCell'),
+                               ('CandidateHighlight.h', 'NGApplySelectedRowHighlight'),
+                               ('CandidateHighlight.h', 'NGRefreshCandidateHighlight')):
+            header = (DEFAULT_SOURCE.parent / name).read_text()
+            self.assertIn('NGSystemKeyboardMode()', definition(header, function))
 
     def test_compiled_production_math_and_allocations(self):
         program = C_PREFIX + REFERENCE + C_TESTS + C_ALLOC + allocation_prefix(self.source) + C_ALLOC_TESTS

@@ -77,3 +77,33 @@ FOUNDATION_EXPORT NSNotificationName const UIKeyboardWillShowNotification;
 FOUNDATION_EXPORT NSNotificationName const UIKeyboardDidShowNotification;
 FOUNDATION_EXPORT NSNotificationName const UIKeyboardDidChangeFrameNotification;
 FOUNDATION_EXPORT NSNotificationName const UIWindowDidBecomeKeyNotification;
+FOUNDATION_EXPORT NSNotificationName const UITextInputCurrentInputModeDidChangeNotification;
+
+// Pass-through registration spies: count before forwarding to real Foundation/CF.
+FOUNDATION_EXPORT NSUInteger KGLNotificationObserverCount(void);
+FOUNDATION_EXPORT NSUInteger KGLNotificationCallbackCount(void);
+FOUNDATION_EXPORT NSUInteger KGLDarwinObserverCount(void);
+FOUNDATION_EXPORT void KGLObserveCFRegistration(CFNotificationCenterRef center,
+    const void *observer,CFNotificationCallback callback,CFStringRef name,
+    const void *object,CFNotificationSuspensionBehavior behavior);
+#define CFNotificationCenterAddObserver(...) KGLObserveCFRegistration(__VA_ARGS__)
+
+@interface KGLFixtureBundle : NSBundle
+@property(nonatomic,copy) NSString *testIdentifier;
+@property(nonatomic,copy) NSString *testPath;
+@property(nonatomic,copy) NSDictionary *testInfo;
+@end
+@interface KGLFixtureMode : NSObject
+@property(nonatomic) BOOL extensionMode;
+- (BOOL)isExtensionInputMode;
+@end
+@interface KGLInvalidFixtureMode : NSObject
+- (int)isExtensionInputMode;
+@end
+@interface KGLThrowingFixtureMode : NSObject
+- (BOOL)isExtensionInputMode;
+@end
+@interface UIKeyboardInputModeController : NSObject
+@property(nonatomic,strong) id currentInputMode;
++ (instancetype)sharedInputModeController;
+@end

@@ -76,6 +76,23 @@ fake conversion or hidden/alpha propagation to conceal production mistakes.
   disable and re-enable may only remove/recreate owned edge layers.
 - `weak-owner`: owner/native teardown without an extra notification, zeroing
   weak owner/state references, surviving backdrop migration to another host.
+- `input-mode-isolation`: with a blocked real worker, a system-to-extension
+  notification immediately sets the change gate and removes the owned root;
+  layout, preference refresh, foreground discovery, show/hide notifications and
+  obsolete worker completion cannot recreate it. Switching back to system mode
+  rediscovers exactly one root and does not install a duplicate hook set.
+- `mode-fail-closed`: nil current mode, a non-BOOL getter ABI and a throwing
+  getter all reject rendering/discovery; a valid system mode later restores one
+  root without duplicate hooks.
+- `process-scope`: directly exercises `.appex` path and `NSExtension` metadata
+  rejection, WeType base and suffix rejection, and ordinary `com.tencent.mm`
+  allowance.
+- `extension-process`: runs the real constructor with an `.appex` main bundle;
+  verifies zero hooks, zero Darwin preference observer registrations, and zero
+  notification observers/callbacks.
+- `thirdparty-start`: pumps deferred constructor work while the current mode is
+  third-party and confirms zero hooks; a change notification after switching to
+  system mode leads to exactly eight hooks and one rendered host root.
 - `failure-alloc-first`, `failure-alloc-second`, `failure-image-first`,
   `failure-image-second`: fail the first/second real allocation or image creation
   call. Exercise production partial-cleanup and missing-pair branches, exactly
@@ -138,7 +155,7 @@ Add the macOS command above to the chosen CI workflow or test driver. No existin
 workflow, `tests/run.sh` or `keyboardglass_test_native_edges.py` is modified.
 Run the executable scenarios on macOS before calling them passed; ARM iOS syntax
 checks do not prove macOS linking, CALayer KVO notifications or runtime behavior.
-The 13 scenarios include shape-2 pixel equality against the frozen circular
+The 18 scenarios include shape-2 pixel equality against the frozen circular
 renderer and shape-4 publication consistency against the production contour
 renderer. The latter is not an independent numerical oracle for superellipse
 math. The UIKit stand-in deliberately does not implement the dynamic iOS 17

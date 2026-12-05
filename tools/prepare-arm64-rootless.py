@@ -26,10 +26,10 @@ replace("iOS27Animations/Makefile",
         "ARCHS = arm64\nTHEOS_PACKAGE_SCHEME = rootless\n")
 replace("iOS27Animations/Prefs/Makefile", "ARCHS = arm64e\n", "ARCHS = arm64\n")
 replace("iOS27Animations/control",
-        "Version: 0.3.22\nArchitecture: iphoneos-arm64e",
+        "Version: 0.3.23\nArchitecture: iphoneos-arm64e",
         "Version: 0.3.14\nArchitecture: iphoneos-arm64")
 replace("iOS27Animations/Prefs/Resources/Info.plist",
-        "<string>0.3.22</string>", "<string>0.3.14</string>", count=2)
+        "<string>0.3.23</string>", "<string>0.3.14</string>", count=2)
 replace("iOS27Animations/layout/Library/libSandy/iOS27Animations_SwitchReadConfig.plist",
         "/rootfs/var/mobile/Library/Accessibility/", "/var/mobile/Library/Accessibility/")
 replace("iOS27Animations/layout/Library/libSandy/KeyboardGlass_ReadConfig.plist",

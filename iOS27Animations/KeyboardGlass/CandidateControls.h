@@ -35,6 +35,7 @@ static BOOL NGIsCandidateLine(UIView *view) {
         view.bounds.size.width>0 && view.bounds.size.height>=20 && view.bounds.size.height<=80;
 }
 static void NGApplyArrowControls(UIView *arrow) {
+    if(!NGSystemKeyboardMode())return;
     if (!arrow.window || arrow.bounds.size.width>80 || arrow.bounds.size.height>80) return;
     // The observed arrow glyph and its separator are direct children. Leave
     // the background and pressed-state branches entirely intact.
@@ -61,6 +62,7 @@ static void NGVisitCandidateControls(UIView *view, NSUInteger depth) {
 static void (*NGOriginalCandidateLayout)(id,SEL);
 static void (*NGOriginalArrowLayout)(id,SEL);
 static void NGCandidateLayoutCore(UIView *view, SEL cmd, void (*original)(id,SEL)) {
+    if(!NGSystemKeyboardMode()){NGRestoreCandidateControls(view);original(view,cmd);return;}
     if (NGUpdatingControls) { original(view,cmd); return; }
     NGUpdatingControls=YES;
     @try {
@@ -76,6 +78,7 @@ static void NGCandidateLayoutCore(UIView *view, SEL cmd, void (*original)(id,SEL
 static void NGCandidateLayout(id self, SEL cmd) { NGCandidateLayoutCore(self,cmd,NGOriginalCandidateLayout); }
 static void NGArrowLayout(id self, SEL cmd) { NGCandidateLayoutCore(self,cmd,NGOriginalArrowLayout); }
 static void NGRefreshCandidateControls(void) {
+    if(!NGSystemKeyboardMode()){NGRestoreCandidateControls(nil);return;}
     if (!NGHideCandidateControls) NGRestoreCandidateControls(nil);
     for (UIView *view in NGCandidateContainers.allObjects) {
         if (NGHideCandidateControls) NGVisitCandidateControls(view,0);

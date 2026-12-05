@@ -24,6 +24,14 @@
 - `iOS27Animations/BannerFeature/tests` exercises production motion, reference geometry, compact-line state and clock parsing. These tests are static/native C coverage, not UIKit or device validation.
 - The upstream attribution and non-commercial notice are retained in `BannerFeature/NOTICE.md` and `BannerFeature/LICENSE-CC-BY-NC-4.0.txt`.
 
+## Keyboard Glass 0.3.23 input-method isolation
+
+- No keyboard or Liquid Switch hooks are installed inside app extensions or `com.tencent.wetype` / its child bundles. The existing UIKit filter may still load the integrated library; this is an early hook-installation exclusion, not a claim that the loader never loads it.
+- In host apps, keyboard edge/candidate behavior is enabled only for a current mode positively identified as a non-extension system mode through validated read-only runtime getters. Third-party, absent, unknown or invalid-ABI modes keep native drawing/input untouched.
+- Input-mode change immediately invalidates owned edge jobs and restores owned candidate visibility/interaction before resolving the new mode on the next main turn. No selected mode, responder, key event or `textDocumentProxy` method is changed. Existing hooks in a host are pass-through while a third-party mode is active.
+- System keyboard appearance settings and the 0.3.22 visible-region/full-screen protections are retained. Third-party keyboards intentionally receive no Keyboard Glass styling.
+- Regression tests use Foundation/CoreAnimation and explicit UIKit stand-ins, not real keyboard typing or device visual acceptance. Installing an update does not unload the old process's hooks: reopen the host app and keyboard extension before testing.
+
 ## Установка
 
 1. Sileo → Источники → «+» → `https://repo.ba31k.com/`
