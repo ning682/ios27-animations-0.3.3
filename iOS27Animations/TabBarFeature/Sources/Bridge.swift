@@ -95,10 +95,14 @@ private struct TabData: Equatable {
         !isDetached && Thread.isMainThread && !NGSystemTabIsCapturing() && I27TBIsEnabled()
     }
 
+    func hasExpectedMask(_ bar: UITabBar) -> Bool {
+        isPresented ? bar.layer.mask === nativeMask : bar.layer.mask === originalNativeMask
+    }
+
     private func maintainsOwnership(of bar: UITabBar) -> Bool {
         guard canUpdate() else { return false }
-        // Once claimed, never overwrite a replacement mask installed by anyone else.
-        if isPresented && bar.layer.mask !== nativeMask {
+        // This also covers ownership changing DURING an interrupted first mount.
+        if !hasExpectedMask(bar) {
             SystemTabsBridge.relinquish(bar)
             return false
         }
@@ -383,7 +387,19 @@ private struct TabData: Equatable {
     }
 }
 
+@MainActor private final class SystemTabsMountRetry {
+    weak var bar: UITabBar?
+    let deadline = ProcessInfo.processInfo.systemUptime + 6.0
+    var attempts = 0
+    var work: DispatchWorkItem?
+
+    init(_ bar: UITabBar) { self.bar = bar }
+    deinit { work?.cancel() }
+}
+
 @MainActor @objc(NGSystemTabsBridge) final class SystemTabsBridge: NSObject {
+    // Independent of SystemTabsState: a failed FIRST mount has no refresh timer.
+    private static let pendingMounts = NSMapTable<UITabBar, SystemTabsMountRetry>.weakToStrongObjects()
     private static let states = NSMapTable<UITabBar, SystemTabsState>.weakToStrongObjects()
     private static let observed = NSHashTable<UITabBar>.weakObjects()
     private static let relinquished = NSHashTable<UITabBar>.weakObjects()
@@ -406,14 +422,85 @@ private struct TabData: Equatable {
         }
     }
 
+    private static func cancelMountRetry(_ bar: UITabBar) {
+        let retry = pendingMounts.object(forKey: bar)
+        pendingMounts.removeObject(forKey: bar)
+        retry?.work?.cancel()
+        retry?.work = nil
+    }
+
+    private static func cancelAllMountRetries() {
+        let retries = pendingMounts.objectEnumerator()?.allObjects as? [SystemTabsMountRetry] ?? []
+        pendingMounts.removeAllObjects()
+        for retry in retries { retry.work?.cancel(); retry.work = nil }
+    }
+
+    private static func requestMountRetry(_ bar: UITabBar) {
+        guard pendingMounts.object(forKey: bar) == nil, pendingMounts.count < 16 else { return }
+        let retry = SystemTabsMountRetry(bar)
+        pendingMounts.setObject(retry, forKey: bar)
+        NGSystemTabNote("first-mount-retry-start", bar)
+        scheduleMountRetry(retry)
+    }
+
+    private static func scheduleMountRetry(_ retry: SystemTabsMountRetry) {
+        guard let bar = retry.bar, pendingMounts.object(forKey: bar) === retry else { return }
+        guard retry.attempts < 32, ProcessInfo.processInfo.systemUptime < retry.deadline else {
+            NGSystemTabNote("first-mount-retry-exhausted", bar)
+            cancelMountRetry(bar)
+            return
+        }
+        let delays = [0.05, 0.10, 0.20, 0.35, 0.50]
+        let delay = delays[min(retry.attempts, delays.count - 1)]
+        let work = DispatchWorkItem { [weak retry] in
+            MainActor.assumeIsolated {
+                guard let retry, let bar = retry.bar,
+                      pendingMounts.object(forKey: bar) === retry else { return }
+                retry.work = nil
+                guard retry.attempts < 32, ProcessInfo.processInfo.systemUptime < retry.deadline else {
+                    NGSystemTabNote("first-mount-retry-exhausted", bar)
+                    cancelMountRetry(bar)
+                    return
+                }
+                guard I27TBIsEnabled(), !relinquished.contains(bar),
+                      UIApplication.shared.applicationState != .background,
+                      bar.window != nil, bar.superview != nil,
+                      !bar.isHidden, !bar.isCustomizing else {
+                    cancelMountRetry(bar)
+                    return
+                }
+                guard !NGSystemTabIsCapturing() else {
+                    cancelMountRetry(bar)
+                    I27TBDeferUntilCaptureEnds()
+                    return
+                }
+                retry.attempts += 1
+                // Re-evaluate final UIKit layout; do not force layout from inside
+                // its own hook, and do not restart this attempt's deadline.
+                update(bar, allowMountRetry: false)
+                guard pendingMounts.object(forKey: bar) === retry else { return }
+                if states.object(forKey: bar)?.isPresented == true {
+                    NGSystemTabNote("first-mount-retry-ready", bar)
+                    cancelMountRetry(bar)
+                } else {
+                    scheduleMountRetry(retry)
+                }
+            }
+        }
+        retry.work = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     @objc(suspend:) static func suspend(_ bar: UITabBar) {
         guard Thread.isMainThread else { return }
+        cancelMountRetry(bar)
         guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
         states.object(forKey: bar)?.suspend()
     }
 
     @objc(detach:) static func detach(_ bar: UITabBar) {
         guard Thread.isMainThread else { return }
+        cancelMountRetry(bar)
         guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
         let state = states.object(forKey: bar)
         states.removeObject(forKey: bar)
@@ -430,6 +517,7 @@ private struct TabData: Equatable {
             DispatchQueue.main.async { detachAll() }
             return
         }
+        cancelAllMountRetries()
         guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
         refreshGeneration &+= 1
         let owned = states.objectEnumerator()?.allObjects as? [SystemTabsState] ?? []
@@ -512,14 +600,18 @@ private struct TabData: Equatable {
     }
 
     @objc(update:) static func update(_ bar: UITabBar) {
+        update(bar, allowMountRetry: true)
+    }
+
+    private static func update(_ bar: UITabBar, allowMountRetry: Bool) {
         guard Thread.isMainThread else { return }
         guard I27TBIsEnabled() else { detachAll(); return }
         guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
-        guard !relinquished.contains(bar) else { return }
+        guard !relinquished.contains(bar) else { cancelMountRetry(bar); return }
         observed.add(bar)
         _ = lifecycle
         let previous = states.object(forKey: bar)
-        if let previous, previous.isPresented, bar.layer.mask !== previous.nativeMask {
+        if let previous, !previous.hasExpectedMask(bar) {
             relinquish(bar)
             return
         }
@@ -528,9 +620,10 @@ private struct TabData: Equatable {
             return
         }
         guard let win = bar.window, let parent = bar.superview else {
+            cancelMountRetry(bar)
             previous?.suspend(); return
         }
-        if let previous, previous.glass.superview !== parent {
+        if let previous, previous.isPresented, previous.glass.superview !== parent {
             previous.glass.removeFromSuperview()
             parent.insertSubview(previous.glass, aboveSubview: bar)
         }
@@ -542,9 +635,18 @@ private struct TabData: Equatable {
         // These conditions suppress updates, not the claimed replacement. Model
         // or presentation alpha during a tab transition never restores native UI.
         guard UIApplication.shared.applicationState != .background,
-              !bar.isHidden, !bar.isCustomizing,
-              bar.isUserInteractionEnabled else { return }
-        guard previous != nil || (!UIAccessibility.isVoiceOverRunning && !UIAccessibility.isReduceTransparencyEnabled) else { return }
+              !bar.isHidden, !bar.isCustomizing else { cancelMountRetry(bar); return }
+        guard previous?.isPresented == true || (!UIAccessibility.isVoiceOverRunning && !UIAccessibility.isReduceTransparencyEnabled) else {
+            cancelMountRetry(bar); return
+        }
+        // Register BEFORE readiness gates. Neither incomplete geometry/buttons nor
+        // selection/content metadata can strand an unmounted bar without a timer.
+        if previous?.isPresented == true {
+            cancelMountRetry(bar)
+        } else if allowMountRetry {
+            requestMountRetry(bar)
+        }
+        guard bar.isUserInteractionEnabled else { return }
         guard let frame = layoutFrame(for: bar, in: win, parent: parent) else {
             NGSystemTabNote("geometry-update-deferred", bar); return
         }
@@ -574,10 +676,13 @@ private struct TabData: Equatable {
             NGSystemTabNote("tab-content-update-deferred", bar); return
         }
         let state: SystemTabsState
-        if let previous, previous.glass.superview === parent {
+        if let previous, previous.isPresented, previous.glass.superview === parent {
             state = previous
         } else {
-            detach(bar)
+            // A state allocation is NOT a successful mount. A capture or ownership
+            // change may have interrupted attach before it claimed native UI.
+            states.removeObject(forKey: bar)
+            previous?.detach()
             state = SystemTabsState(bar)
             guard I27TBIsEnabled(), !NGSystemTabIsCapturing() else { return }
             states.setObject(state, forKey: bar)
@@ -586,6 +691,10 @@ private struct TabData: Equatable {
             state.glass.ngHostFrame = frame
             state.apply(tabs, index: index, bar: bar, frame: frame)
             state.attach(to: bar, in: parent, at: frame)
+            if state.isPresented {
+                if pendingMounts.object(forKey: bar) != nil { NGSystemTabNote("first-mount-retry-ready", bar) }
+                cancelMountRetry(bar)
+            }
             return
         }
         state.apply(tabs, index: index, bar: bar, frame: frame)

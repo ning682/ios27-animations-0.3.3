@@ -185,6 +185,7 @@
     "SurfaceDimensions": "I27TBSurfaceDimensions",
     "SurfacePool": "I27TBSurfacePool",
     "SystemTabsBridge": "I27TBSystemTabsBridge",
+    "SystemTabsMountRetry": "I27TBSystemTabsMountRetry",
     "SystemTabsPresentationTicker": "I27TBSystemTabsPresentationTicker",
     "SystemTabsState": "I27TBSystemTabsState",
     "TabData": "I27TBTabData",
@@ -231,7 +232,7 @@
     "theseusDesaturated": "I27TBtheseusDesaturated"
   },
   "input_hashes": {
-    "Sources/Bridge.swift": "980ddffa7131def7a5fd59a59b4ebdafc22e07d258c229aafd6bd1a44b1afd90",
+    "Sources/Bridge.swift": "ed0bf881c25daa80e9ac041bd41f657532d921e4fd63edf83beb90fd84b935da",
     "Sources/Host.h": "e59291788f6c03c62d9b96bc9679f3b368b5862aff5e4a5d710cdb21c572d493",
     "Sources/Host.m": "5b3805a376538fda4e182355c36c65b5a91af50833667a0afa6c3a993badead7",
     "Sources/NativeGeometry.h": "a084b3fd376af8a69c7a36b43c22874a3159d9f0fd329fdf8a83ca562af1036f",
@@ -343,7 +344,7 @@
   "outputs": {
     "Generated/I27TB_BackgroundCaptureDraw.swift": "1ae05647f4965931ebeb80858f7d5099d29a517454a3223ccd962d111b1414ad",
     "Generated/I27TB_BlurKernelCalculator.swift": "f6ba50328803587f41ca928748a9fe3cafc02d5a96ec269c593f52832cde6511",
-    "Generated/I27TB_Bridge.swift": "03a681dbca1e845e57e7c0b43cdcb3bad9e583ad2e039d12c41caebc86f5f2ff",
+    "Generated/I27TB_Bridge.swift": "976d221f87b446a9e67b3f496657cb8fd2c731f5c24138d4df8aebabe3f80392",
     "Generated/I27TB_CapsuleEnds.swift": "b25738294560697848a0fc6bfe31face89c25c75af8611be97f68c9bf75ba0bb",
     "Generated/I27TB_CaptureCompensation.swift": "6ff8f0d11e9bb9f14bc85970f6ce6aca880e29963e0b256b0b32df0b5d50bbf5",
     "Generated/I27TB_CaptureEdges.swift": "bcfd94f8e098f1caaacb24938794eedf2e922301ba7d8427f0ac3f889b5e374a",

@@ -1,5 +1,12 @@
 # iOS 27 Animations + Liquid Switch
 
+## 0.3.27: deferred first mount without a user tap
+
+- First-mount retries now exist independently of the refresh timer created after a successful attachment. Incomplete geometry, native buttons, selected item, content, or temporary interaction disabling are rechecked on the main queue with a six-second / 32-attempt upper bound and a maximum of 16 pending weakly-owned bars.
+- Repeated layout/scan events coalesce without extending a pending deadline. Success, detach, disabling, hidden/background/window loss, capture deferral and relinquishing ownership cancel pending work; stale callbacks must still match the exact retry object. Capture reconciliation and genuine later lifecycle events may start a new finite attempt.
+- A partially initialized state is not treated as a successful attachment. No native masking occurs before normal admission checks; a failed attach is retried through the complete production attach path.
+- Renderer, Metal shader, hosted material, selection animation, settings layout and all other features remain unchanged. The production Swift bridge is exercised with Foundation view stand-ins, including a negative control removing retry registration; these are not real-device UIKit/visual tests.
+
 ## 0.3.26: complete 27TabBar 0.5 source integration
 
 - The exact 60-file `ning682/27TabBar` 0.5 source snapshot (`dd44125471c450cb0d6af4794ca09c45e30c42c0`) is retained under `TabBarFeature/Upstream`; the original stage transforms and full vendor Swift/Metal sources are preserved. `TabBarFeature/Generated` is reproducible and private-namespaced, and compiles into the same `iOS2627Anims.dylib`, not a second tweak or prebuilt payload.
