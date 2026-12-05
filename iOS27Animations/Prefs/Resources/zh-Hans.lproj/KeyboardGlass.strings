@@ -3,3 +3,11 @@
 "The system keyboard background, keys, candidate text and interaction remain native. Only GlassPlatter edge glow and shadow are added." = "系统键盘背景、按键、候选文字和交互均保持原样；仅添加 GlassPlatter 边缘发光与阴影。";
 "Edge brightness" = "边缘亮度";
 "Edge thickness" = "边缘厚度";
+"Candidate bar" = "候选栏";
+"Hide the top-right collapse arrow and vertical separator. Candidate text and keyboard layout are unchanged." = "隐藏右上角收起箭头和竖分割线；不改变候选文字或键盘布局。";
+"Hide candidate collapse control" = "隐藏候选栏收起按钮";
+"Hide candidate highlight background" = "隐藏候选词高亮底框";
+"Contour" = "轮廓";
+"Corner radius is in points; keyboard size and seam position stay unchanged." = "圆角单位为 pt；边缘形状由圆润（2）逐渐变为更方正（5）。不改变键盘大小和接缝位置。";
+"Corner radius" = "圆角大小";
+"Edge shape" = "边缘形状";

@@ -4,17 +4,35 @@
 #import <dlfcn.h>
 #import "GlassPreferences.h"
 #import "GlassPlatterEdges.h"
+#import "KeyboardContourMath.h"
+#import <objc/message.h>
 
-// Native background ownership is deliberately absent. No effect, tint, alpha,
-// mask, filters, clipping, keycaps or candidate controls are changed.
+// Native material stays intact: no replacement effect, tint, alpha or filters.
+// Explicit user corner controls own a reversible mask; the two independent
+// candidate visibility switches are restored without changing candidate text.
 static BOOL NGKeyboardGlassEnabled=YES,NGPrefsLoaded,NGReadingPrefs,NGUpdating;
-static CGFloat NGEdgeBrightness=1.0,NGEdgeThickness=0.5;
+static CGFloat NGEdgeBrightness=1.0,NGEdgeThickness=0.5,NGCornerRadius=14,NGCornerShape=2;
+static BOOL NGHideCandidateControls,NGHideCandidateHighlight;
+static void NGRefreshCandidateControls(void);
+static void NGRefreshCandidateHighlight(void);
 static CFTimeInterval NGLastPreferenceCheck;
-static NSHashTable<UIVisualEffectView *> *NGHosts;
+static NSHashTable<UIView *> *NGHosts,*NGPendingHosts;
+static Class NGInputHostClass,NGBackdropClass;
 static const void *NGEdgeStateKey=&NGEdgeStateKey;
+static const void *NGOwnerLinkKey=&NGOwnerLinkKey;
 static void NGRefreshHosts(void);
+static void NGDiscoverHosts(void);
 static void NGRestoreKeyboardHosts(void);
-static void NGApply(UIVisualEffectView *host);
+static void NGApply(UIView *host);
+static void NGQueueHost(UIView *host);
+
+// Weak backlinks let a recycled backdrop refresh both the old and new owner.
+// A backdrop is an observation point only: it never owns an edge layer.
+@interface NGKeyboardOwnerLink : NSObject
+@property(nonatomic,weak) UIView *host;
+@end
+@implementation NGKeyboardOwnerLink
+@end
 
 @interface NGKeyboardEdgeState : NSObject
 @property(nonatomic,strong) CALayer *root;
@@ -22,8 +40,15 @@ static void NGApply(UIVisualEffectView *host);
 @property(nonatomic,strong) CALayer *glow;
 @property(nonatomic,strong) CALayer *shadow;
 @property(nonatomic,strong) NSArray *key;
+@property(nonatomic,strong) NSArray *appliedKey;
+@property(nonatomic,strong) id traitToken;
+@property(nonatomic,strong) CAShapeLayer *contourMask;
+@property(nonatomic) CGFloat nativeRadius;
+@property(nonatomic) BOOL radiusOwned;
 @property(nonatomic) NSUInteger generation;
+@property(nonatomic) NSUInteger failures;
 @property(nonatomic) BOOL inFlight;
+@property(nonatomic) CFTimeInterval retryAfter;
 @end
 @implementation NGKeyboardEdgeState
 - (void)dealloc { [_root removeFromSuperlayer]; }
@@ -36,6 +61,8 @@ static void NGApply(UIVisualEffectView *host);
 @implementation NGKeyboardEdgeImages
 @end
 
+#import "KeyboardContour.h"
+
 static void NGReadPrefs(void) {
     if(NGReadingPrefs) return;
     NGReadingPrefs=YES;
@@ -47,34 +74,46 @@ static void NGReadPrefs(void) {
         NGKeyboardGlassEnabled=![enabled isKindOfClass:NSNumber.class] || [enabled boolValue];
         NGEdgeBrightness=NGNumber(NGCopyPreference(@"EdgeBrightnessPercent"),100,0,100)/100.0;
         NGEdgeThickness=NGNumber(NGCopyPreference(@"EdgeThicknessPercent"),50,0,100)/100.0;
+        NSDictionary *contour=NGEffectiveValues(NGSelectedSkin());
+        NGCornerRadius=NGNumber(contour[@"CornerRadius"],14,0,40);
+        NGCornerShape=NGNumber(contour[@"CornerShape"],2,2,5);
+        NGHideCandidateControls=NGKeyboardGlassEnabled && NGNumber(NGCopyPreference(@"HideCandidateControls"),0,0,1)>0;
+        NGHideCandidateHighlight=NGKeyboardGlassEnabled && NGNumber(NGCopyPreference(@"HideCandidateHighlight"),0,0,1)>0;
         NGPrefsLoaded=YES;
         if(!NGKeyboardGlassEnabled) NGRestoreKeyboardHosts();
+        NGRefreshCandidateControls();NGRefreshCandidateHighlight();
     } @finally { NGReadingPrefs=NO; }
 }
-static void NGRemoveHost(UIVisualEffectView *host) {
+static void NGRemoveHost(UIView *host) {
     NGKeyboardEdgeState *state=objc_getAssociatedObject(host,NGEdgeStateKey);
     state.generation++;
+    NGRestoreContour(host,state);
+    SEL unregister=NSSelectorFromString(@"unregisterForTraitChanges:");
+    if(state.traitToken && [host respondsToSelector:unregister])
+        ((void(*)(id,SEL,id))objc_msgSend)(host,unregister,state.traitToken);
+    state.traitToken=nil;
     [state.root removeFromSuperlayer];
     objc_setAssociatedObject(host,NGEdgeStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [NGHosts removeObject:host];
 }
 static void NGRestoreKeyboardHosts(void) {
-    for(UIVisualEffectView *host in NGHosts.allObjects) NGRemoveHost(host);
+    for(UIView *host in NGHosts.allObjects) NGRemoveHost(host);
 }
-
-static CGFloat NGNativeRadius(UIVisualEffectView *host) {
-    // Observe only the actual native background layers. Never use legacy user
-    // CornerRadius/CornerShape values to change the system keyboard contour.
-    CGFloat radius=host.layer.cornerRadius;
-    for(UIView *child in host.subviews) {
-        if([NSStringFromClass(child.class) containsString:@"Backdrop"])
-            radius=MAX(radius,child.layer.cornerRadius);
-    }
-    if(!isfinite(radius)) return 0;
+static UIView *NGFindHost(UIView *view) {
+    for(NSUInteger depth=0;view && depth<32;view=view.superview,depth++)
+        if(NGInputHostClass && [view isKindOfClass:NGInputHostClass])return view;
+    return nil; // Never fall back to a window, chat input or generic container.
+}
+static CGFloat NGNativeRadius(UIView *host) {
+    // Respect a foreign system mask; otherwise the explicit corner setting
+    // controls the whole keyboard, never individual candidate/backdrop slices.
+    NGKeyboardEdgeState *state=objc_getAssociatedObject(host,NGEdgeStateKey);
+    CGFloat radius=(host.layer.mask && host.layer.mask!=state.contourMask)?host.layer.cornerRadius:NGCornerRadius;
+    if(!isfinite(radius))return 0;
     return MIN(MAX(radius,0),MIN(host.bounds.size.width,host.bounds.size.height)/2);
 }
 static NGKeyboardEdgeImages *NGMakeEdgeImages(CGSize size,CGFloat radius,CGFloat scale,BOOL dark,
-    CGFloat brightness,CGFloat thickness) {
+    CGFloat brightness,CGFloat thickness,CGFloat shape) {
     // Keep NPG's native-scale profile and BGRA format. The body is the native
     // keyboard bounds: unlike a replacement platter, no inset changes its size.
     const CGFloat margin=3;
@@ -85,8 +124,9 @@ static NGKeyboardEdgeImages *NGMakeEdgeImages(CGSize size,CGFloat radius,CGFloat
     size_t length=(size_t)w*(size_t)h*4;
     uint8_t *shade=calloc(1,length),*glow=calloc(1,length);
     if(!shade || !glow){free(shade);free(glow);return nil;}
-    BOOL ok=NGGlassPlatterRender(w,h,(margin+size.width/2)*scale,(margin+size.height/2)*scale,
-        size.width*scale/2,size.height*scale/2,radius*scale,0.50+thickness,brightness,dark,shade,glow);
+    const CGFloat inset=MIN(2.0,MIN(size.width,size.height)/4)*scale;
+    BOOL ok=NGKeyboardRenderEdges(w,h,(margin+size.width/2)*scale,(margin+size.height/2)*scale,
+        size.width*scale/2-inset,size.height*scale/2-inset,MAX(0,radius*scale-inset),0.50+thickness,brightness,dark,shade,glow,shape);
     CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef a=ok && space?CGBitmapContextCreate(shade,w,h,8,(size_t)w*4,space,
         kCGBitmapByteOrder32Little|kCGImageAlphaPremultipliedFirst):NULL;
@@ -108,46 +148,88 @@ static NGKeyboardEdgeImages *NGMakeEdgeImages(CGSize size,CGFloat radius,CGFloat
 
 // A single serial worker, one in-flight request per host. A changed revision
 // never installs old images over new geometry. All layer writes are main-thread.
-static void NGRequestEdges(UIVisualEffectView *host,NGKeyboardEdgeState *state,
-    CGSize size,CGFloat radius,CGFloat scale,BOOL dark,CGFloat brightness,CGFloat thickness) {
-    NSArray *key=@[@(size.width),@(size.height),@(radius),@(scale),@(dark),@(brightness),@(thickness)];
-    if([state.key isEqual:key])return;
-    state.key=key;
-    NSUInteger generation=++state.generation;
-    state.shade.hidden=YES;state.glow.hidden=YES;
-    if(state.inFlight)return;
+static void NGRequestEdges(UIView *host,NGKeyboardEdgeState *state,
+    CGSize size,CGFloat radius,CGFloat scale,BOOL dark,CGFloat brightness,CGFloat thickness,CGFloat shape) {
+    NSArray *key=@[@(size.width),@(size.height),@(radius),@(scale),@(dark),@(brightness),@(thickness),@(shape)];
+    if(![state.key isEqual:key]){
+        state.key=key;state.generation++;state.failures=0;state.retryAfter=0;
+    }
+    if([state.appliedKey isEqual:key] || state.inFlight)return;
+    // Two automatic retries at most. A later lifecycle event may try again
+    // after the cooldown; there is no permanent failed-key latch or timer loop.
+    if(state.failures>=3){
+        if(CACurrentMediaTime()<state.retryAfter)return;
+        state.failures=0;
+    }
+    NSUInteger generation=state.generation;
     state.inFlight=YES;
     static dispatch_queue_t queue;
     static NSCache<NSArray *,NGKeyboardEdgeImages *> *cache;
     static dispatch_once_t once;
     dispatch_once(&once,^{queue=dispatch_queue_create("com.ning.keyboardglass.edges",DISPATCH_QUEUE_SERIAL);
         cache=[NSCache new];cache.countLimit=6;cache.totalCostLimit=24*1024*1024;});
-    __weak UIVisualEffectView *weakHost=host;
+    __weak UIView *weakHost=host;
     __weak NGKeyboardEdgeState *weakState=state;
     dispatch_async(queue,^{ @autoreleasepool {
-        // If already superseded/detached, do not rasterize a queued request.
+        // Worker touches only captured scalars and its cache. The main-thread
+        // completion checks ownership, current traits and the latest revision.
         NGKeyboardEdgeImages *images=[cache objectForKey:key];
-        if(!images){images=NGMakeEdgeImages(size,radius,scale,dark,brightness,thickness);
+        if(!images){images=NGMakeEdgeImages(size,radius,scale,dark,brightness,thickness,shape);
             if(images)[cache setObject:images forKey:key cost:(NSUInteger)(images.shade.size.width*scale*images.shade.size.height*scale*8)];}
         dispatch_async(dispatch_get_main_queue(),^{
-            UIVisualEffectView *current=weakHost;NGKeyboardEdgeState *active=weakState;
+            UIView *current=weakHost;NGKeyboardEdgeState *active=weakState;
             if(!current || !active)return;
+            if(objc_getAssociatedObject(current,NGEdgeStateKey)!=active || !current.window){
+                active.inFlight=NO;return;
+            }
+            // Re-read current bounds/traits even if UIKit has not laid out yet.
+            // inFlight stays set during this call so it cannot launch twice.
+            NGApply(current);
             active.inFlight=NO;
-            if(objc_getAssociatedObject(current,NGEdgeStateKey)!=active || !current.window)return;
-            if(active.generation!=generation){active.key=nil;NGApply(current);return;}
-            if(!images.shade.CGImage || !images.glow.CGImage){active.key=nil;return;}
+            if(objc_getAssociatedObject(current,NGEdgeStateKey)!=active)return;
+            if(active.generation!=generation){NGApply(current);return;}
+            if(!images.shade.CGImage || !images.glow.CGImage){
+                active.failures++;
+                active.retryAfter=CACurrentMediaTime()+1;
+                if(active.failures<3)dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.10*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                    UIView *retryHost=weakHost;NGKeyboardEdgeState *retryState=weakState;
+                    if(retryHost && retryState && retryState.generation==generation &&
+                       objc_getAssociatedObject(retryHost,NGEdgeStateKey)==retryState)NGApply(retryHost);
+                });
+                return; // Keep the last complete image pair visible on failure.
+            }
             [CATransaction begin];[CATransaction setDisableActions:YES];
             active.shade.contents=(__bridge id)images.shade.CGImage;
             active.glow.contents=(__bridge id)images.glow.CGImage;
             active.shade.contentsScale=scale;active.glow.contentsScale=scale;
             active.shade.hidden=NO;active.glow.hidden=NO;
+            active.appliedKey=key;active.failures=0;active.retryAfter=0;
             [CATransaction commit];
         });
     }});
 }
 
-static void NGApply(UIVisualEffectView *host) {
-    if(!NGKeyboardGlassEnabled || !host.window || !host.superview || CGRectIsEmpty(host.bounds)) {
+static void NGRegisterHostTraits(UIView *host,NGKeyboardEdgeState *state) {
+    SEL selector=NSSelectorFromString(@"registerForTraitChanges:withHandler:");
+    if(state.traitToken || ![host respondsToSelector:selector])return;
+    NSMutableArray *traits=[NSMutableArray array];
+    for(NSString *name in @[@"UITraitUserInterfaceStyle",@"UITraitDisplayScale"]){
+        Class trait=NSClassFromString(name);if(trait)[traits addObject:trait];
+    }
+    if(!traits.count)return;
+    __weak UIView *weakHost=host;
+    void (^handler)(id,UITraitCollection *)=^(__unused id environment,__unused UITraitCollection *previous){
+        dispatch_async(dispatch_get_main_queue(),^{NGQueueHost(weakHost);});
+    };
+    state.traitToken=((id(*)(id,SEL,id,id))objc_msgSend)(host,selector,traits,handler);
+}
+static void NGApply(UIView *host) {
+    if(!host)return;
+    if(NGFindHost(host)!=host)return;
+    CGRect rect=host.bounds;
+    if(!NGKeyboardGlassEnabled || !host.window || !host.superview || CGRectIsEmpty(rect) ||
+       !isfinite(rect.origin.x) || !isfinite(rect.origin.y) ||
+       !isfinite(rect.size.width) || !isfinite(rect.size.height)) {
         NGRemoveHost(host);return;
     }
     NGKeyboardEdgeState *state=objc_getAssociatedObject(host,NGEdgeStateKey);
@@ -160,6 +242,7 @@ static void NGApply(UIVisualEffectView *host) {
         objc_setAssociatedObject(host,NGEdgeStateKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if(!NGHosts)NGHosts=[NSHashTable weakObjectsHashTable];[NGHosts addObject:host];
     }
+    NGRegisterHostTraits(host,state);
     CGFloat scale=host.traitCollection.displayScale;
     if(!isfinite(scale) || scale<=0)scale=host.window.screen.scale;
     CGFloat radius=NGNativeRadius(host);
@@ -168,68 +251,130 @@ static void NGApply(UIVisualEffectView *host) {
     // Child layers inherit all native geometry, ancestor animation, visibility
     // and opacity automatically. Never clear a system clipping flag to show a
     // shadow: clipping imposed by UIKit is intentionally respected.
-    if(state.root.superlayer!=host.layer)[host.layer addSublayer:state.root];
+    if(state.root.superlayer!=host.layer || host.layer.sublayers.lastObject!=state.root)
+        [host.layer addSublayer:state.root];
     state.root.frame=host.bounds;
-    state.root.hidden=host.hidden;
+    // Visibility is inherited. Copying a transient host.hidden into our root
+    // would latch it off if UIKit later unhides without another layout.
+    state.root.hidden=NO;
     CGRect bounds=CGRectMake(0,0,host.bounds.size.width,host.bounds.size.height);
     state.shade.frame=CGRectInset(bounds,-3,-3);state.glow.frame=state.shade.frame;
     state.shadow.frame=bounds;
-    CGPathRef path=CGPathCreateWithRoundedRect(bounds,radius,radius,NULL);
+    CGFloat shape=(host.layer.mask && host.layer.mask!=state.contourMask)?2:NGCornerShape;
+    NGApplyContour(host,state,bounds,radius,shape);
+    CGPathRef path=NGCreateKeyboardContour(bounds,radius,shape);
     state.shadow.shadowPath=path;CGPathRelease(path);
     state.shadow.shadowColor=UIColor.blackColor.CGColor;
     state.shadow.shadowOffset=CGSizeMake(0,8.03);
     state.shadow.shadowRadius=2.8*(0.5+NGEdgeThickness);
     state.shadow.shadowOpacity=(float)(0.015*NGEdgeBrightness);
-    NGRequestEdges(host,state,bounds.size,radius,scale,dark,NGEdgeBrightness,NGEdgeThickness);
+    NGRequestEdges(host,state,bounds.size,radius,scale,dark,NGEdgeBrightness,NGEdgeThickness,shape);
     [CATransaction commit];
 }
+static void NGQueueHost(UIView *host) {
+    if(!host)return;
+    if(!NGPendingHosts)NGPendingHosts=[NSHashTable weakObjectsHashTable];
+    [NGPendingHosts addObject:host];
+    static BOOL scheduled;
+    if(scheduled)return;
+    scheduled=YES;
+    dispatch_async(dispatch_get_main_queue(),^{
+        scheduled=NO;
+        NSArray<UIView *> *hosts=NGPendingHosts.allObjects;
+        [NGPendingHosts removeAllObjects];
+        if(NGUpdating || NGReadingPrefs){for(UIView *item in hosts)NGQueueHost(item);return;}
+        NGUpdating=YES;
+        @try {
+            if(!NGPrefsLoaded || CACurrentMediaTime()-NGLastPreferenceCheck>1)NGReadPrefs();
+            for(UIView *item in hosts)NGApply(item);
+        } @finally {NGUpdating=NO;}
+    });
+}
+static void NGObserveView(UIView *view) {
+    NGKeyboardOwnerLink *link=objc_getAssociatedObject(view,NGOwnerLinkKey);
+    UIView *owner=NGFindHost(view),*previous=link.host;
+    if(previous!=owner)NGQueueHost(previous);
+    if(!link && owner){link=[NGKeyboardOwnerLink new];objc_setAssociatedObject(view,NGOwnerLinkKey,link,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+    link.host=owner;
+    if(owner && (!owner.window || !owner.superview))NGRemoveHost(owner);
+    else NGQueueHost(owner);
+}
 static void NGRefreshHosts(void) {
-    for(UIVisualEffectView *host in NGHosts.allObjects)[host setNeedsLayout];
+    // Apply directly on the next main turn, not by hoping for another layout.
+    for(UIView *host in NGHosts.allObjects)NGQueueHost(host);
 }
-static void (*NGOriginalLayout)(id,SEL);
-static void (*NGOriginalWindow)(id,SEL);
-static void (*NGOriginalParent)(id,SEL);
-static void NGLayout(id self,SEL cmd) {
-    NGOriginalLayout(self,cmd);
-    if(NGUpdating || NGReadingPrefs)return;
-    NGUpdating=YES;
-    @try {
-        if(!NGPrefsLoaded || CACurrentMediaTime()-NGLastPreferenceCheck>1)NGReadPrefs();
-        NGApply(self);
-    } @finally {NGUpdating=NO;}
-}
-static void NGHostMoved(UIVisualEffectView *host) {
-    if(!host.window || !host.superview)NGRemoveHost(host);
-    else [host setNeedsLayout];
-}
-static void NGWindow(id self,SEL cmd){NGOriginalWindow(self,cmd);NGHostMoved(self);}
-static void NGParent(id self,SEL cmd){NGOriginalParent(self,cmd);NGHostMoved(self);}
+// Separate original slots for each class: hooking an inherited implementation
+// must not overwrite another hook's original or recurse on re-installation.
+static void (*NGOriginalLayout[2])(id,SEL);
+static void (*NGOriginalWindow[2])(id,SEL);
+static void (*NGOriginalParent[2])(id,SEL);
+static void (*NGOriginalTrait[2])(id,SEL,UITraitCollection *);
+#define NG_HOOK_WRAPPERS(N) \
+static void NGLayout##N(id self,SEL cmd){NGOriginalLayout[N](self,cmd);NGObserveView(self);} \
+static void NGWindow##N(id self,SEL cmd){NGOriginalWindow[N](self,cmd);NGObserveView(self);} \
+static void NGParent##N(id self,SEL cmd){NGOriginalParent[N](self,cmd);NGObserveView(self);} \
+static void NGTrait##N(id self,SEL cmd,UITraitCollection *previous){NGOriginalTrait[N](self,cmd,previous);NGObserveView(self);}
+NG_HOOK_WRAPPERS(0)
+NG_HOOK_WRAPPERS(1)
+#undef NG_HOOK_WRAPPERS
 static void NGPreferenceChanged(CFNotificationCenterRef center,void *observer,CFStringRef name,const void *object,CFDictionaryRef info){
     (void)center;(void)observer;(void)name;(void)object;(void)info;
-    dispatch_async(dispatch_get_main_queue(),^{NGReadPrefs();NGRefreshHosts();});
+    dispatch_async(dispatch_get_main_queue(),^{NGReadPrefs();NGDiscoverHosts();NGRefreshHosts();});
 }
-static BOOL NGHasVoidMethod(Class cls,SEL selector) {
+static BOOL NGHasVoidMethod(Class cls,SEL selector,BOOL trait) {
     Method method=class_getInstanceMethod(cls,selector);
-    if(!method || method_getNumberOfArguments(method)!=2)return NO;
-    char *type=method_copyReturnType(method);BOOL ok=type && strcmp(type,"v")==0;free(type);return ok;
+    if(!method || method_getNumberOfArguments(method)!=(trait?3u:2u))return NO;
+    char *type=method_copyReturnType(method);
+    BOOL ok=type && strcmp(type,"v")==0;free(type);
+    if(trait){char *arg=method_copyArgumentType(method,2);ok=ok && arg && arg[0]=='@';free(arg);}
+    return ok;
 }
+#import "CandidateFeatures.h"
+
 static void NGInstallBackdropHook(void) {
-    Class cls=NSClassFromString(@"UIKBBackdropView");
-    if(!cls || ![cls isSubclassOfClass:UIVisualEffectView.class])return;
+    NGInputHostClass=NSClassFromString(@"UIInputSetHostView");
+    NGBackdropClass=NSClassFromString(@"UIKBBackdropView");
     typedef void (*Hook)(Class,SEL,IMP,IMP *);
     Hook hook=(Hook)dlsym(RTLD_DEFAULT,"MSHookMessageEx");if(!hook)return;
-    static BOOL layoutDone,windowDone,parentDone;
-    if(!layoutDone && NGHasVoidMethod(cls,@selector(layoutSubviews))){layoutDone=YES;hook(cls,@selector(layoutSubviews),(IMP)NGLayout,(IMP *)&NGOriginalLayout);}
-    if(!windowDone && NGHasVoidMethod(cls,@selector(didMoveToWindow))){windowDone=YES;hook(cls,@selector(didMoveToWindow),(IMP)NGWindow,(IMP *)&NGOriginalWindow);}
-    if(!parentDone && NGHasVoidMethod(cls,@selector(didMoveToSuperview))){parentDone=YES;hook(cls,@selector(didMoveToSuperview),(IMP)NGParent,(IMP *)&NGOriginalParent);}
+    Class classes[2]={NGInputHostClass,NGBackdropClass};
+    SEL selectors[4]={@selector(layoutSubviews),@selector(didMoveToWindow),@selector(didMoveToSuperview),@selector(traitCollectionDidChange:)};
+    IMP replacements[2][4]={{(IMP)NGLayout0,(IMP)NGWindow0,(IMP)NGParent0,(IMP)NGTrait0},
+                            {(IMP)NGLayout1,(IMP)NGWindow1,(IMP)NGParent1,(IMP)NGTrait1}};
+    static BOOL done[2][4];
+    for(NSUInteger i=0;i<2;i++){
+        Class cls=classes[i];
+        if(!cls || ![cls isSubclassOfClass:UIView.class])continue;
+        for(NSUInteger j=0;j<4;j++)if(!done[i][j] && NGHasVoidMethod(cls,selectors[j],j==3)){
+            IMP *slot=j==0?(IMP *)&NGOriginalLayout[i]:j==1?(IMP *)&NGOriginalWindow[i]:
+                      j==2?(IMP *)&NGOriginalParent[i]:(IMP *)&NGOriginalTrait[i];
+            done[i][j]=YES;hook(cls,selectors[j],replacements[i][j],slot);
+        }
+    }
+}
+static void NGDiscoverHosts(void) {
+    // Bounded discovery for an already-visible keyboard after foregrounding or
+    // lazy UIKit class loading. Inspect keyboard windows only; no app view scan.
+    for(UIWindow *window in UIApplication.sharedApplication.windows){
+        if(![NSStringFromClass(window.class) containsString:@"Keyboard"])continue;
+        NSMutableArray<UIView *> *queue=[NSMutableArray arrayWithObject:window];
+        NSUInteger visited=0;
+        while(queue.count && visited++<256){
+            UIView *view=queue.lastObject;[queue removeLastObject];
+            if(NGInputHostClass && [view isKindOfClass:NGInputHostClass]){NGObserveView(view);continue;}
+            [queue addObjectsFromArray:view.subviews];
+        }
+    }
 }
 __attribute__((constructor)) static void NGInstall(void) {
     @autoreleasepool {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,NGPreferenceChanged,
             (__bridge CFStringRef)NGChanged,NULL,CFNotificationSuspensionBehaviorCoalesce);
-        for(NSNotificationName name in @[UIApplicationDidBecomeActiveNotification,UIKeyboardWillShowNotification])
+        for(NSNotificationName name in @[UIApplicationDidBecomeActiveNotification,UIKeyboardWillShowNotification,
+            UIKeyboardDidShowNotification,UIKeyboardDidChangeFrameNotification,UIWindowDidBecomeKeyNotification])
             [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){
-                NGReadPrefs();NGInstallBackdropHook();NGRefreshHosts();}];
-        NGInstallBackdropHook();
+                NGReadPrefs();NGInstallBackdropHook();NGInstallCandidateHooks();NGDiscoverHosts();NGRefreshHosts();}];
+        dispatch_async(dispatch_get_main_queue(),^{
+            NGInstallBackdropHook();NGInstallCandidateHooks();NGReadPrefs();NGDiscoverHosts();
+        });
     }
 }

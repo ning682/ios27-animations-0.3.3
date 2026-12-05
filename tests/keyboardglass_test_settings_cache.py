@@ -15,26 +15,39 @@ assert [row.get('plist') for row in root['items']
         if row.get('detail') == 'CG27KeyboardGlassController'] == ['KeyboardGlass']
 
 rows = page['items']
-assert len(rows) == 3  # Native-material note plus two GlassPlatter controls.
+assert len(rows) == 9  # Native material, two edge sliders, candidate controls, contour.
 assert [row.get('key', row.get('label')) for row in rows] == [
     'Native keyboard material', 'EdgeBrightnessPercent', 'EdgeThicknessPercent',
+    'Candidate bar', 'HideCandidateControls', 'HideCandidateHighlight',
+    'Contour', 'CornerRadius', 'CornerShape',
 ]
 assert [row['label'] for row in rows if row['cell'] == 'PSGroupCell'] == [
-    'Native keyboard material',
+    'Native keyboard material', 'Candidate bar', 'Contour',
 ]
-assert [row['key'] for row in rows if row['cell'] == 'PSSwitchCell'] == []
-slider_ranges = {}
+assert [row['key'] for row in rows if row['cell'] == 'PSSwitchCell'] == [
+    'HideCandidateControls', 'HideCandidateHighlight',
+]
 for row in rows:
     if row['cell'] == 'PSGroupCell':
         continue
     assert row['defaults'] == 'com.ning.keyboardglass'
     assert row['get'] == 'readPreferenceValue:'
     assert row['set'] == 'setPreferenceValue:specifier:'
+    if row['cell'] == 'PSSwitchCell':
+        assert row['default'] is False
+
+slider_ranges = {}
+for row in rows:
+    if row['cell'] != 'PSSliderCell':
+        continue
+    assert not {'cellClass', 'height'} & row.keys(), row['key']
     assert row['showValue'] is True
     slider_ranges[row['key']] = (row['min'], row['max'], row['default'])
 assert slider_ranges == {
     'EdgeBrightnessPercent': (0, 100, 100),
     'EdgeThicknessPercent': (0, 100, 50),
+    'CornerRadius': (0, 40, 14),
+    'CornerShape': (2, 5, 2),
 }
 
 strings = (resources / 'zh-Hans.lproj' / 'KeyboardGlass.strings').read_text(encoding='utf-8')

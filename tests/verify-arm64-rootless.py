@@ -58,7 +58,8 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     assert main.is_file() and app.is_file() and (resource / "default.metallib").stat().st_size > 1000
     assert plistlib.loads((resource / "Info.plist").read_bytes())["CFBundleVersion"] == "0.3"
     assert sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*.dylib")) == ["var/jb/Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib"]
-    assert plistlib.loads((prefs / "Info.plist").read_bytes())["CFBundleShortVersionString"] == "0.3"
+    prefs_info = plistlib.loads((prefs / "Info.plist").read_bytes())
+    assert prefs_info["CFBundleShortVersionString"] == prefs_info["CFBundleVersion"] == fields["Version"]
     entry = plistlib.loads((dest / "var/jb/Library/PreferenceLoader/Preferences/iOS2627AnimsPrefs.plist").read_bytes())["entry"]
     assert entry["label"] == "iOS 27 动画" and entry["icon"] == "icon.png" and entry["isController"] is True
     rows = plistlib.loads((prefs / "Root.plist").read_bytes())["items"]

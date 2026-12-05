@@ -115,10 +115,22 @@ def native_contract(source):
     overlay layers. Additional class targets/selectors/imports fail closed.
     """
     text = without_comments(source)
+    # Candidate visibility is a separately audited, explicitly restored feature.
+    # It may not leak back into the material/outer-perimeter implementation.
+    text = text.replace('#import "CandidateFeatures.h"', '')
+    for restored in ("NGHideCandidateControls", "NGHideCandidateHighlight", "NGRefreshCandidateControls",
+                     "NGRefreshCandidateHighlight", "NGInstallCandidateHooks",
+                     "HideCandidateControls", "HideCandidateHighlight"):
+        text = text.replace(restored, "RestoredVisibilityFeature")
+    # Only these two runtime-availability-gated UIKit trait APIs are allowed;
+    # arbitrary selector strings and dynamic native-property writes still fail.
+    for selector in ('registerForTraitChanges:withHandler:', 'unregisterForTraitChanges:'):
+        text = text.replace('NSSelectorFromString(@"' + selector + '")', 'AllowedTraitSelector')
     errors = []
     imports = re.findall(r'^\s*#\s*(?:import|include)\s*[<"]([^>"\n]+)[>"]', text, re.M)
     allowed = {"UIKit/UIKit.h", "QuartzCore/QuartzCore.h", "objc/runtime.h", "dlfcn.h",
-               "GlassPreferences.h", "GlassPlatterEdges.h"}
+               "GlassPreferences.h", "GlassPlatterEdges.h", "KeyboardContourMath.h",
+               "KeyboardContour.h", "CandidateFeatures.h", "objc/message.h"}
     if set(imports) - allowed:
         errors.append("legacy/unapproved import: " + repr(sorted(set(imports) - allowed)))
     if "GlassPlatterEdges.h" not in imports:
@@ -149,24 +161,42 @@ def native_contract(source):
     if filter_writes != [("state.glow", '@"plusL"')]:
         errors.append("only owned glow plusL compositing is allowed")
     targets = re.findall(r'NSClassFromString\s*\(\s*@"([^"]+)"\s*\)', text)
-    if targets != ["UIKBBackdropView"]:
-        errors.append("only UIKBBackdropView may be a hook target")
+    if targets != ["UIInputSetHostView", "UIKBBackdropView"]:
+        errors.append("only the outer input host and backdrop observer may be hook targets")
     selectors = re.findall(r'@selector\s*\(\s*([^)]*?)\s*\)', text)
-    permitted = {"layoutSubviews", "didMoveToWindow", "didMoveToSuperview"}
-    if set(selectors) != permitted or any(selectors.count(s) != 2 for s in permitted):
-        errors.append("hook selectors must be the three validated lifecycle methods")
-    hooks = re.findall(r'\bhook\s*\(\s*([^,]+),\s*@selector\s*\(([^)]+)\)', text)
-    if sorted(hooks) != sorted(("cls", s) for s in permitted):
-        errors.append("hook installation differs from backdrop-only contract")
-    for needle in ("isSubclassOfClass:UIVisualEffectView.class", "method_getNumberOfArguments(method)!=2",
-                   'strcmp(type,"v")==0', "[state.root removeFromSuperlayer]",
+    permitted = {"layoutSubviews", "didMoveToWindow", "didMoveToSuperview", "traitCollectionDidChange:"}
+    if set(selectors) != permitted or any(selectors.count(s) != 1 for s in permitted):
+        errors.append("hook selectors must be four explicitly validated lifecycle methods")
+    if re.findall(r'\bhook\s*\(([^;]+)\);', text) != ["cls,selectors[j],replacements[i][j],slot"]:
+        errors.append("hook installation differs from two-class observed-host contract")
+    for needle in ("isSubclassOfClass:UIView.class", "method_getNumberOfArguments(method)!=(trait?3u:2u)",
+                   'strcmp(type,"v")==0', "method_copyArgumentType(method,2)", "arg[0]=='@'",
+                   "NGFindHost(host)!=host", "done[i][j]=YES;hook(",
+                   "[state.root removeFromSuperlayer]", "state.appliedKey isEqual:key",
                    "objc_setAssociatedObject(host,NGEdgeStateKey,nil", "active.generation!=generation",
                    "objc_getAssociatedObject(current,NGEdgeStateKey)!=active", "!current.window"):
         if re.sub(r'\s+', '', needle) not in re.sub(r'\s+', '', text):
             errors.append("missing ownership/lifecycle guard: " + needle)
+    # Source contracts complement (not replace) the executable lifecycle stand-ins.
+    apply = without_comments(definition(source, "NGApply"))
+    observe = without_comments(definition(source, "NGObserveView"))
+    request = without_comments(definition(source, "NGRequestEdges"))
+    if "NGFindHost(host)!=host" not in apply.replace(" ", ""):
+        errors.append("edge owner must be the outer input host, never a local backdrop")
+    if "NGApply(view)" in observe.replace(" ", "") or "NGEdgeStateKey" in observe:
+        errors.append("backdrop observer must not own or render an independent perimeter")
+    if re.search(r'(?:shade|glow)\s*\.\s*hidden\s*=\s*YES|\.contents\s*=\s*(?:nil|NULL)', request):
+        errors.append("in-flight refresh must preserve the last complete image pair")
+    if "state.root.hidden=NO" not in apply or "state.root.hidden=host.hidden" in apply:
+        errors.append("root visibility must inherit native visibility without latching")
+    for needle in ("host.layer.sublayers.lastObject!=state.root", "active.appliedKey=key",
+                   "active.failures<3", "active.retryAfter=CACurrentMediaTime()+1",
+                   "NGApply(current);", "NGOriginalTrait[N](self,cmd,previous);NGObserveView(self)"):
+        if needle not in text:
+            errors.append("missing whole-keyboard/color-recovery contract: " + needle)
     prefs = re.findall(r'NGCopyPreference\s*\(\s*@"([^"]+)"', text)
-    if prefs.count("KeyboardGlassEnabled") != 1 or set(prefs) - {"KeyboardGlassEnabled", "EdgeBrightnessPercent", "EdgeThicknessPercent"}:
-        errors.append("only enable/edge intensity/edge thickness preferences may be read")
+    if prefs.count("KeyboardGlassEnabled") != 1 or set(prefs) - {"KeyboardGlassEnabled", "EdgeBrightnessPercent", "EdgeThicknessPercent", "RestoredVisibilityFeature"}:
+        errors.append("only enable/edge and the two restored visibility preferences may be read")
     for interface in re.finditer(r'@interface\s+(\w+)[\s\S]*?@end', text):
         names = [re.search(r'(\w+)\s*;\s*$', p)[1]
                  for p in re.findall(r'@property\b[^;]+;', interface[0])]
@@ -190,6 +220,7 @@ typedef long NSInteger;
 #define MAX(a,b) ((a)>(b)?(a):(b))
 #define MIN(a,b) ((a)<(b)?(a):(b))
 #include "GlassPlatterEdges.h"
+#include "KeyboardContourMath.h"
 _Static_assert(sizeof(NGGlassPlatterEdgePixel)==2,"edge pixel layout");
 static unsigned long long checks, pixels, bytes, mismatches;
 static int failures;
@@ -345,15 +376,15 @@ def allocation_prefix(source):
         raise AssertionError("Cannot locate raw buffer/CoreGraphics boundary")
     signature = body[:body.index("{")]
     argc = signature[signature.index("(")+1:signature.rindex(")")].count(",") + 1
-    if argc not in (4, 6):
+    if argc not in (4, 6, 7):
         raise AssertionError("Unrecognized production raw-buffer signature")
-    extra = ",1.0,0.5" if argc == 6 else ""
+    extra = ",1.0,0.5,2.0" if argc == 7 else ",1.0,0.5" if argc == 6 else ""
     adapter = ("static BOOL RawAllocationDefault(CGSize s,CGFloat r,CGFloat scale,BOOL dark){"
                "return RawAllocationPrefix(s,r,scale,dark" + extra + ");}\n")
     body = body[:boundary.start()]
     body, n = re.subn(r'static\s+NGKeyboardEdgeImages\s*\*\s*NGMakeEdgeImages',
                       'static BOOL RawAllocationPrefix', body, count=1)
-    if n != 1 or "calloc" not in body or "NGGlassPlatterRender" not in body:
+    if n != 1 or "calloc" not in body or "NGKeyboardRenderEdges" not in body:
         raise AssertionError("Allocation harness must retain production allocation and render")
     body = re.sub(r'\bnil\b', "NO", body)
     return body + "free(shade);free(glow);return ok;\n}\n" + adapter
@@ -444,6 +475,22 @@ class NativeEdgeRegression(unittest.TestCase):
             with self.subTest(benign=benign):
                 self.assertEqual(native_contract(self.source + "\n" + benign), baseline)
 
+    def test_whole_keyboard_contract_rejects_old_behavior(self):
+        baseline = set(native_contract(self.source))
+        mutants = [
+            ("if(NGFindHost(host)!=host)return;", ""),
+            ("state.root.hidden=NO;", "state.root.hidden=host.hidden;"),
+            ("    state.inFlight=YES;", "    state.inFlight=YES;state.shade.hidden=YES;"),
+            ("active.appliedKey=key;", "active.key=key;"),
+            ("host.layer.sublayers.lastObject!=state.root", "NO"),
+            ("NGOriginalTrait[N](self,cmd,previous);NGObserveView(self)",
+             "NGOriginalTrait[N](self,cmd,previous)"),
+        ]
+        for old, new in mutants:
+            with self.subTest(old=old):
+                self.assertEqual(self.source.count(old), 1)
+                self.assertTrue(set(native_contract(self.source.replace(old, new))) - baseline)
+
     def test_compiled_production_math_and_allocations(self):
         program = C_PREFIX + REFERENCE + C_TESTS + C_ALLOC + allocation_prefix(self.source) + C_ALLOC_TESTS
         with tempfile.TemporaryDirectory(prefix="native-edge-regression-") as directory:
@@ -451,6 +498,7 @@ class NativeEdgeRegression(unittest.TestCase):
             # Copy the requested header only into the temporary include directory.
             # This also permits testing a mutant header without touching production.
             (path / "GlassPlatterEdges.h").write_bytes(self.header_path.read_bytes())
+            (path / "KeyboardContourMath.h").write_bytes((DEFAULT_SOURCE.parent / "KeyboardContourMath.h").read_bytes())
             src, exe = path / "compare.c", path / "compare"
             src.write_text(program)
             command = shlex.split(os.environ.get("CC", "cc")) + [

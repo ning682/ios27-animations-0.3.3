@@ -46,10 +46,10 @@ assert 'readPreferenceValue:' not in base_header and 'readPreferenceValue:' in k
 kgcontroller=(root/'iOS27Animations/Prefs/KeyboardGlassController.m').read_text()
 assert '@interface CG27KeyboardGlassController : CG27PageController' in kg_header
 assert not any(x in kgcontroller for x in ('reloadData','UIApplicationDidBecomeActiveNotification','ngSpecifiers','loadSpecifiersFromPlistName:'))
-assert sum(x.get('cell')=='PSSwitchCell' for x in pages['KeyboardGlass']['items'])==0
+assert [x['key'] for x in pages['KeyboardGlass']['items'] if x.get('cell')=='PSSwitchCell']==['HideCandidateControls','HideCandidateHighlight']
 assert [x['key'] for x in main if x.get('defaults')=='com.ning.keyboardglass']==['KeyboardGlassEnabled']
-assert [x['key'] for x in pages['KeyboardGlass']['items'] if x.get('cell')=='PSSliderCell']==['EdgeBrightnessPercent','EdgeThicknessPercent']
-assert sum(x.get('cell')=='PSGroupCell' for x in pages['KeyboardGlass']['items'])==1
+assert [x['key'] for x in pages['KeyboardGlass']['items'] if x.get('cell')=='PSSliderCell']==['EdgeBrightnessPercent','EdgeThicknessPercent','CornerRadius','CornerShape']
+assert sum(x.get('cell')=='PSGroupCell' for x in pages['KeyboardGlass']['items'])==3
 assert all('cellClass' not in x and 'height' not in x for x in pages['KeyboardGlass']['items'] if x.get('cell')=='PSSliderCell')
 for lang in ('zh-Hans',):
     pairs=re.findall(r'^"([^"\n]+)"\s*=\s*"([^"\n]*)";', (res/(lang+'.lproj')/'KeyboardGlass.strings').read_text(),re.M)
@@ -61,7 +61,10 @@ kgsource=(root/'iOS27Animations/KeyboardGlass/KeyboardBackground.m').read_text()
 mk=(root/'iOS27Animations/Makefile').read_text()
 assert 'KeyboardGlass/KeyboardBackground.m' in mk
 assert 'NGInstallBackdropHook();' in kgsource
-assert 'NGInstallCandidateHooks' not in kgsource and 'CandidateHighlight' not in kgsource and 'CandidateControls' not in kgsource
+assert 'NGInstallCandidateHooks();' in kgsource and '#import "CandidateFeatures.h"' in kgsource
+features=(root/'iOS27Animations/KeyboardGlass/CandidateFeatures.h').read_text()
+assert '#import "CandidateControls.h"' in features and '#import "CandidateHighlight.h"' in features
+assert 'NGInstallCandidateHighlightHooks();' in features
 assert 'com.apple.Preferences' not in kgsource[kgsource.index('__attribute__((constructor)) static void NGInstall(void)'):]
 filter_text=(root/'iOS27Animations/iOS2627Anims.plist').read_text()
 assert 'com.apple.Preferences' in filter_text
