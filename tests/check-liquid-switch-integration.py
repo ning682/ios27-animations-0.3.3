@@ -68,7 +68,7 @@ assert profile=={'AllowedProcesses':['*'],'Extensions':[{'type':'file','extensio
 kgread=plistlib.loads((root/'iOS27Animations/layout/Library/libSandy/KeyboardGlass_ReadConfig.plist').read_bytes())
 assert kgread=={'AllowedProcesses':['*'],'Extensions':[{'type':'file','extension_class':'com.apple.app-sandbox.read','path':profile_prefix+'/Library/Accessibility/KeyboardGlass-preferences.plist'}]}
 kgprefs=(root/'iOS27Animations/Prefs/KeyboardGlassController.m').read_text()
-assert 'NGPublishGlobalSnapshot(&publishError)' in kgprefs
+assert re.search(r'NGPublishGlobalSnapshot\(&[A-Za-z_]\w*\)', kgprefs)
 assert 'CG27LSSavedValueFromImage' in config and 'CG27LSPublishValue' in config
 assert 'check-switch-configuration.py' in wf
 print('PASS: one main tweak; shared validated snapshot, exact read-only profile, saved-value migration, bounded startup recovery; full vendored Swift/Metal retained')
