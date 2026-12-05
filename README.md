@@ -24,6 +24,11 @@
 - `iOS27Animations/BannerFeature/tests` exercises production motion, reference geometry, compact-line state and clock parsing. These tests are static/native C coverage, not UIKit or device validation.
 - The upstream attribution and non-commercial notice are retained in `BannerFeature/NOTICE.md` and `BannerFeature/LICENSE-CC-BY-NC-4.0.txt`.
 
+## Keyboard Glass 0.3.24 corner persistence
+
+- Corner radius and edge shape now write the shared appearance overrides, preserving existing legacy and unrelated values. Reopening the page reads those saved values and publishing the existing snapshot updates the edge renderer.
+- Native keyboard geometry, material, input-method isolation and candidate behavior are unchanged. This fixes persistence of the existing perimeter controls; it does not clip the native keyboard host.
+
 ## Keyboard Glass 0.3.23 input-method isolation
 
 - No keyboard or Liquid Switch hooks are installed inside app extensions or `com.tencent.wetype` / its child bundles. The existing UIKit filter may still load the integrated library; this is an early hook-installation exclusion, not a claim that the loader never loads it.

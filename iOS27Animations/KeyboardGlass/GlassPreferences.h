@@ -191,3 +191,21 @@ static inline NSDictionary *NGEffectiveValues(NSString *skin) {
     }
     return v;
 }
+static inline BOOL NGSetSharedOverride(NSString *key, id value) {
+    if (![key isEqual:@"CornerRadius"] && ![key isEqual:@"CornerShape"]) return NO;
+    NSArray *range=NGLimits()[key];
+    NSString *skin=NGSelectedSkin();
+    double fallback=[NGBaseValues(skin)[key] doubleValue];
+    NSNumber *normalized=@(NGNumber(value,fallback,[range[0] doubleValue],[range[1] doubleValue]));
+    NGMigrateSharedOverrides();
+    CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
+    id saved=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("Overrides"),(__bridge CFStringRef)NGDomain));
+    NSMutableDictionary *all=[saved isKindOfClass:NSDictionary.class]?[saved mutableCopy]:[NSMutableDictionary dictionary];
+    NSDictionary *current=NGSharedOverrides(all,skin);
+    NSMutableDictionary *shared=[current mutableCopy]?:[NSMutableDictionary dictionary];
+    shared[key]=normalized;
+    all[@"*"]=shared;
+    CFPreferencesSetAppValue(CFSTR("Overrides"),(__bridge CFDictionaryRef)all,(__bridge CFStringRef)NGDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
+    return YES;
+}

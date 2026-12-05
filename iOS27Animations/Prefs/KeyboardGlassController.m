@@ -8,12 +8,12 @@
     NSString *key=[specifier propertyForKey:@"key"];
     if([key isEqual:@"EdgeBrightnessPercent"]) return @(NGNumber(NGCopyPreference(key),100,0,100));
     if([key isEqual:@"EdgeThicknessPercent"]) return @(NGNumber(NGCopyPreference(key),50,0,100));
+    if([key isEqual:@"CornerRadius"] || [key isEqual:@"CornerShape"]) return NGEffectiveValues(NGSelectedSkin())[key];
     return [specifier propertyForKey:@"default"];
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    // Publish the existing, read-only legacy settings snapshot without changing
-    // those saved values. The edge-only renderer consumes just Enabled/edges.
+    // Republish saved appearance values, including the shared corner controls.
     [self changed];
 }
 - (void)changed {
@@ -25,6 +25,7 @@
 }
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     NSString *key=[specifier propertyForKey:@"key"];
+    if (NGSetSharedOverride(key,value)) { [self changed]; return; }
     double fallback=[key isEqual:@"EdgeBrightnessPercent"]?100:50;
     if(![key isEqual:@"EdgeBrightnessPercent"] && ![key isEqual:@"EdgeThicknessPercent"]) return;
     double next=NGNumber(value,fallback,0,100);

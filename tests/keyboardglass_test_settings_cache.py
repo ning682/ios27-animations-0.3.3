@@ -1,11 +1,15 @@
-"""Static Keyboard Glass settings regression test (Python 3, no Apple SDK).
+"""Keyboard Glass settings regression test.
 
-Checks the plist and the page's reliance on CG27PageController. It cannot
-validate native cell rendering or Settings lifecycle behavior on device.
+Always runs source/plist checks; on macOS it also compiles a Foundation harness
+against the production preference functions and exercises separate processes.
 """
 from pathlib import Path
 import plistlib
 import re
+import shutil
+import subprocess
+import tempfile
+import uuid
 
 prefs = Path(__file__).resolve().parents[1] / 'iOS27Animations' / 'Prefs'
 resources = prefs / 'Resources'
@@ -63,4 +67,50 @@ assert not re.search(r'\b(?:setSpecifiers|loadSpecifiersFromPlistName):|-\s*\([^
 assert not re.search(r'UIApplicationDidBecomeActiveNotification|reloadData|ngSpecifiers', controller + header)
 appearance = re.search(r'- \(void\)viewWillAppear:[^}]+}', controller).group()
 assert '[self changed]' in appearance and 'reload' not in appearance
-print('PASS: native keyboard material note, two edge sliders, common specifier loader; no foreground rebuild.')
+
+getter = re.search(r'- \(id\)readPreferenceValue:[\s\S]*?\n}', controller).group()
+setter = re.search(r'- \(void\)setPreferenceValue:[\s\S]*?\n}', controller).group()
+changed = re.search(r'- \(void\)changed\s*\{[\s\S]*?\n}', controller).group()
+assert 'NGEffectiveValues(NGSelectedSkin())[key]' in getter
+assert re.search(r'NGSetSharedOverride\(key,value\)\)\s*\{\s*\[self changed\];\s*return;', setter)
+assert 'NGPublishGlobalSnapshot(&error)' in changed
+assert 'CFNotificationCenterPostNotification' in changed
+
+root_dir = Path(__file__).resolve().parents[1]
+glass = (root_dir / 'iOS27Animations' / 'KeyboardGlass' / 'GlassPreferences.h').read_text()
+renderer = (root_dir / 'iOS27Animations' / 'KeyboardGlass' / 'KeyboardBackground.m').read_text()
+read_prefs = re.search(r'static void NGReadPrefs\(void\)\s*\{[\s\S]*?\n}', renderer).group()
+assert 'NGSetSharedOverride' in glass and 'all[@"*"]=shared' in glass
+assert read_prefs.index('NGLoadGlobalSnapshot();') < read_prefs.index('NGEffectiveValues(NGSelectedSkin())')
+assert 'NGCornerRadius=NGNumber(contour[@"CornerRadius"]' in read_prefs
+assert 'NGCornerShape=NGNumber(contour[@"CornerShape"]' in read_prefs
+print('PASS: settings cache source, save/publish path, renderer snapshot path.')
+
+if shutil.which('xcrun'):
+    with tempfile.TemporaryDirectory(prefix='keyboardglass-cache-') as temp:
+        temp_dir = Path(temp)
+        domain = 'com.ning.keyboardglass.test.' + uuid.uuid4().hex
+        snapshot = temp_dir / 'snapshot.plist'
+        isolated = glass.replace(
+            'static NSString *const NGDomain = @"com.ning.keyboardglass";',
+            f'static NSString *const NGDomain = @"{domain}";')
+        isolated = isolated.replace(
+            'static NSString *const NGSnapshotPath = @"/var/mobile/Library/Accessibility/KeyboardGlass-preferences.plist";',
+            f'static NSString *const NGSnapshotPath = @"{snapshot}";')
+        assert isolated != glass and str(snapshot) in isolated
+        (temp_dir / 'GlassPreferences.h').write_text(isolated)
+        executable = temp_dir / 'settings-cache'
+        subprocess.run([
+            'xcrun', 'clang', '-DNG_TESTING', '-fobjc-arc', '-Wall', '-Wextra',
+            '-Werror', '-Wno-deprecated-declarations', '-framework', 'Foundation',
+            '-I', str(temp_dir), str(root_dir / 'tests' / 'keyboardglass-settings-cache.m'),
+            '-o', str(executable),
+        ], check=True)
+        try:
+            subprocess.run([str(executable), 'produce'], check=True)
+            subprocess.run([str(executable), 'consume'], check=True)
+        finally:
+            subprocess.run([str(executable), 'cleanup'], check=False)
+    print('PASS: Foundation producer/consumer save, recreation, snapshot round-trip.')
+else:
+    print('SKIP: Foundation producer/consumer requires macOS xcrun; source checks passed.')
