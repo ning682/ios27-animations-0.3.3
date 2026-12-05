@@ -24,6 +24,15 @@
 - `iOS27Animations/BannerFeature/tests` exercises production motion, reference geometry, compact-line state and clock parsing. These tests are static/native C coverage, not UIKit or device validation.
 - The upstream attribution and non-commercial notice are retained in `BannerFeature/NOTICE.md` and `BannerFeature/LICENSE-CC-BY-NC-4.0.txt`.
 
+## Notification card glass source integration (0.3.25, not built)
+
+- The complete NotificationPlatterGlass 0.2.3 source is integrated into the existing `iOS2627Anims.dylib`; no second tweak library, prebuilt payload or separate dependency package is bundled. Original source: `ning682/NotificationPlatterGlass` commit `4ce3b2e288456b3af8c9e23757aa8e2bbb65c12e`.
+- Settings has an independent **通知卡片玻璃** switch (off by default) and a detail page containing all original material/blur/edge controls. Its original preference domain is retained. This feature does not depend on the animation, keyboard or Liquid Switch master controls.
+- The notification module is limited to SpringBoard on iOS 17+. Other processes and older systems keep their original behavior. It preserves the 0.2.3 renderer and exact-pixel optimization; integration adds lifecycle gating, safe restoration and a separate Objective-C namespace.
+- If the standalone notification-card plugin is loaded, the integrated module stays inactive to avoid double handling. Disable/remove the standalone plugin and reload SpringBoard manually before using the merged module; the package does not forcibly uninstall it.
+- All 19 native slider instances in the settings resources now have a separate localized caption immediately above them. Regenerating settings preserves these captions without duplication.
+- This section describes source changes only. No 0.3.25 package has been built, installed, injected or published; device appearance and combined banner-animation behavior remain to be tested.
+
 ## Keyboard Glass 0.3.24 corner persistence
 
 - Corner radius and edge shape now write the shared appearance overrides, preserving existing legacy and unrelated values. Reopening the page reads those saved values and publishing the existing snapshot updates the edge renderer.

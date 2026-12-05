@@ -22,6 +22,12 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>label</key>
+			<string>弹性强度</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSSliderCell</string>
 			<key>label</key>
 			<string>弹性强度</string>
@@ -52,6 +58,12 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>label</key>
+			<string>时长倍率</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSSliderCell</string>
 			<key>label</key>
 			<string>时长倍率</string>
@@ -79,6 +91,12 @@
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>停留时长</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>label</key>
+			<string>停留倍率</string>
 		</dict>
 		<dict>
 			<key>cell</key>

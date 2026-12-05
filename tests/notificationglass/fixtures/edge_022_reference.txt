@@ -1,0 +1,199 @@
+/* NPG edge 0.2.2 source-only regression fixture.
+ * Commit: 54d9429c49c245fe32b87a99e428184171f26789
+ * Git blob: 1c3b6876992d1e285bed5f13e9052b966a66ec24
+ * Original path: NPGGlassPlatterView.m
+ * Original source SHA256: 4fbe9f20c8a77ed7bf6dd2c525974d83dc12250626300ed408c8741992e32dc8
+ * Extracted payload SHA256: 6108739fb923c1c33470595e286a403e7680d989981fd9f5868d127f3052f672
+ * Only required helpers and original +npg_makeEdgeImages method;
+ * no reimplemented render loop. CG output is truncated at test time.
+ */
+static const CGFloat kEdgeRimIntensity = 2.00;
+
+static CGFloat NPGCoverage(CGFloat distance, CGFloat nx, CGFloat ny) {
+    CGFloat major = MAX(fabs(nx), fabs(ny)), minor = MIN(fabs(nx), fabs(ny));
+    CGFloat outer = (major + minor) / 2.0, off = fabs(distance);
+    if (off >= outer) return distance < 0 ? 1 : 0;
+    if (off <= (major - minor) / 2.0 || minor < 0.0001) return MIN(MAX(0.5 - distance / major, 0), 1);
+    CGFloat tail = outer - off, area = tail * tail / (2.0 * major * minor);
+    return distance < 0 ? 1 - area : area;
+}
+
+typedef struct {
+    uint8_t shadeAlpha;
+    uint8_t glowValue;
+} NPGEdgePixel;
+
+static void NPGWriteEdgePixel(NPGEdgePixel pixel, uint8_t *shadeBytes, uint8_t *glowBytes, NSUInteger offset) {
+    shadeBytes[offset + 3] = pixel.shadeAlpha;
+    glowBytes[offset] = pixel.glowValue;
+    glowBytes[offset + 1] = pixel.glowValue;
+    glowBytes[offset + 2] = pixel.glowValue;
+    glowBytes[offset + 3] = pixel.glowValue;
+}
+
+static void NPGFillFlatEdgeSpan(NPGEdgePixel pixel, uint8_t *shadeBytes, uint8_t *glowBytes,
+                                int width, int y, int startX, int endX) {
+    if (startX >= endX) return;
+    NSUInteger first = ((NSUInteger)y * (NSUInteger)width + (NSUInteger)startX) * 4;
+    for (int x = startX; x < endX; x++)
+        shadeBytes[first + (NSUInteger)(x - startX) * 4 + 3] = pixel.shadeAlpha;
+    memset(glowBytes + first, pixel.glowValue, (NSUInteger)(endX - startX) * 4);
+}
+
+static NPGEdgePixel NPGMakeEdgePixel(CGFloat dx, CGFloat dy, CGFloat qx, CGFloat qy,
+                                     CGFloat radius, CGFloat widthScale, CGFloat lightScale,
+                                     BOOL dark, BOOL antialias, const CGFloat *profile,
+                                     NSInteger profileCount) {
+    CGFloat ox = MAX(qx, 0), oy = MAX(qy, 0), len = sqrt(ox * ox + oy * oy);
+    CGFloat dist = len + MIN(MAX(qx, qy), 0) - radius;
+    CGFloat nx = 0, ny = dy < 0 ? -1 : 1;
+    if (len > 0.0001) { nx = (dx < 0 ? -1 : 1) * ox / len; ny = (dy < 0 ? -1 : 1) * oy / len; }
+    else if (qx > qy) { nx = dx < 0 ? -1 : 1; ny = 0; }
+    CGFloat side = pow(nx * nx, 3), vertical = pow(ny * ny, 0.8), shade = 0, glow = 0;
+    if (antialias) {
+        CGFloat inside = NPGCoverage(dist, nx, ny);
+        CGFloat near = NPGCoverage(dist - widthScale, nx, ny);
+        CGFloat far = NPGCoverage(dist - 2.0 * widthScale, nx, ny);
+        CGFloat firstBand = dark ? (0.70 * side) : (0.12 + 0.23 * side);
+        CGFloat secondBand = dark ? (0.34 * side) : (0.06 + 0.11 * side);
+        shade = (near - inside) * firstBand + (far - near) * secondBand;
+        if (inside > 0) {
+            CGFloat depth = MAX(-dist, 0), p = depth / MAX(widthScale, 0.1) - 0.5, gl = 0;
+            if (p < profileCount - 1) {
+                if (p <= 0) gl = profile[0];
+                else { NSInteger i = (NSInteger)p; CGFloat f = p - i; gl = profile[i] + (profile[i + 1] - profile[i]) * f; }
+            }
+            glow = gl * vertical * inside * lightScale * kEdgeRimIntensity;
+            if (ny < 0) shade += 0.016 * exp(-pow((depth - 33 * widthScale) / (18 * widthScale), 2)) * ny * ny * inside;
+            shade += 0.021 * exp(-pow(depth / (35 * widthScale), 2)) * nx * nx * inside;
+        }
+    }
+    NPGEdgePixel pixel;
+    pixel.shadeAlpha = (uint8_t)(MIN(MAX(shade * lightScale * 1.15, 0), 1) * 255);
+    pixel.glowValue = (uint8_t)(MIN(MAX(glow, 0), 255));
+    return pixel;
+}
+
++ (BOOL)npg_makeEdgeImages:(CGSize)size body:(CGRect)body radius:(CGFloat)cornerRadius scale:(CGFloat)scale dark:(BOOL)dark brightness:(CGFloat)brightness thickness:(CGFloat)thickness antialias:(BOOL)aa shade:(CGImageRef *)outShade glow:(CGImageRef *)outGlow {
+    if (outShade) *outShade = NULL;
+    if (outGlow) *outGlow = NULL;
+    if (!outShade || !outGlow || !isfinite(scale) || scale <= 0) return NO;
+    CGFloat widthScale = 0.50 + thickness;
+    CGFloat lightScale = brightness;
+    CGFloat pixelWidth = round(size.width * scale), pixelHeight = round(size.height * scale);
+    if (!isfinite(pixelWidth) || !isfinite(pixelHeight) || pixelWidth <= 0 || pixelHeight <= 0 ||
+        pixelWidth > INT_MAX || pixelHeight > INT_MAX || pixelWidth > (CGFloat)(SIZE_MAX / 4) / pixelHeight) return NO;
+    int w = (int)pixelWidth, h = (int)pixelHeight;
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!space) return NO;
+    NSUInteger length = (NSUInteger)w * (NSUInteger)h * 4;
+    NSMutableData *shadeData = [NSMutableData dataWithLength:length];
+    NSMutableData *glowData = [NSMutableData dataWithLength:length];
+    uint8_t *shadeBytes = shadeData.mutableBytes;
+    uint8_t *glowBytes = glowData.mutableBytes;
+    static const CGFloat darkProfile[] = {53,38,25,10,8,7,6,5,4,4,3,3,2,2,2,1,1};
+    static const CGFloat lightProfile[] = {43,30,17,6,4,3,2,2,1,1};
+    const CGFloat *profile = dark ? darkProfile : lightProfile;
+    NSInteger profileCount = dark ? (NSInteger)(sizeof(darkProfile) / sizeof(darkProfile[0]))
+                                  : (NSInteger)(sizeof(lightProfile) / sizeof(lightProfile[0]));
+    CGFloat radius = MIN(cornerRadius, MIN(body.size.width, body.size.height) / 2) * scale;
+    CGFloat cx = CGRectGetMidX(body) * scale, cy = CGRectGetMidY(body) * scale;
+    CGFloat halfW = body.size.width * scale / 2, halfH = body.size.height * scale / 2;
+    CGFloat straightHalfWidth = halfW - radius;
+    // Rounded-rectangle edge equations are exactly symmetric in X. Reuse the
+    // opposite-side result only when the pixel-center grid is exactly aligned
+    // with the shape center; otherwise fall back to rendering both sides.
+    CGFloat doubledCenterX = 2.0 * cx;
+    BOOL horizontalPixelSymmetry = doubledCenterX == (CGFloat)w;
+    NSInteger mirrorBase = horizontalPixelSymmetry ? (NSInteger)w - 1 : -1;
+    // At 60 edge-band widths, both original shade Gaussians truncate below
+    // one 8-bit output unit and the glow profile is already exactly zero.
+    // The strict inner rectangle therefore consists entirely of transparent
+    // pixels; its zero-initialized buffer bytes can safely remain untouched.
+    CGFloat zeroCoreDepth = 60.0 * widthScale;
+    CGFloat zeroCoreHalfWidth = halfW - radius - zeroCoreDepth;
+    CGFloat zeroCoreHalfHeight = halfH - radius - zeroCoreDepth;
+    for (int y = 0; y < h; y++) {
+        CGFloat dy = y + 0.5 - cy;
+        CGFloat qy = fabs(dy) - (halfH - radius);
+        int zeroStart = 0, zeroEnd = 0;
+        if (zeroCoreHalfWidth > 0 && zeroCoreHalfHeight > 0 && fabs(dy) < zeroCoreHalfHeight) {
+            CGFloat rawStart = ceil(cx - zeroCoreHalfWidth - 0.5);
+            CGFloat rawEnd = floor(cx + zeroCoreHalfWidth - 0.5) + 1.0;
+            zeroStart = (int)fmin(fmax(rawStart, 0.0), (CGFloat)w);
+            zeroEnd = (int)fmin(fmax(rawEnd, 0.0), (CGFloat)w);
+        }
+        int centerStart = 0, centerEnd = 0;
+        CGFloat centerSpan = straightHalfWidth + MIN(qy, 0);
+        // Across this exact interval the rounded-rect SDF and normal are
+        // constant in x (both outside and inside the straight section).
+        if (centerSpan >= 0) {
+            CGFloat rawStart = ceil(cx - centerSpan - 0.5);
+            CGFloat rawEnd = floor(cx + centerSpan - 0.5) + 1.0;
+            centerStart = (int)fmin(fmax(rawStart, 0.0), (CGFloat)w);
+            centerEnd = (int)fmin(fmax(rawEnd, 0.0), (CGFloat)w);
+            if (centerEnd > centerStart) {
+                // In this interval qx <= min(qy, 0): distance and normal are
+                // independent of x. Evaluate that exact common sample once.
+                NPGEdgePixel pixel = NPGMakeEdgePixel(0, dy, MIN(qy, 0) - 1.0, qy,
+                    radius, widthScale, lightScale, dark, aa, profile, profileCount);
+                int leftEnd = MIN(centerEnd, MAX(centerStart, zeroStart));
+                int rightStart = MAX(centerStart, MIN(centerEnd, zeroEnd));
+                NPGFillFlatEdgeSpan(pixel, shadeBytes, glowBytes, w, y, centerStart, leftEnd);
+                NPGFillFlatEdgeSpan(pixel, shadeBytes, glowBytes, w, y, rightStart, centerEnd);
+            }
+        }
+        int leftPixelEnd = centerStart;
+        if (horizontalPixelSymmetry) {
+            int canonicalEnd = (int)ceil((CGFloat)(mirrorBase + 1) * 0.5);
+            leftPixelEnd = centerEnd > centerStart ? MIN(centerStart, canonicalEnd) : canonicalEnd;
+        }
+        for (int x = 0; x < leftPixelEnd; x++) {
+            if (x >= zeroStart && x < zeroEnd) continue;
+            CGFloat dx = x + 0.5 - cx;
+            CGFloat qx = fabs(dx) - straightHalfWidth;
+            NPGEdgePixel pixel = NPGMakeEdgePixel(dx, dy, qx, qy, radius, widthScale,
+                lightScale, dark, aa, profile, profileCount);
+            NSUInteger off = ((NSUInteger)y * (NSUInteger)w + (NSUInteger)x) * 4;
+            NPGWriteEdgePixel(pixel, shadeBytes, glowBytes, off);
+            NSInteger mirrorX = horizontalPixelSymmetry ? mirrorBase - x : -1;
+            if (mirrorX >= 0 && mirrorX < w && mirrorX != x &&
+                !(mirrorX >= zeroStart && mirrorX < zeroEnd)) {
+                NSUInteger mirrorOff = ((NSUInteger)y * (NSUInteger)w + (NSUInteger)mirrorX) * 4;
+                NPGWriteEdgePixel(pixel, shadeBytes, glowBytes, mirrorOff);
+            }
+        }
+        {
+            int rightPixelStart = centerEnd;
+            if (horizontalPixelSymmetry)
+                rightPixelStart = MAX(rightPixelStart, (int)ceil((CGFloat)(mirrorBase + 1) * 0.5));
+            for (int x = rightPixelStart; x < w; x++) {
+                if (x >= zeroStart && x < zeroEnd) continue;
+                CGFloat dx = x + 0.5 - cx;
+                CGFloat qx = fabs(dx) - straightHalfWidth;
+                NPGEdgePixel pixel = NPGMakeEdgePixel(dx, dy, qx, qy, radius, widthScale,
+                    lightScale, dark, aa, profile, profileCount);
+                NSUInteger off = ((NSUInteger)y * (NSUInteger)w + (NSUInteger)x) * 4;
+                NPGWriteEdgePixel(pixel, shadeBytes, glowBytes, off);
+            }
+        }
+    }
+    size_t bytesPerRow = (size_t)w * 4;
+    CGContextRef shadeContext = CGBitmapContextCreate(shadeBytes, w, h, 8, bytesPerRow, space,
+        kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+    CGContextRef glowContext = CGBitmapContextCreate(glowBytes, w, h, 8, bytesPerRow, space,
+        kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+    CGImageRef shadeImage = shadeContext ? CGBitmapContextCreateImage(shadeContext) : NULL;
+    CGImageRef glowImage = glowContext ? CGBitmapContextCreateImage(glowContext) : NULL;
+    if (shadeContext) CGContextRelease(shadeContext);
+    if (glowContext) CGContextRelease(glowContext);
+    CGColorSpaceRelease(space);
+    if (!shadeImage || !glowImage) {
+        if (shadeImage) CGImageRelease(shadeImage);
+        if (glowImage) CGImageRelease(glowImage);
+        return NO;
+    }
+    *outShade = shadeImage;
+    *outGlow = glowImage;
+    return YES;
+}

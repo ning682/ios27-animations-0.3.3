@@ -117,6 +117,36 @@
 			<string>PSGroupCell</string>
 		</dict>
 		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>启用通知卡片玻璃</string>
+			<key>key</key>
+			<string>NotificationGlassEnabled</string>
+			<key>defaults</key>
+			<string>com.ning.notificationplatterglass</string>
+			<key>default</key>
+			<false/>
+			<key>PostNotification</key>
+			<string>com.ning.notificationplatterglass.preferences-changed</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>CG27PageController</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>通知卡片玻璃</string>
+			<key>plist</key>
+			<string>NotificationGlass</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
 			<key>action</key>
 			<string>resetSettings</string>
 			<key>cell</key>

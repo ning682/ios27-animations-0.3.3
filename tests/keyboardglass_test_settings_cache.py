@@ -19,8 +19,8 @@ assert [row.get('plist') for row in root['items']
         if row.get('detail') == 'CG27KeyboardGlassController'] == ['KeyboardGlass']
 
 rows = page['items']
-assert len(rows) == 9  # Native material, two edge sliders, candidate controls, contour.
-assert [row.get('key', row.get('label')) for row in rows] == [
+assert len(rows) == 13  # Nine existing controls/groups and four visible slider captions.
+assert [row.get('key', row.get('label')) for row in rows if row['cell'] != 'PSStaticTextCell'] == [
     'Native keyboard material', 'EdgeBrightnessPercent', 'EdgeThicknessPercent',
     'Candidate bar', 'HideCandidateControls', 'HideCandidateHighlight',
     'Contour', 'CornerRadius', 'CornerShape',
@@ -31,7 +31,13 @@ assert [row['label'] for row in rows if row['cell'] == 'PSGroupCell'] == [
 assert [row['key'] for row in rows if row['cell'] == 'PSSwitchCell'] == [
     'HideCandidateControls', 'HideCandidateHighlight',
 ]
-for row in rows:
+for index, row in enumerate(rows):
+    if row['cell'] == 'PSStaticTextCell':
+        assert row['label']
+        continue
+    if row['cell'] == 'PSSliderCell':
+        assert rows[index - 1]['cell'] == 'PSStaticTextCell'
+        assert rows[index - 1]['label'] == row['label']
     if row['cell'] == 'PSGroupCell':
         continue
     assert row['defaults'] == 'com.ning.keyboardglass'

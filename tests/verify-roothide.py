@@ -56,6 +56,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert switch_rows[7].get('plist')=='BannerAnimation'
     assert switch_rows[9].get('key')=='KeyboardGlassEnabled' and switch_rows[9].get('label')=='Enabled'
     assert switch_rows[9].get('defaults')=='com.ning.keyboardglass'
+    notification_switches=[row for row in switch_rows if row.get('key')=='NotificationGlassEnabled']
+    assert len(notification_switches)==1 and notification_switches[0]['default'] is False
+    assert notification_switches[0]['defaults']=='com.ning.notificationplatterglass'
+    assert sum(row.get('plist')=='NotificationGlass' for row in switch_rows)==1
+    notification_rows=plistlib.loads((prefs/'NotificationGlass.plist').read_bytes())['items']
+    assert [row['key'] for row in notification_rows if 'key' in row]==['BlurStyleIndex','BlurIntensityPercent','BlurOpacityPercent','EdgeBrightnessPercent','EdgeThicknessPercent']
+    for page in prefs.glob('*.plist'):
+        rows=plistlib.loads(page.read_bytes()).get('items',[])
+        for index,row in enumerate(rows):
+            if row.get('cell')=='PSSliderCell':
+                assert index and rows[index-1].get('cell')=='PSStaticTextCell' and rows[index-1].get('label')
     for name in ('LICENSE','NOTICE','vendor-manifest.json'):
         assert (d/'usr/share/doc/com.ning.ios2627anims/Theseus'/name).is_file()
     entry=plistlib.loads((d/'Library/PreferenceLoader/Preferences/iOS2627AnimsPrefs.plist').read_bytes())['entry']
@@ -68,7 +79,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert hashlib.sha256(raw).hexdigest()==expected['sha256'],name
     assert not any(x.startswith('usr/share/icons/') for x in files),'unexpected Sileo package artwork'
     assert switch_rows==plistlib.loads((root/'iOS27Animations/Prefs/Resources/Root.plist').read_bytes())['items']
-    for page in ('Root','AppAnimations','NotificationCenter','Advanced','BannerAnimation'):
+    for page in ('Root','AppAnimations','NotificationCenter','Advanced','BannerAnimation','NotificationGlass'):
         assert (prefs/'zh-Hans.lproj'/(page+'.strings')).is_file()
     assert (prefs/'AppAnimations.plist').is_file() and (prefs/'NotificationCenter.plist').is_file()
     assert (prefs/'BannerAnimation.plist').is_file()

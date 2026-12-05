@@ -8,6 +8,14 @@
 
 static NSString *const kCG27Domain = @"com.ning.ios2627anims";
 static NSString *const kCG27BannerChanged = @"com.ning.ios2627anims/changed";
+static NSString *const kCG27NotificationGlassDomain = @"com.ning.notificationplatterglass";
+static NSString *const kCG27NotificationGlassChanged = @"com.ning.notificationplatterglass.preferences-changed";
+
+static void CG27NotifyNotificationGlass(void) {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kCG27NotificationGlassDomain);
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+        (__bridge CFStringRef)kCG27NotificationGlassChanged, NULL, NULL, YES);
+}
 
 @interface PSListController (CG27)
 - (NSArray *)loadSpecifiersFromPlistName:(NSString *)name target:(id)target bundle:(NSBundle *)bundle;
@@ -61,6 +69,13 @@ static void CG27ApplySliderTint(UIView *view) {
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     [super setPreferenceValue:value specifier:specifier];
     NSString *key=[specifier propertyForKey:@"key"];
+    if ([[specifier propertyForKey:@"defaults"] isEqualToString:kCG27NotificationGlassDomain]) {
+        // Explicitly flush the saved value before SpringBoard handles the change.
+        CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value,
+            (__bridge CFStringRef)kCG27NotificationGlassDomain);
+        CG27NotifyNotificationGlass();
+        return;
+    }
     if ([key isEqualToString:@"BannerAnimationEnabled"] || [key hasPrefix:@"Banner"]) {
         CFPreferencesAppSynchronize((__bridge CFStringRef)kCG27Domain);
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
@@ -149,6 +164,11 @@ static void CG27ApplySliderTint(UIView *view) {
         CFRelease(stored);
     }
     CFPreferencesAppSynchronize(domain);
+    // Reset only this module's six known keys; leave any standalone-only data intact.
+    for (NSString *key in @[@"NotificationGlassEnabled", @"BlurStyleIndex", @"BlurIntensityPercent",
+                            @"BlurOpacityPercent", @"EdgeBrightnessPercent", @"EdgeThicknessPercent"])
+        CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL, (__bridge CFStringRef)kCG27NotificationGlassDomain);
+    CG27NotifyNotificationGlass();
     CFPreferencesSetAppValue(CFSTR("KeyboardGlassEnabled"), kCFBooleanTrue, (__bridge CFStringRef)NGDomain);
     CFPreferencesSetAppValue(CFSTR("EdgeBrightnessPercent"), NULL, (__bridge CFStringRef)NGDomain);
     CFPreferencesSetAppValue(CFSTR("EdgeThicknessPercent"), NULL, (__bridge CFStringRef)NGDomain);

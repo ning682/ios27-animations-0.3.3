@@ -27,7 +27,8 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     control = run("dpkg-deb", "-f", str(package))
     fields = dict(line.split(": ", 1) for line in control.splitlines() if ": " in line)
     assert fields["Package"] == "com.ning.ios2627anims", fields
-    assert fields["Version"] == "0.3.14" and fields["Architecture"] == "iphoneos-arm64", fields
+    source_fields = dict(line.split(": ", 1) for line in (root / "iOS27Animations/control").read_text().splitlines() if ": " in line)
+    assert fields["Version"] == source_fields["Version"] and fields["Architecture"] == "iphoneos-arm64", fields
     assert fields["Author"] == fields["Maintainer"] == "Ning", fields
     assert fields["Name"] == "iOS 27 动画" and "Icon" not in fields, fields
     assert package.name == f"{fields['Package']}_{fields['Version']}_{fields['Architecture']}.deb"
@@ -67,6 +68,18 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     banner_rows = plistlib.loads((prefs / "BannerAnimation.plist").read_bytes())["items"]
     assert [x["key"] for x in banner_rows if "key" in x] == ["BannerElasticity", "BannerTransitionScale", "BannerDwellScale"]
     assert (prefs / "zh-Hans.lproj" / "BannerAnimation.strings").is_file()
+    notification_switches=[row for row in rows if row.get('key')=='NotificationGlassEnabled']
+    assert len(notification_switches)==1 and notification_switches[0]['default'] is False
+    assert notification_switches[0]['defaults']=='com.ning.notificationplatterglass'
+    assert sum(row.get('plist')=='NotificationGlass' for row in rows)==1
+    notification_rows=plistlib.loads((prefs/'NotificationGlass.plist').read_bytes())['items']
+    assert [row['key'] for row in notification_rows if 'key' in row]==['BlurStyleIndex','BlurIntensityPercent','BlurOpacityPercent','EdgeBrightnessPercent','EdgeThicknessPercent']
+    assert (prefs/'zh-Hans.lproj/NotificationGlass.strings').is_file()
+    for page in prefs.glob('*.plist'):
+        controls=plistlib.loads(page.read_bytes()).get('items',[])
+        for index,row in enumerate(controls):
+            if row.get('cell')=='PSSliderCell':
+                assert index and controls[index-1].get('cell')=='PSStaticTextCell' and controls[index-1].get('label')
     def slices(binary):
         data = binary.read_bytes()
         if data[:4] == b"\xcf\xfa\xed\xfe":

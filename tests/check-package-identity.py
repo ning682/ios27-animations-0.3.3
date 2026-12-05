@@ -30,12 +30,16 @@ assert expected == f"com.ning.ios2627anims_{expected_ver}_{expected_arch}.deb"
 # Package and preference namespace are both owned by Ning; old package IDs are
 # asserted only as upgrade metadata in the dedicated package verifier.
 res = ROOT / 'iOS27Animations/Prefs/Resources'
-for page in ('Root', 'AppAnimations', 'NotificationCenter', 'Advanced', 'BannerAnimation'):
+for page in ('Root', 'AppAnimations', 'NotificationCenter', 'Advanced', 'BannerAnimation', 'NotificationGlass'):
     rows = plistlib.loads((res / (page + '.plist')).read_bytes())['items']
     for row in rows:
         if 'key' in row:
-            expected_domain = 'com.ning.keyboardglass' if row['key']=='KeyboardGlassEnabled' else NEW
-            expected_notification = 'com.ning.keyboardglass/ReloadPrefs' if row['key']=='KeyboardGlassEnabled' else NEW + '/changed'
+            if row['key'] == 'NotificationGlassEnabled' or page == 'NotificationGlass':
+                expected_domain = 'com.ning.notificationplatterglass'
+                expected_notification = expected_domain + '.preferences-changed'
+            else:
+                expected_domain = 'com.ning.keyboardglass' if row['key']=='KeyboardGlassEnabled' else NEW
+                expected_notification = 'com.ning.keyboardglass/ReloadPrefs' if row['key']=='KeyboardGlassEnabled' else NEW + '/changed'
             assert row['defaults'] == expected_domain
             assert row['PostNotification'] == expected_notification
 header = (ROOT / 'shared/LiquidSwitchConfiguration.h').read_text()

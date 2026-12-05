@@ -27,11 +27,17 @@ banner_link = {'cell':'PSLinkCell','detail':'CG27PageController','isController':
 kg_toggle = {'cell':'PSSwitchCell','label':'Enabled','key':'KeyboardGlassEnabled',
              'defaults':'com.ning.keyboardglass','default':True,
              'PostNotification':'com.ning.keyboardglass/ReloadPrefs'}
+notification_glass_toggle = {'cell':'PSSwitchCell','label':'启用通知卡片玻璃','key':'NotificationGlassEnabled',
+                             'defaults':'com.ning.notificationplatterglass','default':False,
+                             'PostNotification':'com.ning.notificationplatterglass.preferences-changed'}
+notification_glass_link = {'cell':'PSLinkCell','detail':'CG27PageController','isController':True,
+                           'label':'通知卡片玻璃','plist':'NotificationGlass'}
 main['items'] = [
     {'cell':'PSGroupCell'}, enabled, app,
     {'cell':'PSGroupCell'}, liquid,
     {'cell':'PSGroupCell'}, banner_toggle, banner_link,
     {'cell':'PSGroupCell'}, kg_toggle, keyboard,
+    {'cell':'PSGroupCell'}, notification_glass_toggle, notification_glass_link,
     {'cell':'PSGroupCell'},
     next(x for x in rows if x.get('action') == 'resetSettings'),
     next(x for x in rows if x.get('action') == 'respring'),
@@ -54,4 +60,21 @@ animation['items'] = controls
 save(ap, animation)
 for lang in ('en.lproj','ru.lproj'):
     shutil.rmtree(root / lang, ignore_errors=True)
-print('final root cards and direct Chinese sections merged')
+# Every native slider keeps a separate visible caption immediately above it.
+# This is idempotent so CI regeneration cannot remove or duplicate captions.
+for page_path in sorted(root.glob('*.plist')):
+    page_data = plistlib.loads(page_path.read_bytes())
+    if 'items' not in page_data:
+        continue
+    titled = []
+    for row in page_data['items']:
+        if row.get('cell') == 'PSSliderCell':
+            if not titled or titled[-1].get('cell') != 'PSStaticTextCell' or not titled[-1].get('label'):
+                title = row.get('label')
+                if not title:
+                    raise ValueError(f"Slider {row.get('key')} has no caption in {page_path.name}")
+                titled.append({'cell':'PSStaticTextCell', 'label':title})
+        titled.append(row)
+    page_data['items'] = titled
+    save(page_path, page_data)
+print('final root cards, direct Chinese sections and all slider captions merged')
