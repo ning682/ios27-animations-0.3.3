@@ -354,7 +354,14 @@ static void NGInstallBackdropHook(void) {
 static void NGDiscoverHosts(void) {
     // Bounded discovery for an already-visible keyboard after foregrounding or
     // lazy UIKit class loading. Inspect keyboard windows only; no app view scan.
-    for(UIWindow *window in UIApplication.sharedApplication.windows){
+    // Remote keyboard windows can be absent from UIWindowScene.windows. Keep
+    // this legacy discovery path; scope the SDK deprecation exception to the
+    // read itself, without relaxing warnings for the rest of this file.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    NSArray<UIWindow *> *windows=UIApplication.sharedApplication.windows;
+#pragma clang diagnostic pop
+    for(UIWindow *window in windows){
         if(![NSStringFromClass(window.class) containsString:@"Keyboard"])continue;
         NSMutableArray<UIView *> *queue=[NSMutableArray arrayWithObject:window];
         NSUInteger visited=0;
