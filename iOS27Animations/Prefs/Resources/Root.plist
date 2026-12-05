@@ -20,7 +20,7 @@
 			<key>key</key>
 			<string>Enabled</string>
 			<key>label</key>
-			<string>Enabled</string>
+			<string>启用27动画</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -50,7 +50,25 @@
 			<key>key</key>
 			<string>LiquidSwitchEnabled</string>
 			<key>label</key>
-			<string>Liquid switch</string>
+			<string>启用液态开关</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>启用液态底栏</string>
+			<key>key</key>
+			<string>TabBarEnabled</string>
+			<key>defaults</key>
+			<string>com.ning.ios2627anims</string>
+			<key>default</key>
+			<false/>
+			<key>PostNotification</key>
+			<string>com.ning.ios2627anims/changed</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -90,36 +108,6 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>label</key>
-			<string>Enabled</string>
-			<key>key</key>
-			<string>KeyboardGlassEnabled</string>
-			<key>defaults</key>
-			<string>com.ning.keyboardglass</string>
-			<key>default</key>
-			<true/>
-			<key>PostNotification</key>
-			<string>com.ning.keyboardglass/ReloadPrefs</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>detail</key>
-			<string>CG27KeyboardGlassController</string>
-			<key>isController</key>
-			<true/>
-			<key>label</key>
-			<string>Keyboard edge glow</string>
-			<key>plist</key>
-			<string>KeyboardGlass</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>label</key>
 			<string>启用通知卡片玻璃</string>
 			<key>key</key>
 			<string>NotificationGlassEnabled</string>
@@ -141,6 +129,36 @@
 			<string>通知卡片玻璃</string>
 			<key>plist</key>
 			<string>NotificationGlass</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>启用键盘光影</string>
+			<key>key</key>
+			<string>KeyboardGlassEnabled</string>
+			<key>defaults</key>
+			<string>com.ning.keyboardglass</string>
+			<key>default</key>
+			<true/>
+			<key>PostNotification</key>
+			<string>com.ning.keyboardglass/ReloadPrefs</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>CG27KeyboardGlassController</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>Keyboard edge glow</string>
+			<key>plist</key>
+			<string>KeyboardGlass</string>
 		</dict>
 		<dict>
 			<key>cell</key>

@@ -62,6 +62,7 @@ for name in ('build-roothide.yml','build-arm64-rootless.yml'):
     workflow = (ROOT/'.github/workflows'/name).read_text()
     assert 'python3 tests/notificationglass/check_integration.py' in workflow
     assert 'python3 tests/check-slider-captions.py' in workflow
-    assert '0.3.25' in workflow
+    version = next(line.split(': ',1)[1] for line in (ROOT/'iOS27Animations/control').read_text().splitlines() if line.startswith('Version: '))
+    assert ('PACKAGE_VERSION: '+version) in workflow
     assert 'hierarchy_scope.py' not in workflow  # Linux-only stand-ins are tested locally.
 print('PASS source integration: four TU, original renderer/geometry hashes, namespace, independent off-by-default switch, restore/scan/hook contracts, five original controls; runtime not tested.')

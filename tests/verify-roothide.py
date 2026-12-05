@@ -32,11 +32,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert plistlib.loads(profile.read_bytes())=={'AllowedProcesses':['*'],'Extensions':[{'type':'file','extension_class':'com.apple.app-sandbox.read','path':'/rootfs/var/mobile/Library/Accessibility/iOS27Animations-switch.plist'}]}
     kgread=d/'Library/libSandy/KeyboardGlass_ReadConfig.plist'
     assert plistlib.loads(kgread.read_bytes())=={'AllowedProcesses':['*'],'Extensions':[{'type':'file','extension_class':'com.apple.app-sandbox.read','path':'/rootfs/var/mobile/Library/Accessibility/KeyboardGlass-preferences.plist'}]}
-    for item in (profile,kgread):
+    tabbar_read=d/'Library/libSandy/TabBar_ReadConfig.plist'
+    assert plistlib.loads(tabbar_read.read_bytes())=={'AllowedProcesses':['*'],'Extensions':[{'type':'file','extension_class':'com.apple.app-sandbox.read','path':'/rootfs/var/mobile/Library/Accessibility/iOS27Animations-tabbar.plist'}]}
+    for item in (profile,kgread,tabbar_read):
         assert item.stat().st_mode & 0o777 == 0o644
     assert plistlib.loads((d/'Library/PreferenceBundles/iOS2627AnimsPrefs.bundle/KeyboardGlass.plist').read_bytes())['items']
     assert (d/f'Library/PreferenceBundles/iOS2627AnimsPrefs.bundle/zh-Hans.lproj/KeyboardGlass.strings').is_file()
-    for profile_name in ('iOS27Animations_SwitchReadConfig.plist','KeyboardGlass_ReadConfig.plist'):
+    for profile_name in ('iOS27Animations_SwitchReadConfig.plist','KeyboardGlass_ReadConfig.plist','TabBar_ReadConfig.plist'):
         member=members.get('Library/libSandy/'+profile_name)
         assert member is not None,profile_name
         assert member.uid==member.gid==0 and member.mode==0o644,(member.name,member.uid,member.gid,member.mode)
@@ -52,10 +54,25 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sorted(x.relative_to(d).as_posix() for x in d.rglob('*.dylib'))==['Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib']
     switch_rows=plistlib.loads((prefs/'Root.plist').read_bytes())['items']
     assert sum(x.get('key')=='LiquidSwitchEnabled' for x in switch_rows)==1
-    assert switch_rows[6].get('key')=='BannerAnimationEnabled'
-    assert switch_rows[7].get('plist')=='BannerAnimation'
-    assert switch_rows[9].get('key')=='KeyboardGlassEnabled' and switch_rows[9].get('label')=='Enabled'
-    assert switch_rows[9].get('defaults')=='com.ning.keyboardglass'
+    assert switch_rows[6].get('key')=='TabBarEnabled' and switch_rows[6].get('default') is False
+    assert switch_rows[8].get('key')=='BannerAnimationEnabled'
+    assert switch_rows[9].get('plist')=='BannerAnimation'
+    assert switch_rows[11].get('key')=='NotificationGlassEnabled'
+    assert switch_rows[14].get('key')=='KeyboardGlassEnabled' and switch_rows[14].get('label')=='启用键盘光影'
+    assert switch_rows[14].get('defaults')=='com.ning.keyboardglass'
+    assert switch_rows[1]['label']=='启用27动画' and switch_rows[4]['label']=='启用液态开关'
+    assert switch_rows[5]==switch_rows[7]=={'cell':'PSGroupCell'}
+    tabbar_resource=d/'Library/Application Support/iOS27Animations/TabBarResources.bundle'
+    assert (tabbar_resource/'default.metallib').read_bytes().startswith(b'MTLB')
+    tabbar_info=plistlib.loads((tabbar_resource/'Info.plist').read_bytes())
+    assert tabbar_info['CFBundleVersion']=='0.5' and tabbar_info['CFBundleIdentifier']=='com.ning.ios2627anims.tabbarresources'
+    receipt=json.loads((tabbar_resource/'resource-build-manifest.json').read_text())
+    for name,digest in receipt['outputs'].items():
+        assert hashlib.sha256((tabbar_resource/name).read_bytes()).hexdigest()==digest
+    assert receipt['original_shader_unchanged'] is True
+    for name in ('LICENSE','NOTICE'):
+        original=root/'iOS27Animations/TabBarFeature/Upstream/Vendor/Theseus'/name
+        assert (tabbar_resource/name).read_bytes()==original.read_bytes()
     notification_switches=[row for row in switch_rows if row.get('key')=='NotificationGlassEnabled']
     assert len(notification_switches)==1 and notification_switches[0]['default'] is False
     assert notification_switches[0]['defaults']=='com.ning.notificationplatterglass'

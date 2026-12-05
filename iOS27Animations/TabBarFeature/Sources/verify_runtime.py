@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Read-only source/namespace checks, NOT an iOS runtime or Swift typecheck."""
+import hashlib
+import json
+import re
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+FEATURE = HERE.parent
+host = (HERE / "Host.m").read_text()
+bridge = (HERE / "Bridge.swift").read_text()
+integration = (HERE / "TabBarIntegration.m").read_text()
+header = (HERE / "TabBarIntegration.h").read_text()
+checks = 0
+
+
+def check(condition, label):
+    global checks
+    if not condition:
+        raise SystemExit("FAIL: " + label)
+    checks += 1
+    print("PASS: " + label)
+
+
+manifest = json.loads((FEATURE / "source-manifest.json").read_text())["files"]
+actual = {
+    str(p.relative_to(FEATURE / "Upstream")): hashlib.sha256(p.read_bytes()).hexdigest()
+    for p in (FEATURE / "Upstream").rglob("*") if p.is_file()
+}
+check(actual == manifest and len(actual) == 60, "60 upstream files match exact SHA-256 manifest")
+for name in ["NativeGeometry.h", "TabPresentation.swift"]:
+    check((HERE / name).read_bytes() == (FEATURE / "Upstream" / "Sources" / name).read_bytes(),
+          name + " remains byte-identical to 0.5")
+check(sum(p.read_text().count("__attribute__((constructor))") for p in HERE.glob("*.m")) == 1,
+      "exactly one runtime constructor")
+check("NGStart" not in host and "dispatch_once(&once" in host,
+      "old constructor removed; hook installer is dispatch_once")
+check("if (NGOrigHit) return YES;" in host and "if (*original ||" in host,
+      "hit and void hook original IMPs are idempotent")
+check("objc_lookUpClass(\"NGSystemTabsBridge\")" in integration,
+      "standalone conflict literal remains unprefixed")
+check("_dyld_register_func_for_add_image(I27TBImageAdded)" in integration and
+      "I27TBRestoreOwnedUI();" in integration, "late image conflict detection restores owned UI")
+check("I27TBEnabled = ATOMIC_VAR_INIT(false)" in integration,
+      "independent default OFF")
+read = integration.split("static BOOL I27TBReadEnabled(void) {", 1)[1].split("\n}", 1)[0]
+check("BOOL enabled = NO;" in read and "CG27TBAcquireReadAccess();" in read and
+      "CG27TBReadSnapshot(&enabled)" in read and "CFPreferencesCopyAppValue(" not in read,
+      "runtime reads only exact-file snapshot after acquiring access")
+check("CFPreferencesCopyAppValue(" not in integration and
+      '#import "../../../shared/TabBarConfiguration.h"' in integration,
+      "shared snapshot header imported; no runtime preferences fallback")
+check("CG27TBChanged" in integration and "CG27TBKey" not in host,
+      "shared Darwin notification; no general Enabled dependency")
+check("com.tencent.wetype" in integration and 'isEqualToString:@"app"' in integration and
+      "NSExtension" in integration and "iOS 16.0" in integration and
+      "UIUserInterfaceIdiomPhone" in integration and "com.apple.springboard" in integration,
+      "iPhone/iOS16 main-app filter excludes keyboards/extensions/SpringBoard")
+check('static func detachAll()' in bridge and 'static func refreshVisible()' in bridge,
+      "ObjC-callable immediate detach and finite discovery entry points")
+check("maxNodes = 4096" in bridge and "maxDepth = 48" in bridge and
+      "maxWindows = 32" in bridge and "maxScenes = 16" in bridge and
+      "{0.0, 0.20, 0.60}" in integration, "bounded window scan and three finite enable passes")
+update = bridge.split("@objc(update:) static func update", 1)[1]
+check(update.index("I27TBIsEnabled()") < update.index("ngHostIsInteracting"),
+      "update gates before interaction preservation")
+check("originalNativeMask = bar.layer.mask" in bridge and
+      "bar.layer.mask === nativeMask" in bridge and
+      "bar.layer.mask = originalNativeMask" in bridge and
+      "bar.layer.mask = nil" not in bridge,
+      "first native mask snapshot restored only if our mask is still current")
+check("relinquished.contains(bar)" in bridge and
+      "if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }" not in bridge,
+      "foreign replacement mask is not overwritten/reclaimed")
+check("fallbackWork?.cancel()" in bridge and "activationWork?.cancel()" in bridge and
+      "timer?.invalidate()" in bridge and "presentationLink?.invalidate()" in bridge and
+      "glass.ngActivateNative = nil" in bridge,
+      "state teardown cancels timers, display link and pending activation/fallback callbacks")
+check("I27TBReconcileAfterCapture();" in host and
+      "I27TBDeferUntilCaptureEnds()" in bridge and "I27TBNeedsCaptureReconcile" in integration,
+      "capture defers native restoration/new attachment until capture unwinds")
+check("TabBarResources.bundle" in host and "TheseusSystemTabsResources.bundle" not in host and
+      "Library/Application Support/iOS27Animations/" in host and
+      'dlsym(RTLD_DEFAULT, "jbroot")' in host and '@"/var/jb"' in host,
+      "integrated resource path with rootless/roothide/own-image candidates")
+for filename, source in [("Host.m", host), ("TabBarIntegration.m", integration)]:
+    definitions = list(re.finditer(r"^static [^\n=;]+?\b(\w+)\([^;{}]*\)\s*\{", source, re.M))
+    for match in definitions:
+        declaration = re.search(r"\b" + re.escape(match.group(1)) + r"\([^;{}]*\)\s*;", source[:match.start()])
+        check(declaration is not None, filename + " forward declaration: " + match.group(1))
+check(all("I27TB" + name in header for name in ["IsEnabled", "CanInstallHooks", "InstallHostHooks"]),
+      "public integration functions use private I27TB prefix")
+print("\n%d source checks passed. No linking/build/injection/runtime execution performed." % checks)

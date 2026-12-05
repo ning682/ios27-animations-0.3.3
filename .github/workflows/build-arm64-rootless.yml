@@ -1,4 +1,4 @@
-name: iOS 27 Animations 0.3.25 rootless arm64
+name: iOS 27 Animations 0.3.26 rootless arm64
 on:
   workflow_dispatch:
   workflow_call:
@@ -15,11 +15,12 @@ jobs:
           python3 tools/prepare-arm64-rootless.py "$RUNNER_TEMP/ios27-rootless"
           cd "$RUNNER_TEMP/ios27-rootless"
           python3 tools/merge-settings-groups.py
+          python3 iOS27Animations/TabBarFeature/tools/prepare_sources.py
       - name: Validate rootless source and settings
         env:
           PACKAGE_SCHEME: rootless
           PACKAGE_ARCH: iphoneos-arm64
-          PACKAGE_VERSION: 0.3.25
+          PACKAGE_VERSION: 0.3.26
         run: |
           cd "$RUNNER_TEMP/ios27-rootless"
           python3 tests/check-localization.py
@@ -33,6 +34,11 @@ jobs:
           python3 tests/keyboardglass_test_global_preferences.py
           python3 tests/keyboardglass_test_settings_cache.py
           python3 tests/check-slider-captions.py
+          python3 iOS27Animations/TabBarFeature/tools/check_source.py
+          python3 iOS27Animations/TabBarFeature/Sources/verify_runtime.py
+          python3 tests/check-tabbar-configuration.py
+          cc -std=c11 -O2 -Wall -Wextra -Werror iOS27Animations/TabBarFeature/Upstream/tests/test_native_geometry.c -lm -o "$RUNNER_TEMP/tabbar-geometry"
+          "$RUNNER_TEMP/tabbar-geometry"
           python3 tests/notificationglass/check_integration.py
           cc -std=c11 -Wall -Wextra -Werror tests/notificationglass/stack_geometry.c -lm -o "$RUNNER_TEMP/notification-glass-stack"
           "$RUNNER_TEMP/notification-glass-stack"
@@ -61,8 +67,10 @@ jobs:
             if [ "$attempt" = 4 ]; then exit 1; fi
             sleep $((attempt * 20))
           done
-      - name: Compile integrated Theseus shader resource
-        run: python3 tools/prepare-switch-resources.py "$RUNNER_TEMP/switch-resources"
+      - name: Compile integrated Theseus shader resources
+        run: |
+          python3 tools/prepare-switch-resources.py "$RUNNER_TEMP/switch-resources"
+          python3 iOS27Animations/TabBarFeature/tools/prepare_resources.py --output "$RUNNER_TEMP/tabbar-resources/TabBarResources.bundle"
       - name: Build rootless arm64 package
         env:
           THEOS: ${{ runner.temp }}/theos
@@ -77,6 +85,7 @@ jobs:
           RESOURCE_ROOT="$STAGE_ROOT/Library/Application Support/iOS27Animations"
           mkdir -p "$RESOURCE_ROOT" "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/Theseus"
           cp -R "$RUNNER_TEMP/switch-resources/TheseusSwitchResources.bundle" "$RESOURCE_ROOT/"
+          cp -R "$RUNNER_TEMP/tabbar-resources/TabBarResources.bundle" "$RESOURCE_ROOT/"
           cp iOS27Animations/SwitchFeature/LICENSE-Theseus "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/Theseus/LICENSE"
           cp iOS27Animations/SwitchFeature/NOTICE-Theseus "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/Theseus/NOTICE"
           cp iOS27Animations/SwitchFeature/Vendor/manifest.json "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/Theseus/vendor-manifest.json"
@@ -87,7 +96,7 @@ jobs:
           strip -x "$PREFS_BIN"
           codesign --force --deep --sign - "$STAGE"
           codesign --force --sign - "$DYLIB"
-          make -C iOS27Animations before-package internal-package after-package PACKAGE_VERSION='0.3.25' TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
+          make -C iOS27Animations before-package internal-package after-package PACKAGE_VERSION='0.3.26' TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
       - name: Verify rootless arm64 package and signatures
         env:
           PACKAGE_ARCH: arm64
@@ -104,7 +113,7 @@ jobs:
       - name: Upload arm64 package and verification
         uses: actions/upload-artifact@v4
         with:
-          name: iOS27Animations-0.3.25-universal-rootless
+          name: iOS27Animations-0.3.26-universal-rootless
           path: |
             ${{ runner.temp }}/ios27-rootless/iOS27Animations/packages/*.deb
             ${{ runner.temp }}/ios27-rootless/iOS27Animations/packages/*.json

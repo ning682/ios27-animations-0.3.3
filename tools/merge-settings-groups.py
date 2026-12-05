@@ -13,18 +13,22 @@ def save(path, data):
 rp, main = load('Root')
 rows = main['items']
 # Card 1: master enable plus animation settings entry.
-# Card 2: the liquid switch remains independent.
-# Card 3: keyboard-glass master switch and its settings entry.
-enabled = next(x for x in rows if x.get('key') == 'Enabled')
-liquid = next(x for x in rows if x.get('key') == 'LiquidSwitchEnabled')
+# Card 2: the liquid switch occupies its own card.
+# Card 3: the liquid tab bar occupies a separate, immediately following card.
+# Later cards retain their existing relative order.
+enabled = dict(next(x for x in rows if x.get('key') == 'Enabled'), label='启用27动画')
+liquid = dict(next(x for x in rows if x.get('key') == 'LiquidSwitchEnabled'), label='启用液态开关')
 app = next(x for x in rows if x.get('plist') == 'AppAnimations')
 keyboard = next(x for x in rows if x.get('plist') == 'KeyboardGlass')
+tabbar_toggle = {'cell':'PSSwitchCell','label':'启用液态底栏','key':'TabBarEnabled',
+                 'defaults':'com.ning.ios2627anims','default':False,
+                 'PostNotification':'com.ning.ios2627anims/changed'}
 banner_toggle = {'cell':'PSSwitchCell','label':'启用通知横幅动画','key':'BannerAnimationEnabled',
                  'defaults':'com.ning.ios2627anims','default':False,
                  'PostNotification':'com.ning.ios2627anims/changed'}
 banner_link = {'cell':'PSLinkCell','detail':'CG27PageController','isController':True,
                'label':'通知横幅动画','plist':'BannerAnimation'}
-kg_toggle = {'cell':'PSSwitchCell','label':'Enabled','key':'KeyboardGlassEnabled',
+kg_toggle = {'cell':'PSSwitchCell','label':'启用键盘光影','key':'KeyboardGlassEnabled',
              'defaults':'com.ning.keyboardglass','default':True,
              'PostNotification':'com.ning.keyboardglass/ReloadPrefs'}
 notification_glass_toggle = {'cell':'PSSwitchCell','label':'启用通知卡片玻璃','key':'NotificationGlassEnabled',
@@ -35,9 +39,10 @@ notification_glass_link = {'cell':'PSLinkCell','detail':'CG27PageController','is
 main['items'] = [
     {'cell':'PSGroupCell'}, enabled, app,
     {'cell':'PSGroupCell'}, liquid,
+    {'cell':'PSGroupCell'}, tabbar_toggle,
     {'cell':'PSGroupCell'}, banner_toggle, banner_link,
-    {'cell':'PSGroupCell'}, kg_toggle, keyboard,
     {'cell':'PSGroupCell'}, notification_glass_toggle, notification_glass_link,
+    {'cell':'PSGroupCell'}, kg_toggle, keyboard,
     {'cell':'PSGroupCell'},
     next(x for x in rows if x.get('action') == 'resetSettings'),
     next(x for x in rows if x.get('action') == 'respring'),

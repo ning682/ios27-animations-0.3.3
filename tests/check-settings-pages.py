@@ -5,7 +5,29 @@ root=pathlib.Path(__file__).resolve().parents[1]
 res=root/'iOS27Animations/Prefs/Resources'
 fixture=json.loads((root/'tests/fixtures/settings-before-submenus.json').read_text())
 pages={name:plistlib.loads((res/(name+'.plist')).read_bytes()) for name in ('Root','AppAnimations','NotificationCenter','Advanced','KeyboardGlass','BannerAnimation','NotificationGlass')}
-main=pages['Root']['items']
+main_all=pages['Root']['items']
+cards=[]
+for row in main_all:
+    if row.get('cell')=='PSGroupCell':
+        cards.append([])
+    else:
+        assert cards, 'row outside card'
+        cards[-1].append(row)
+assert [[r.get('key') or r.get('plist') or r.get('action') for r in card] for card in cards]==[
+    ['Enabled','AppAnimations'], ['LiquidSwitchEnabled'], ['TabBarEnabled'],
+    ['BannerAnimationEnabled','BannerAnimation'],
+    ['NotificationGlassEnabled','NotificationGlass'],
+    ['KeyboardGlassEnabled','KeyboardGlass'], ['resetSettings','respring']
+], 'card order or independent liquid cards changed'
+assert cards[2]==[{'cell':'PSSwitchCell','label':'启用液态底栏','key':'TabBarEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'}]
+assert cards[0][0]['label']=='启用27动画'
+assert cards[1][0]['label']=='启用液态开关'
+assert cards[5][0]['label']=='启用键盘光影'
+# Compare the established controls after removing only the new tab-bar card.
+main=[]
+for index,card in enumerate(cards):
+    if index!=2:
+        main.extend([{'cell':'PSGroupCell'},*card])
 assert main[0]=={'cell':'PSGroupCell'}
 assert main[1]['key']=='Enabled' and main[2]['plist']=='AppAnimations'
 assert main[3]=={'cell':'PSGroupCell'} and main[4]['key']=='LiquidSwitchEnabled'
@@ -13,15 +35,15 @@ assert main[5]=={'cell':'PSGroupCell'}
 assert main[6]['key']=='BannerAnimationEnabled' and main[6]['default'] is False
 assert main[7]=={'cell':'PSLinkCell','detail':'CG27PageController','isController':True,'label':'通知横幅动画','plist':'BannerAnimation'}
 assert main[8]=={'cell':'PSGroupCell'}
-assert main[9]['key']=='KeyboardGlassEnabled' and main[9]['label']=='Enabled' and main[9]['default'] is True
-assert main[10]['cell']=='PSLinkCell' and main[10]['plist']=='KeyboardGlass'
+assert main[9]['key']=='NotificationGlassEnabled' and main[9]['default'] is False
+assert main[9]['defaults']=='com.ning.notificationplatterglass'
+assert main[10]=={'cell':'PSLinkCell','detail':'CG27PageController','isController':True,'label':'通知卡片玻璃','plist':'NotificationGlass'}
 assert main[11]=={'cell':'PSGroupCell'}
-assert main[12]['key']=='NotificationGlassEnabled' and main[12]['default'] is False
-assert main[12]['defaults']=='com.ning.notificationplatterglass'
-assert main[13]=={'cell':'PSLinkCell','detail':'CG27PageController','isController':True,'label':'通知卡片玻璃','plist':'NotificationGlass'}
+assert main[12]['key']=='KeyboardGlassEnabled' and main[12]['label']=='启用键盘光影' and main[12]['default'] is True
+assert main[13]['cell']=='PSLinkCell' and main[13]['plist']=='KeyboardGlass'
 assert main[14:]==[{'cell':'PSGroupCell'}, {'action':'resetSettings','cell':'PSButtonCell','label':'Reset settings'}, {'action':'respring','cell':'PSButtonCell','label':'Respring'}]
 links=[x for x in main if x.get('cell')=='PSLinkCell']
-assert [(x['label'],x['plist']) for x in links]==[('ios27动画','AppAnimations'),('通知横幅动画','BannerAnimation'),('Keyboard edge glow','KeyboardGlass'),('通知卡片玻璃','NotificationGlass')]
+assert [(x['label'],x['plist']) for x in links]==[('ios27动画','AppAnimations'),('通知横幅动画','BannerAnimation'),('通知卡片玻璃','NotificationGlass'),('Keyboard edge glow','KeyboardGlass')]
 assert [x['key'] for x in pages['BannerAnimation']['items'] if 'key' in x]==['BannerElasticity','BannerTransitionScale','BannerDwellScale']
 app_rows=pages['AppAnimations']['items']
 assert not any(x.get('cell')=='PSLinkCell' for x in app_rows), 'nested third-level links remain'
@@ -76,11 +98,14 @@ assert not (root/'iOS27Animations/Prefs/Resources/KeyboardGlassEntry.plist').exi
 assert not list((root/'iOS27Animations/Prefs').glob('KeyboardGlass*.dylib'))
 
 expected={'AppAnimations':['AppAnimations','OpenSpeed','CloseSpeed','IconFlyIn','ClearSheet','Intensity','GestureBounce','FlyStrength','GlobalSlow']}
-controls={x['key']:x for name,page in pages.items() if name not in ('KeyboardGlass','BannerAnimation','NotificationGlass') for x in page['items'] if 'key' in x and x['key'] not in ('KeyboardGlassEnabled','BannerAnimationEnabled','NotificationGlassEnabled')}
+controls={x['key']:x for name,page in pages.items() if name not in ('KeyboardGlass','BannerAnimation','NotificationGlass') for x in page['items'] if 'key' in x and x['key'] not in ('KeyboardGlassEnabled','BannerAnimationEnabled','NotificationGlassEnabled','TabBarEnabled')}
 legacy_controls={key:dict(value) for key,value in fixture['controls'].items()}
 for value in legacy_controls.values():
     value['defaults']='com.ning.ios2627anims'
     value['PostNotification']='com.ning.ios2627anims/changed'
+# These two visible labels were explicitly renamed; all preference semantics stay fixed.
+legacy_controls['Enabled']['label']='启用27动画'
+legacy_controls['LiquidSwitchEnabled']['label']='启用液态开关'
 assert controls==legacy_controls, 'preference controls, defaults, domains or ranges changed'
 assert {x['key'] for x in pages['BannerAnimation']['items'] if 'key' in x}=={'BannerElasticity','BannerTransitionScale','BannerDwellScale'}
 for name,keys in expected.items():
@@ -123,6 +148,7 @@ removed={
 appearance_changed={
     'CG27PageController - (NSArray *)specifiers',
     'CG27PageController - (void)viewDidLoad',
+    'CG27PageController - (void)viewWillAppear:(BOOL)animated',
     'CG27PageController - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath',
     'CG27RootListController - (void)viewDidLoad',
 }

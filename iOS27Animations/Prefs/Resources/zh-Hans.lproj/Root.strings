@@ -25,7 +25,11 @@
 "Open GitHub" = "打开 GitHub";
 "Open channel" = "打开频道";
 "If you like the tweak, star it on GitHub and join the Telegram channel." = "喜欢这个插件的话，欢迎在 GitHub 点赞并加入 Telegram 频道。";
-"Liquid switch" = "液态开关";
+"Liquid switch" = "启用液态开关";
+"启用27动画" = "启用27动画";
+"启用液态开关" = "启用液态开关";
+"启用键盘光影" = "启用键盘光影";
+"启用液态底栏" = "启用液态底栏";
 "启用通知横幅动画" = "启用通知横幅动画";
 "通知横幅动画" = "通知横幅动画";
 

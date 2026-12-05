@@ -43,6 +43,7 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     profile_expectations = {
         "iOS27Animations_SwitchReadConfig.plist": "/var/mobile/Library/Accessibility/iOS27Animations-switch.plist",
         "KeyboardGlass_ReadConfig.plist": "/var/mobile/Library/Accessibility/KeyboardGlass-preferences.plist",
+        "TabBar_ReadConfig.plist": "/var/mobile/Library/Accessibility/iOS27Animations-tabbar.plist",
     }
     for name, allowed in profile_expectations.items():
         profile = dest / "var/jb/Library/libSandy" / name
@@ -64,7 +65,23 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     entry = plistlib.loads((dest / "var/jb/Library/PreferenceLoader/Preferences/iOS2627AnimsPrefs.plist").read_bytes())["entry"]
     assert entry["label"] == "iOS 27 动画" and entry["icon"] == "icon.png" and entry["isController"] is True
     rows = plistlib.loads((prefs / "Root.plist").read_bytes())["items"]
-    assert rows[6]['key']=='BannerAnimationEnabled' and rows[7]['plist']=='BannerAnimation'
+    assert rows[6]['key']=='TabBarEnabled' and rows[6]['default'] is False
+    assert rows[8]['key']=='BannerAnimationEnabled' and rows[9]['plist']=='BannerAnimation'
+    assert rows[11]['key']=='NotificationGlassEnabled'
+    assert rows[14]['key']=='KeyboardGlassEnabled' and rows[14]['label']=='启用键盘光影'
+    assert rows[1]['label']=='启用27动画' and rows[4]['label']=='启用液态开关'
+    assert rows[5]==rows[7]=={'cell':'PSGroupCell'}
+    assert rows==plistlib.loads((root/'iOS27Animations/Prefs/Resources/Root.plist').read_bytes())['items']
+    tabbar_resource=dest/'var/jb/Library/Application Support/iOS27Animations/TabBarResources.bundle'
+    assert (tabbar_resource/'default.metallib').read_bytes().startswith(b'MTLB')
+    tabbar_info=plistlib.loads((tabbar_resource/'Info.plist').read_bytes())
+    assert tabbar_info['CFBundleVersion']=='0.5' and tabbar_info['CFBundleIdentifier']=='com.ning.ios2627anims.tabbarresources'
+    receipt=json.loads((tabbar_resource/'resource-build-manifest.json').read_text())
+    for name,digest in receipt['outputs'].items():
+        assert hashlib.sha256((tabbar_resource/name).read_bytes()).hexdigest()==digest
+    assert receipt['original_shader_unchanged'] is True
+    for name in ('LICENSE','NOTICE'):
+        assert (tabbar_resource/name).read_bytes()==(root/'iOS27Animations/TabBarFeature/Upstream/Vendor/Theseus'/name).read_bytes()
     banner_rows = plistlib.loads((prefs / "BannerAnimation.plist").read_bytes())["items"]
     assert [x["key"] for x in banner_rows if "key" in x] == ["BannerElasticity", "BannerTransitionScale", "BannerDwellScale"]
     assert (prefs / "zh-Hans.lproj" / "BannerAnimation.strings").is_file()

@@ -1,5 +1,14 @@
 # iOS 27 Animations + Liquid Switch
 
+## 0.3.26: complete 27TabBar 0.5 source integration
+
+- The exact 60-file `ning682/27TabBar` 0.5 source snapshot (`dd44125471c450cb0d6af4794ca09c45e30c42c0`) is retained under `TabBarFeature/Upstream`; the original stage transforms and full vendor Swift/Metal sources are preserved. `TabBarFeature/Generated` is reproducible and private-namespaced, and compiles into the same `iOS2627Anims.dylib`, not a second tweak or prebuilt payload.
+- Liquid Switch and Liquid Tab Bar occupy **separate adjacent cards**. Final home order: animation, Liquid Switch, Liquid Tab Bar, banner animation, notification card glass, keyboard glow, reset/respring. The three renamed switches are `启用27动画`, `启用液态开关`, `启用键盘光影`.
+- `启用液态底栏` is independent and off by default. Settings atomically publishes an exact-file snapshot; app consumers read it using the dedicated libSandy read-only profile, not another sandbox's CFPreferences domain. The animation master does not control it. No new tuning controls are added.
+- The integrated bar runs only in eligible iPhone main apps on iOS 16+, not SpringBoard, app extensions or keyboard apps. Disabling removes owned glass and restores owned native masks; foreign replacement masks are not overwritten. Original standalone `NGSystemTabsBridge` detection permanently disables this integrated module for that process, including late library loading.
+- `TabBarResources.bundle` independently compiles the original 0.5 shader. Liquid Switch keeps its existing shader and resources. Original upstream files, licenses and independent 27TabBar repository/0.3 fallback remain unchanged.
+- Native Foundation tests cover saved preference/snapshot production and consumer round-trips; source/namespace/geometry checks and CI compilation do not establish real-device appearance, interaction or hot-toggle behavior. No installation, injection, SpringBoard restart or software-source publication is automatic.
+
 Анимации iOS 27 для iOS 15–16 (rootless и rootful, arm64/arm64e): открытие и закрытие приложений с эффектом джина, разлёт иконок при закрытии шторки.
 
 <p>
@@ -24,14 +33,14 @@
 - `iOS27Animations/BannerFeature/tests` exercises production motion, reference geometry, compact-line state and clock parsing. These tests are static/native C coverage, not UIKit or device validation.
 - The upstream attribution and non-commercial notice are retained in `BannerFeature/NOTICE.md` and `BannerFeature/LICENSE-CC-BY-NC-4.0.txt`.
 
-## Notification card glass source integration (0.3.25, not built)
+## Notification card glass source integration (0.3.25 baseline)
 
 - The complete NotificationPlatterGlass 0.2.3 source is integrated into the existing `iOS2627Anims.dylib`; no second tweak library, prebuilt payload or separate dependency package is bundled. Original source: `ning682/NotificationPlatterGlass` commit `4ce3b2e288456b3af8c9e23757aa8e2bbb65c12e`.
 - Settings has an independent **通知卡片玻璃** switch (off by default) and a detail page containing all original material/blur/edge controls. Its original preference domain is retained. This feature does not depend on the animation, keyboard or Liquid Switch master controls.
 - The notification module is limited to SpringBoard on iOS 17+. Other processes and older systems keep their original behavior. It preserves the 0.2.3 renderer and exact-pixel optimization; integration adds lifecycle gating, safe restoration and a separate Objective-C namespace.
 - If the standalone notification-card plugin is loaded, the integrated module stays inactive to avoid double handling. Disable/remove the standalone plugin and reload SpringBoard manually before using the merged module; the package does not forcibly uninstall it.
 - All 19 native slider instances in the settings resources now have a separate localized caption immediately above them. Regenerating settings preserves these captions without duplication.
-- This section describes source changes only. No 0.3.25 package has been built, installed, injected or published; device appearance and combined banner-animation behavior remain to be tested.
+- The 0.3.25 baseline passed its authorized dual-architecture CI build. It has not been automatically installed, injected or published; device appearance and combined banner-animation behavior remain to be tested.
 
 ## Keyboard Glass 0.3.24 corner persistence
 

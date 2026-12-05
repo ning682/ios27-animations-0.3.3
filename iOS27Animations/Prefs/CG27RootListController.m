@@ -1,6 +1,7 @@
 #import <Preferences/PSListController.h>
 #import <Preferences/PSSpecifier.h>
 #import "../../shared/LiquidSwitchConfiguration.h"
+#import "../../shared/TabBarConfiguration.h"
 #import "../KeyboardGlass/GlassPreferences.h"
 #import "CG27PageController.h"
 #include <spawn.h>
@@ -69,6 +70,18 @@ static void CG27ApplySliderTint(UIView *view) {
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     [super setPreferenceValue:value specifier:specifier];
     NSString *key=[specifier propertyForKey:@"key"];
+    if ([key isEqualToString:@"TabBarEnabled"] &&
+        [[specifier propertyForKey:@"defaults"] isEqualToString:CG27TBDomain]) {
+        BOOL enabled = NO;
+        if (!CG27TBDecodeBoolean(value, &enabled)) return;
+        CFPreferencesSetAppValue((__bridge CFStringRef)CG27TBKey,
+            enabled ? kCFBooleanTrue : kCFBooleanFalse, (__bridge CFStringRef)CG27TBDomain);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)CG27TBDomain);
+        NSError *error = nil;
+        if (!CG27TBPublishValue(enabled, &error))
+            NSLog(@"[iOS27TabBar] Settings publish failed: %@:%ld", error.domain, (long)error.code);
+        return;
+    }
     if ([[specifier propertyForKey:@"defaults"] isEqualToString:kCG27NotificationGlassDomain]) {
         // Explicitly flush the saved value before SpringBoard handles the change.
         CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value,
@@ -103,6 +116,9 @@ static void CG27ApplySliderTint(UIView *view) {
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     CG27PublishLiquidSwitchPreference();
+    NSError *tabBarError = nil;
+    if (!CG27TBPublishSavedPreference(&tabBarError))
+        NSLog(@"[iOS27TabBar] Settings refresh publish failed: %@:%ld", tabBarError.domain, (long)tabBarError.code);
     self.navigationController.navigationBar.tintColor = CG27Tint();
 }
 
@@ -164,6 +180,9 @@ static void CG27ApplySliderTint(UIView *view) {
         CFRelease(stored);
     }
     CFPreferencesAppSynchronize(domain);
+    NSError *tabBarError = nil;
+    if (!CG27TBPublishValue(NO, &tabBarError))
+        NSLog(@"[iOS27TabBar] Reset publish failed: %@:%ld", tabBarError.domain, (long)tabBarError.code);
     // Reset only this module's six known keys; leave any standalone-only data intact.
     for (NSString *key in @[@"NotificationGlassEnabled", @"BlurStyleIndex", @"BlurIntensityPercent",
                             @"BlurOpacityPercent", @"EdgeBrightnessPercent", @"EdgeThicknessPercent"])
