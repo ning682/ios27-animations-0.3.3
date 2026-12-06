@@ -392,6 +392,7 @@ public class TheseusView: UIView {
         )
         renderer?.hostView = self
         renderer?.configuration = configuration
+        renderer?.usesNonblockingDrawableAcquisition = Bundle.main.bundleIdentifier == "com.apple.Preferences"
         renderer?.continuousUpdate = continuousUpdate
         renderer?.onPresent = onPresent
         renderer?.willCapture = captureWillBegin

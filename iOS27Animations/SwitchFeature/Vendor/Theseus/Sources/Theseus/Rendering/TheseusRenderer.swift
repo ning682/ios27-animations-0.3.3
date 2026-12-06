@@ -37,6 +37,21 @@ final class TheseusRenderer: NSObject {
     private var displayLink: DisplayLinkDriver.Link?
     private var lastRenderedDisplayTimestamp: CFTimeInterval?
     private(set) var isRendering: Bool = false
+    // Preferences navigation must never wait on Core Animation's drawable pool.
+    // UIKit capture and command encoding stay on main; only drawable acquisition
+    // is prefetched on this serial queue. At most one drawable/request is retained.
+    private let drawableAcquisitionQueue = DispatchQueue(label: "com.theseus.switch.drawable", qos: .userInitiated)
+    private var drawableAcquisitionEpoch: UInt64 = 0
+    private var drawableAcquisitionPending = false
+    private var prefetchedDrawable: CAMetalDrawable?
+    var usesNonblockingDrawableAcquisition = false {
+        didSet {
+            guard usesNonblockingDrawableAcquisition != oldValue else { return }
+            metalLayer?.presentsWithTransaction = continuousUpdate && !usesNonblockingDrawableAcquisition
+            if usesNonblockingDrawableAcquisition { metalLayer?.allowsNextDrawableTimeout = true }
+            invalidatePrefetchedDrawable()
+        }
+    }
     private static let idleCacheGrace: TimeInterval = 3
     private var idleCleanup: DispatchWorkItem?
     private var idleCleanupGeneration: UInt64 = 0
@@ -76,7 +91,7 @@ final class TheseusRenderer: NSObject {
             if continuousUpdate != oldValue {
                 // Drags need the full display rate, or the refracted content steps behind the lens.
                 updateDisplayLinkFrameRate()
-                metalLayer?.presentsWithTransaction = continuousUpdate
+                metalLayer?.presentsWithTransaction = continuousUpdate && !usesNonblockingDrawableAcquisition
             }
         }
     }
@@ -173,9 +188,58 @@ final class TheseusRenderer: NSObject {
         markAllFramesCompleted()
     }
 
+    private func invalidatePrefetchedDrawable() {
+        drawableAcquisitionEpoch &+= 1
+        prefetchedDrawable = nil
+    }
+
+    /// The potentially blocking CAMetalLayer call runs off-main. Completion and
+    /// all renderer state remain main-thread-owned; stale layer/epoch results drop.
+    private func requestPrefetchedDrawable(for layer: CAMetalLayer) {
+        guard usesNonblockingDrawableAcquisition, isRendering,
+              !drawableAcquisitionPending, prefetchedDrawable == nil,
+              layer.drawableSize.width > 0, layer.drawableSize.height > 0 else { return }
+        drawableAcquisitionPending = true
+        let epoch = drawableAcquisitionEpoch
+        drawableAcquisitionQueue.async { [weak self, weak layer] in
+            let drawable = autoreleasepool { layer?.nextDrawable() }
+            DispatchQueue.main.async { [weak self, weak layer] in
+                guard let self else { return }
+                self.drawableAcquisitionPending = false
+                guard self.drawableAcquisitionEpoch == epoch, self.isRendering,
+                      let layer, self.metalLayer === layer else { return }
+                guard let drawable,
+                      abs(CGFloat(drawable.texture.width) - layer.drawableSize.width) < 0.5,
+                      abs(CGFloat(drawable.texture.height) - layer.drawableSize.height) < 0.5 else {
+                    self.needsRender = true
+                    return
+                }
+                self.prefetchedDrawable = drawable
+                self.needsRender = true
+            }
+        }
+    }
+
+    private func takePrefetchedDrawable(for layer: CAMetalLayer) -> CAMetalDrawable? {
+        guard usesNonblockingDrawableAcquisition else { return layer.nextDrawable() }
+        guard let drawable = prefetchedDrawable else {
+            requestPrefetchedDrawable(for: layer)
+            return nil
+        }
+        prefetchedDrawable = nil
+        guard abs(CGFloat(drawable.texture.width) - layer.drawableSize.width) < 0.5,
+              abs(CGFloat(drawable.texture.height) - layer.drawableSize.height) < 0.5 else {
+            requestPrefetchedDrawable(for: layer)
+            return nil
+        }
+        requestPrefetchedDrawable(for: layer)
+        return drawable
+    }
+
     func stopRendering(scheduleCleanup: Bool = true) {
         guard isRendering else { return }
 
+        invalidatePrefetchedDrawable()
         isShuttingDown = true
 
         displayLink?.isPaused = true
@@ -310,7 +374,7 @@ final class TheseusRenderer: NSObject {
         guard framesInFlight < Self.maxFramesInFlight else { return }
 
         guard let metalLayer = metalLayer,
-              let drawable = metalLayer.nextDrawable() else {
+              let drawable = takePrefetchedDrawable(for: metalLayer) else {
             return
         }
 

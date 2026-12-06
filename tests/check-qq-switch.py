@@ -26,6 +26,10 @@ for rel, sha in baseline['unchanged'].items():
                             b'        toggle.isolatesCaptureHierarchy = Bundle.main.bundleIdentifier == "com.apple.Preferences"\n')
         assert data.count(hierarchy_opt_in) == 1
         data = data.replace(hierarchy_opt_in, b'')
+    if rel == 'iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Core/TheseusView.swift':
+        prefs_renderer_opt_in = b'        renderer?.usesNonblockingDrawableAcquisition = Bundle.main.bundleIdentifier == "com.apple.Preferences"\n'
+        assert data.count(prefs_renderer_opt_in) == 1
+        data = data.replace(prefs_renderer_opt_in, b'')
     assert hashlib.sha256(data).hexdigest() == sha, ('baseline changed', rel)
 # Remove ONLY the new early QQ returns. Non-QQ/Clock runtime is then byte-identical.
 core = (f/'src/NGSwitch.m').read_text()

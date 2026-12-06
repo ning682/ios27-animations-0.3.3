@@ -6,8 +6,8 @@
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/TheseusRenderer.swift": {
     "upstream_sha256": "cba7c8ff8ef15c2db1b2230980f0bd07a7e9eda45cf482765cd7eb23a7a505fa",
-    "reason": "Nonblocking drain registers Metal completion before commit and uses a captured completion watermark across stop/start; original shaders, capture resolution and motion formulas unchanged.",
-    "patched_sha256": "1419c48d43e4256b937ef170907ba01c0e53337ba7723659c5de1c9ab5a4185f"
+    "reason": "Register Metal drain completion before commit and use a captured stop watermark. Preferences alone asynchronously prefetches one CAMetalDrawable off-main, drops stale layer/epoch results, skips when none is ready, enables drawable timeout, and never transaction-presents or waits for scheduling. UIKit capture, shaders, resolution, parameters and spring curves remain unchanged.",
+    "patched_sha256": "629fcc3192c754693432f55fd6b1f090d9ea3b95308ea21b98ca94893c1815b8"
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/BackgroundCaptureDraw.swift": {
     "upstream_sha256": "adc48d72a6dd63fca5285e19b6d575a540254c3a756e1d9735b885b8f3614465",
@@ -16,8 +16,8 @@
   },
   "Vendor/Theseus/Sources/Theseus/Core/TheseusView.swift": {
     "upstream_sha256": "569124416f8adbc03375062573d27d3d11335868d675f8222234efd47129ac24",
-    "reason": "Skip redundant sourceView identity assignments so unchanged captures keep their GPU resource caches.",
-    "patched_sha256": "569124416f8adbc03375062573d27d3d11335868d675f8222234efd47129ac24"
+    "reason": "Keep original source/capture and pixels for all hosts; select the new asynchronous drawable acquisition exclusively for com.apple.Preferences.",
+    "patched_sha256": "c4b99ecb45b13cb6c1c296b3d3e48ad1f96d154c512c7eb12b33e35f48e9f2a0"
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/ViewLayerCapture.swift": {
     "upstream_sha256": "137489e6e8bc6a12779e797a39b70d89f8efc11b6b78b8f7c890ee16c3e4ec38",
