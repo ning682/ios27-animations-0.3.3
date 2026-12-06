@@ -143,10 +143,11 @@ func runScene(dark: Bool) {{
     ctx.strokePath()
     ctx.restoreGState()
 
-    // Check 1a: interior leak across sharp text stripes (px x=30..135, y=38..76)
+    // Check 1a: interior leak across sharp text stripes, strictly inside the
+    // straight capsule body (left semicircle ends at x=(8+32)*1.5=60px; rim at y=30px).
     var minTL = 255.0, maxTL = 0.0
-    for y in 38..<76 {{
-        for x in 30..<135 {{
+    for y in 38..<78 {{
+        for x in 65..<160 {{
             let px = pixelBGRA(raw, bpr: bpr, x: x, y: y)
             let l = 0.2126 * px.r + 0.7152 * px.g + 0.0722 * px.b
             minTL = min(minTL, l)
@@ -156,10 +157,10 @@ func runScene(dark: Bool) {{
     let textSpread = maxTL - minTL
     precondition(textSpread < 5.0, "Interior text stripes leaked! dark=\\(dark) textSpread=\\(textSpread)")
 
-    // Check 1b: full interior mean tone & bounded ambient variation even over giant red icon
+    // Check 1b: full interior mean tone & bounded ambient variation (incl. over red icon x=65..87, y=93..116)
     var minL = 255.0, maxL = 0.0, sumL = 0.0, cnt = 0.0
-    for y in 45..<98 {{
-        for x in 30..<135 {{
+    for y in 42..<116 {{
+        for x in 65..<160 {{
             let px = pixelBGRA(raw, bpr: bpr, x: x, y: y)
             let l = 0.2126 * px.r + 0.7152 * px.g + 0.0722 * px.b
             minL = min(minL, l)
