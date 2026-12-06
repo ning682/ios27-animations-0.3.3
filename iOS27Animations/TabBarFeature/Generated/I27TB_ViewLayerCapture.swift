@@ -107,6 +107,7 @@ final class I27TBViewLayerCapture {
 
     private let device: MTLDevice
     private let surfacePool = I27TBSurfacePool()
+    private var blurScratch: [UInt8] = []
 
     init(device: MTLDevice) {
         self.device = device
@@ -122,7 +123,9 @@ final class I27TBViewLayerCapture {
         scale: CGFloat = 1.0,
         excludedViews: [UIView] = [],
         opaqueBackdrop: Bool = false,
-        limitCompensation: Bool = false
+        limitCompensation: Bool = false,
+        backdropBlurRadius: CGFloat = 0,
+        backdropOverlay: ((CGContext, UIView) -> Void)? = nil
     ) -> I27TBCaptureResult? {
         let previousVisibility = excludedViews.map { $0.isHidden }
         excludedViews.forEach { $0.isHidden = true }
@@ -130,12 +133,16 @@ final class I27TBViewLayerCapture {
         // Must follow the exclusion hiding above so excluded subtrees are skipped.
         let compensation = I27TBCaptureCompensation.begin(in: sourceView, region: limitCompensation ? region : nil)
 
-        defer {
+        var restored = false
+        func restoreVisibility() {
+            guard !restored else { return }
+            restored = true
             I27TBCaptureCompensation.end(compensation)
             for (view, wasHidden) in zip(excludedViews, previousVisibility) {
                 view.isHidden = wasHidden
             }
         }
+        defer { restoreVisibility() }
 
         let screenScale = sourceView.window?.screen.scale ?? UIScreen.main.scale
         let renderScale = screenScale * scale
@@ -178,16 +185,24 @@ final class I27TBViewLayerCapture {
             return nil
         }
 
+        ctx.saveGState()
         ctx.clear(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
-        if opaqueBackdrop {
-            ctx.setFillColor(UIColor.systemBackground.resolvedColor(with: sourceView.traitCollection).cgColor)
+        if opaqueBackdrop || backdropBlurRadius > 0 {
+            let winBg = sourceView.window?.backgroundColor?.resolvedColor(with: sourceView.traitCollection)
+            let floorColor = (winBg != nil && winBg!.cgColor.alpha >= 0.99)
+                ? winBg!
+                : UIColor.systemBackground.resolvedColor(with: sourceView.traitCollection)
+            ctx.setFillColor(floorColor.cgColor)
             ctx.fill(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
         }
         ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
         ctx.scaleBy(x: renderScale, y: -renderScale)
         ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
 
+        UIGraphicsPushContext(ctx)
         sourceView.layer.render(in: ctx)
+        UIGraphicsPopContext()
+        restoreVisibility()
         I27TBCaptureEdges.extend(
             baseAddress,
             width: pixelWidth,
@@ -197,6 +212,23 @@ final class I27TBViewLayerCapture {
             visible: I27TBCaptureEdges.visibleBounds(of: sourceView),
             scale: renderScale
         )
+        if backdropBlurRadius > 0 {
+            I27TBBackgroundCaptureDraw.blurPremultipliedBGRA(
+                baseAddress,
+                width: pixelWidth,
+                height: pixelHeight,
+                bytesPerRow: bytesPerRow,
+                sigmaPoints: backdropBlurRadius,
+                effectiveScale: renderScale,
+                scratch: &blurScratch
+            )
+        }
+        if let backdropOverlay {
+            UIGraphicsPushContext(ctx)
+            backdropOverlay(ctx, sourceView)
+            UIGraphicsPopContext()
+        }
+        ctx.restoreGState()
         let meanColor = ctx.makeImage().map(I27TBCaptureStatistics.meanColor(of:)) ?? .grey(0.5)
 
         let texDesc = MTLTextureDescriptor.texture2DDescriptor(
@@ -226,5 +258,6 @@ final class I27TBViewLayerCapture {
 
     func invalidate() {
         surfacePool.clearCache()
+        blurScratch.removeAll(keepingCapacity: false)
     }
 }

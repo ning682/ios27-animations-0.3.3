@@ -71,6 +71,8 @@ final class I27TBTheseusRenderer: NSObject {
     var ngVisiblePresent: ((I27TBTabAppearanceTicket) -> Void)?
     var ngNonblockingRendering = false
     var ngBackdropHeld = false
+    var ngBackdropBlurRadius: CGFloat = 0
+    var ngBackdropOverlay: ((CGContext, UIView) -> Void)?
     // CAMetalLayer acquisition can wait for the compositor. Keep the one
     // outstanding acquisition off the UI thread; all live view sampling and
     // encoding of its latest coordinates still happen on the main thread.
@@ -408,7 +410,9 @@ final class I27TBTheseusRenderer: NSObject {
                     scale: renderScale,
                     excludedViews: excludedViews,
                     opaqueBackdrop: (hostView as? I27TBTheseusView)?.ngOpaqueBackdrop == true,
-                    limitCompensation: ngNonblockingRendering
+                    limitCompensation: ngNonblockingRendering,
+                    backdropBlurRadius: ngBackdropBlurRadius,
+                    backdropOverlay: ngBackdropOverlay
                   ) else {
                 return false
             }
@@ -424,7 +428,9 @@ final class I27TBTheseusRenderer: NSObject {
                     scale: renderScale,
                     excludedViews: excludedViews,
                     opaqueBackdrop: (hostView as? I27TBTheseusView)?.ngOpaqueBackdrop == true,
-                    limitCompensation: ngNonblockingRendering
+                    limitCompensation: ngNonblockingRendering,
+                    backdropBlurRadius: ngBackdropBlurRadius,
+                    backdropOverlay: ngBackdropOverlay
                   ) else {
                 return false
             }

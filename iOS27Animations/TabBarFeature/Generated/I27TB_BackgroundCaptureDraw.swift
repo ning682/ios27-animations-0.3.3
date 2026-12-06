@@ -1,3 +1,4 @@
+import Accelerate
 import Metal
 import UIKit
 
@@ -10,6 +11,7 @@ final class I27TBBackgroundCaptureDraw {
     private var textures: [MTLTexture] = []
     private var textureIndex = 0
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private var blurScratch: [UInt8] = []
 
     init(device: MTLDevice) {
         self.device = device
@@ -25,7 +27,9 @@ final class I27TBBackgroundCaptureDraw {
         scale: CGFloat = 1.0,
         excludedViews: [UIView] = [],
         opaqueBackdrop: Bool = false,
-        limitCompensation: Bool = false
+        limitCompensation: Bool = false,
+        backdropBlurRadius: CGFloat = 0,
+        backdropOverlay: ((CGContext, UIView) -> Void)? = nil
     ) -> (texture: MTLTexture, meanColor: I27TBCaptureColor)? {
         let hiddenStates = excludedViews.map { $0.isHidden }
         excludedViews.forEach { $0.isHidden = true }
@@ -33,12 +37,16 @@ final class I27TBBackgroundCaptureDraw {
         // Must follow the exclusion hiding above so excluded subtrees are skipped.
         let compensation = I27TBCaptureCompensation.begin(in: sourceView, region: limitCompensation ? region : nil)
 
-        defer {
+        var restored = false
+        func restoreVisibility() {
+            guard !restored else { return }
+            restored = true
             I27TBCaptureCompensation.end(compensation)
             for (view, wasHidden) in zip(excludedViews, hiddenStates) {
                 view.isHidden = wasHidden
             }
         }
+        defer { restoreVisibility() }
 
         let screenScale = sourceView.window?.screen.scale ?? UIScreen.main.scale
         let effectiveScale = screenScale * scale
@@ -65,8 +73,12 @@ final class I27TBBackgroundCaptureDraw {
 
         ctx.saveGState()
         ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
-        if opaqueBackdrop {
-            ctx.setFillColor(UIColor.systemBackground.resolvedColor(with: sourceView.traitCollection).cgColor)
+        if opaqueBackdrop || backdropBlurRadius > 0 {
+            let winBg = sourceView.window?.backgroundColor?.resolvedColor(with: sourceView.traitCollection)
+            let floorColor = (winBg != nil && winBg!.cgColor.alpha >= 0.99)
+                ? winBg!
+                : UIColor.systemBackground.resolvedColor(with: sourceView.traitCollection)
+            ctx.setFillColor(floorColor.cgColor)
             ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
         }
         ctx.translateBy(x: 0, y: CGFloat(height))
@@ -78,7 +90,7 @@ final class I27TBBackgroundCaptureDraw {
         UIGraphicsPushContext(ctx)
         sourceView.layer.render(in: ctx)
         UIGraphicsPopContext()
-        ctx.restoreGState()
+        restoreVisibility()
         I27TBCaptureEdges.extend(
             data,
             width: width,
@@ -88,6 +100,23 @@ final class I27TBBackgroundCaptureDraw {
             visible: I27TBCaptureEdges.visibleBounds(of: sourceView),
             scale: effectiveScale
         )
+        if backdropBlurRadius > 0 {
+            Self.blurPremultipliedBGRA(
+                data,
+                width: width,
+                height: height,
+                bytesPerRow: ctx.bytesPerRow,
+                sigmaPoints: backdropBlurRadius,
+                effectiveScale: effectiveScale,
+                scratch: &blurScratch
+            )
+        }
+        if let backdropOverlay {
+            UIGraphicsPushContext(ctx)
+            backdropOverlay(ctx, sourceView)
+            UIGraphicsPopContext()
+        }
+        ctx.restoreGState()
 
         textureIndex = (textureIndex + 1) % 3
         let texture = textures[textureIndex]
@@ -114,8 +143,53 @@ final class I27TBBackgroundCaptureDraw {
         return I27TBCaptureColor(red: CGFloat(red) / scale, green: CGFloat(green) / scale, blue: CGFloat(blue) / scale)
     }
 
+    /// Fast 3-pass box blur approximating a Gaussian of `sigmaPoints` in premultiplied BGRA8888.
+    static func blurPremultipliedBGRA(
+        _ data: UnsafeMutableRawPointer,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int,
+        sigmaPoints: CGFloat,
+        effectiveScale: CGFloat,
+        scratch: inout [UInt8]
+    ) {
+        guard sigmaPoints > 0.1, effectiveScale > 0, width >= 3, height >= 3, bytesPerRow >= width * 4 else { return }
+        let byteCount = bytesPerRow * height
+        if scratch.count < byteCount {
+            scratch = [UInt8](repeating: 0, count: byteCount)
+        }
+        let sigmaPx = sigmaPoints * effectiveScale
+        var k = Int(floor(sigmaPx * 3.0 * sqrt(2.0 * CGFloat.pi) / 4.0 + 0.5))
+        if k < 3 { k = 3 }
+        if k > 65 { k = 65 }
+        if (k & 1) == 0 { k += 1 }
+        let kernel = UInt32(k)
+        let flags = vImage_Flags(kvImageEdgeExtend)
+        let ok = vImage_Error(kvImageNoError)
+        var primary = vImage_Buffer(
+            data: data,
+            height: vImagePixelCount(height),
+            width: vImagePixelCount(width),
+            rowBytes: bytesPerRow
+        )
+        scratch.withUnsafeMutableBytes { raw in
+            guard let scratchBase = raw.baseAddress else { return }
+            var temp = vImage_Buffer(
+                data: scratchBase,
+                height: vImagePixelCount(height),
+                width: vImagePixelCount(width),
+                rowBytes: bytesPerRow
+            )
+            guard vImageBoxConvolve_ARGB8888(&primary, &temp, nil, 0, 0, kernel, kernel, nil, flags) == ok else { return }
+            guard vImageBoxConvolve_ARGB8888(&temp, &primary, nil, 0, 0, kernel, kernel, nil, flags) == ok else { return }
+            guard vImageBoxConvolve_ARGB8888(&primary, &temp, nil, 0, 0, kernel, kernel, nil, flags) == ok else { return }
+            memcpy(data, scratchBase, byteCount)
+        }
+    }
+
     func invalidate() {
         context = nil
         textures = []
+        blurScratch.removeAll(keepingCapacity: false)
     }
 }

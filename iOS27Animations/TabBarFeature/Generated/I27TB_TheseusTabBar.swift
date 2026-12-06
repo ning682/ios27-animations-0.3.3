@@ -765,7 +765,8 @@ public class I27TBTheseusTabBar: UIView {
         let exclusions = [self, ngExcludedBar].compactMap { $0 }
         backgroundGlassView.setCaptureExcludedViews(exclusions)
         selectionView.setCaptureExcludedViews(exclusions)
-        if let bar = ngExcludedBar { theseusView?.setCaptureExcludedViews([bar]) }
+        if ngUseHostPosition { theseusView?.setCaptureExcludedViews(exclusions) }
+        else if let bar = ngExcludedBar { theseusView?.setCaptureExcludedViews([bar]) }
         contentView.bounds = bounds
         let barFrame = contentBarFrame
         contentView.center = CGPoint(x: bounds.midX, y: bounds.midY).applying(pixelSnap(for: barFrame))
@@ -1540,6 +1541,86 @@ public class I27TBTheseusTabBar: UIView {
         Self.render(itemViews.map(\.captureTwinView), in: context, to: sourceView, within: context.boundingBoxOfClipPath)
     }
 
+    /// Step 2 of hosted lens capture: draws the crisp opaque-matched bar platter,
+    /// sharp rim shade/glow, shadow and fading selection pill onto the blurred page.
+    private func ngDrawHostedLensBackdrop(in context: CGContext, from sourceView: UIView) {
+        guard ngUseHostPosition, !backgroundView.isHidden, backgroundView.alpha > 0.01 else { return }
+        let clipRect = context.boundingBoxOfClipPath
+
+        if !barShadowLayer.isHidden,
+           let rawShadow = barShadowLayer.contents,
+           CFGetTypeID(rawShadow as CFTypeRef) == CGImage.typeID {
+            let shadowImage = rawShadow as! CGImage
+            let contentToSource = Self.affineTransform(from: contentView, to: sourceView)
+            let shadowFrame = barShadowLayer.frame
+            if !shadowFrame.isEmpty, shadowFrame.applying(contentToSource).intersects(clipRect) {
+                context.saveGState()
+                context.concatenate(contentToSource)
+                if barShadowLayer.opacity < 1 { context.setAlpha(CGFloat(barShadowLayer.opacity)) }
+                context.translateBy(x: shadowFrame.minX, y: shadowFrame.maxY)
+                context.scaleBy(x: 1, y: -1)
+                context.draw(shadowImage, in: CGRect(origin: .zero, size: shadowFrame.size))
+                context.restoreGState()
+            }
+        }
+
+        let platterFrame = ngHostedPlatter.frame
+        guard !platterFrame.isEmpty else { return }
+        let bgToSource = Self.affineTransform(from: backgroundView, to: sourceView)
+        let dark = systemIsDark
+        let reduce = UIAccessibility.isReduceTransparencyEnabled
+        let platterColor = UIColor(white: dark ? 0.16 : 0.98, alpha: reduce ? 1.0 : 0.94)
+        let radius = max(0, min(ngHostedPlatter.layer.cornerRadius, min(platterFrame.width, platterFrame.height) * 0.5))
+
+        context.saveGState()
+        context.concatenate(bgToSource)
+        if backgroundView.alpha < 1 { context.setAlpha(backgroundView.alpha) }
+        let platterPath = CGPath(roundedRect: platterFrame, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        context.addPath(platterPath)
+        context.setFillColor(platterColor.cgColor)
+        context.fillPath()
+
+        if !barEdgeShadeLayer.isHidden,
+           let rawShade = barEdgeShadeLayer.contents,
+           CFGetTypeID(rawShade as CFTypeRef) == CGImage.typeID {
+            let shadeImage = rawShade as! CGImage
+            let shadeFrame = barEdgeShadeLayer.frame
+            if !shadeFrame.isEmpty {
+                context.saveGState()
+                context.translateBy(x: shadeFrame.minX, y: shadeFrame.maxY)
+                context.scaleBy(x: 1, y: -1)
+                context.draw(shadeImage, in: CGRect(origin: .zero, size: shadeFrame.size))
+                context.restoreGState()
+            }
+        }
+
+        if !barEdgeGlowLayer.isHidden,
+           let rawGlow = barEdgeGlowLayer.contents,
+           CFGetTypeID(rawGlow as CFTypeRef) == CGImage.typeID {
+            let glowImage = rawGlow as! CGImage
+            let glowFrame = barEdgeGlowLayer.frame
+            if !glowFrame.isEmpty {
+                context.saveGState()
+                context.setBlendMode(.plusLighter)
+                context.translateBy(x: glowFrame.minX, y: glowFrame.maxY)
+                context.scaleBy(x: 1, y: -1)
+                context.draw(glowImage, in: CGRect(origin: .zero, size: glowFrame.size))
+                context.restoreGState()
+            }
+        }
+        context.restoreGState()
+
+        if !selectionView.isHidden, selectionView.alpha > 0.005 {
+            let selToSource = Self.affineTransform(from: selectionView, to: sourceView)
+            if !selectionView.bounds.isEmpty, selectionView.bounds.applying(selToSource).intersects(clipRect) {
+                context.saveGState()
+                context.concatenate(selToSource)
+                selectionView.layer.render(in: context)
+                context.restoreGState()
+            }
+        }
+    }
+
     private static func affineTransform(from view: UIView, to target: UIView) -> CGAffineTransform {
         let origin = view.convert(CGPoint.zero, to: target)
         let unitX = view.convert(CGPoint(x: 1, y: 0), to: target)
@@ -1715,7 +1796,15 @@ public class I27TBTheseusTabBar: UIView {
         glassView.sourceView = sourceView
         glassView.ngNonblockingRendering = ngUseHostPosition
         glassView.ngCaptureScale = ngUseHostPosition ? 0.5 : 1
-        if let bar = ngExcludedBar { glassView.setCaptureExcludedViews([bar]) }
+        if ngUseHostPosition {
+            glassView.ngBackdropBlurRadius = 16.0
+            glassView.ngBackdropOverlay = { [weak self] context, sourceView in
+                self?.ngDrawHostedLensBackdrop(in: context, from: sourceView)
+            }
+            glassView.setCaptureExcludedViews([self, ngExcludedBar].compactMap { $0 })
+        } else if let bar = ngExcludedBar {
+            glassView.setCaptureExcludedViews([bar])
+        }
         glassView.isHidden = true
         glassView.alpha = 0
         glassView.isUserInteractionEnabled = false

@@ -11,6 +11,7 @@ import sys
 sys.dont_write_bytecode = True
 from source_tools import (ROOT, PREFIX, align_includes, hash_tree, json_bytes,
                           make_mapping, original_stage, rewrite, sha, verify_upstream)
+from lens_backdrop_patch import apply_lens_backdrop_patch
 
 GENERATED = ROOT / 'Generated'
 MANIFEST = ROOT / 'generation-manifest.json'
@@ -28,7 +29,8 @@ def build_plan():
         raise ValueError('Runtime source set mismatch: ' + repr(sorted(names ^ RUNTIME_FILES)))
     runtime_bytes = {p.name: p.read_bytes() for p in paths}
     staged = original_stage()
-    swift = dict(staged)
+    patched_staged = apply_lens_backdrop_patch(staged)
+    swift = dict(patched_staged)
     objc = {}
     for name, data in runtime_bytes.items():
         target = swift if name.endswith('.swift') else objc
@@ -64,6 +66,7 @@ def build_plan():
             **generators,
         },
         'original_staged_hashes': {k: sha(v.encode()) for k, v in sorted(staged.items())},
+        'patched_staged_hashes': {k: sha(v.encode()) for k, v in sorted(patched_staged.items())},
         'identifier_mapping': mapping,
         'foreign_extension_members': extensions,
         'outputs': {'Generated/' + k: sha(v) for k, v in sorted(result.items())},

@@ -18,6 +18,7 @@ sys.dont_write_bytecode = True
 from source_tools import (ROOT, UPSTREAM, PREFIX, declarations, hash_tree, identifier,
                           original_stage, rewrite, sha, significant, tokenize, verify_upstream)
 from prepare_sources import build_plan, assert_current
+from lens_backdrop_patch import apply_lens_backdrop_patch
 
 
 def run(command):
@@ -182,7 +183,7 @@ def main():
             'top_level_collisions': collision, 'all_type_name_collisions': nested_collision,
             'foreign_extension_collisions': ext_collision, 'objc_class_collisions': objc_collision,
             'source_basename_collisions': basenames, 'unprefixed_custom_types': nonprivate}
-        original = original_stage()
+        original = apply_lens_backdrop_patch(original_stage())
         original.update({p.name: p.read_text() for p in (ROOT / 'Sources').glob('*.swift')})
         for name, text in original.items():
             target = outputs_a['I27TB_' + name].decode()

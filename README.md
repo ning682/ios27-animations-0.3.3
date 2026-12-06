@@ -1,5 +1,12 @@
 # iOS 27 Animations + Liquid Switch
 
+## 0.3.29: eliminate hosted TabBar long-press lens page bleed without altering glass shader
+
+- Fix long-press glass lens showing sharp page text and app icons through the hosted `ngHostedPlatter` (and dark-mode `lightVeil` leak) using a deterministic two-step local capture in `TabBarFeature/tools/lens_backdrop_patch.py`:
+  1. Exclude the TabBar during the lens's local `0.5x` page capture, extend visible edges, and run a fast 3-pass `vImageBoxConvolve_ARGB8888` blur (`16pt` Gaussian approximation) so the ~`4.3pt` overhang outside the bar keeps natural soft ambient page refraction with zero pure-color fake borders.
+  2. Composite the light/dark matched hosted platter (`white: 0.98 / 0.16`, `alpha: 0.94`, `1.0` under Reduce Transparency) plus crisp bar rim (`barEdgeShadeLayer` + `.plusLighter` `barEdgeGlowLayer`), shadow, and fading selection pill onto the blurred backdrop before passing it to the **unmodified original 27TabBar 0.5 `TheseusShaders.metal`**.
+- Added `tests/tabbar-lens-backdrop-regression.py` verifying source gates, unmodified shader SHA-256, and real Apple `Accelerate` / `CoreGraphics` production `blurPremultipliedBGRA` pixel behavior on macOS CI.
+
 ## 0.3.28: restore standalone 27TabBar 0.5 hook and mask parity
 
 - Align integrated `TabBarFeature` runtime directly with standalone `27TabBar 0.5`: install `UITabBar` hooks synchronously inside the constructor on the main thread (before frame-0 layout), restore standalone `if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }` auto-reassertion without `relinquished` blacklisting, remove the 0.3.27 `pendingMounts` retry workaround, and remove noisy `UIWindowDidBecomeVisible` / `UISceneDidActivate` reload/fail-closed detach triggers.
