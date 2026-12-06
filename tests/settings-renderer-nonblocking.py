@@ -50,6 +50,7 @@ final class Renderer {
     init(_ layer: CAMetalLayer) { metalLayer=layer }
 '''+production+r'''
     func take() -> CAMetalDrawable? { guard let layer=metalLayer else { return nil }; return takePrefetchedDrawable(for: layer) }
+    func invalidateForTest() { invalidatePrefetchedDrawable() }
 }
 let layer = CAMetalLayer(CGSize(width: 63, height: 28))
 let renderer = Renderer(layer)
@@ -68,7 +69,7 @@ let staleLayer = CAMetalLayer(CGSize(width: 63, height: 28))
 let stale = Renderer(staleLayer)
 precondition(stale.take() == nil)
 precondition(staleLayer.began.wait(timeout: .now()+1) == .success)
-stale.invalidatePrefetchedDrawable()
+stale.invalidateForTest()
 stale.isRendering = false
 Thread.sleep(forTimeInterval: 0.35)
 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
