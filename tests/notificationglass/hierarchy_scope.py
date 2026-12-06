@@ -28,9 +28,8 @@ for name in ('NPGActionIsClass', 'NPGActionAncestor', 'NPGActionDirectMaterialVi
              'NPGActionContainsForegroundGraphic', 'NPGActionQuickBackground',
              'NPGActionKindForControl', 'NPGActionBackground'):
     pieces.append(extract(actions, name))
-for name in ('NPGHasClassInAncestors', 'NPGAncestorWithClass', 'NPGFindLiveActivityContent',
-             'NPGContainsLiveActivityContent', 'NPGIsLiveActivityPlatter',
-             'NPGIsShortLookNotificationPlatter', 'NPGIsBannerPlatter',
+for name in ('NPGAncestorWithClass', 'NPGHasClassInAncestors', 'NPGFindLiveActivityContent',
+             'NPGContainsLiveActivityContent',
              'NPGIsSummaryPlatter', 'NPGMaterialPlatterHost',
              'NPGIsTargetPlatter', 'NPGIsTargetMaterial'):
     pieces.append(extract(tweak, name))
@@ -97,6 +96,7 @@ int main(void) {
     summary.window = [UIView new];
     CHECK(NPGIsSummaryPlatter(summary));
     CHECK(NPGAncestorWithClass(summary, @"NCNotificationListCell") == cell);
+    CHECK(NPGHasClassInAncestors(summary, @"NCNotificationListCell"));
     CHECK(NPGIsTargetPlatter(summary));
     CHECK(NPGMaterialPlatterHost(material) == summary);
     CHECK(NPGIsTargetMaterial(material));

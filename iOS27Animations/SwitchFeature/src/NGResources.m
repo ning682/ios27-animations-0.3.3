@@ -23,10 +23,14 @@ NSBundle *NGBundleResources(void) {
     NSString *test = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"TheseusSwitchResources.bundle"];
     if ([NSFileManager.defaultManager fileExistsAtPath:test]) return [NSBundle bundleWithPath:test];
 #endif
+    static NSBundle *cached;
+    if (cached) return cached;
     NSString *prefix = NGInstallPrefix();
     if (!prefix) return nil;
     NSString *path = [prefix stringByAppendingPathComponent:@"Library/Application Support/iOS27Animations/TheseusSwitchResources.bundle"];
-    return [NSBundle bundleWithPath:path];
+    NSBundle *bundle = [NSBundle bundleWithPath:path];
+    if (bundle) cached = bundle;
+    return bundle;
 }
 
 

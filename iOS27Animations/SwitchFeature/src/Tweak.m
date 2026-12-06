@@ -20,9 +20,36 @@ BOOL NGSwitchFeatureEnabled(void) {
 // Only a validated explicit OFF may remove existing overlays.
 static BOOL gNGHasValidSwitchConfiguration = NO;
 
-static void NGVisitSwitches(UIView *view) {
-    if ([view isKindOfClass:UISwitch.class]) NGRefreshSwitch((UISwitch *)view);
-    for (UIView *child in [view.subviews copy]) NGVisitSwitches(child);
+static BOOL NGIsClockHost(void) {
+    static BOOL isClock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        isClock = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.mobiletimer"];
+    });
+    return isClock;
+}
+
+static void NGVisitSwitches(UIView *root) {
+    if (!root) return;
+    enum { kMaxNodes = 4096, kMaxDepth = 48 };
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+    NSUInteger depths[kMaxNodes];
+    depths[0] = 0;
+    for (NSUInteger i = 0; i < queue.count && i < kMaxNodes; i++) {
+        UIView *view = queue[i];
+        if ([view isKindOfClass:UISwitch.class]) {
+            NGRefreshSwitch((UISwitch *)view);
+            continue;
+        }
+        NSUInteger depth = depths[i];
+        if (depth >= kMaxDepth) continue;
+        NSArray<UIView *> *subviews = view.subviews;
+        for (UIView *child in subviews) {
+            if (queue.count >= kMaxNodes) break;
+            depths[queue.count] = depth + 1;
+            [queue addObject:child];
+        }
+    }
 }
 
 static void NGRefreshVisibleSwitches(void) {
@@ -105,7 +132,7 @@ static void NGSwitchAlpha(UISwitch *s,SEL c,CGFloat v) {
     if (!NGSwitchFeatureEnabled()) { if (gSWAlpha) gSWAlpha(s,c,v); NGRemoveSwitch(s); return; }
     BOOL replaced=NGHandleSwitchAlpha(s,v);
     if (!gSWAlpha) return;
-    if (replaced && [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.mobiletimer"]) {
+    if (replaced && NGIsClockHost()) {
         NGClockNativeWithoutAnimation(^{
             gSWAlpha(s,c,0);
             if ([s.layer animationForKey:@"opacity"]) [s.layer removeAnimationForKey:@"opacity"];
@@ -192,10 +219,14 @@ __attribute__((constructor)) static void NGInitialize(void) {
             NGSwitchFeatureDiagnostic(@"hooks-installed", [NSString stringWithFormat:@"slots=%lu engine=%d",
                 (unsigned long)installed, gNGHook != NULL]);
             NGRecoverSwitchConfiguration();
-            for (NSString *name in @[UIApplicationDidFinishLaunchingNotification, UIApplicationDidBecomeActiveNotification]) {
-                [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
-                    usingBlock:^(__unused NSNotification *notification) { NGRecoverSwitchConfiguration(); }];
-            }
+            [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidFinishLaunchingNotification object:nil
+                queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *notification) {
+                    if (!gNGHasValidSwitchConfiguration) NGRecoverSwitchConfiguration();
+                }];
+            [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
+                queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *notification) {
+                    if (!gNGHasValidSwitchConfiguration) NGRecoverSwitchConfiguration();
+                }];
             // Bounded startup recovery for a publisher/sandyd that starts after this App.
             for (NSNumber *delay in @[@0.5, @2, @5]) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),

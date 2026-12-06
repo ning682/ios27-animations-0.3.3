@@ -30,7 +30,8 @@ static void NGSaveControl(UIView *view, BOOL hide) {
     else view.userInteractionEnabled=NO;
 }
 static BOOL NGIsCandidateLine(UIView *view) {
-    Class cls=NSClassFromString(@"TUICandidateLine");
+    static Class cls;
+    if (!cls) cls=NSClassFromString(@"TUICandidateLine");
     return cls && [view isKindOfClass:cls] && view.bounds.size.width<=3 &&
         view.bounds.size.width>0 && view.bounds.size.height>=20 && view.bounds.size.height<=80;
 }
@@ -55,7 +56,8 @@ static void NGApplyArrowControls(UIView *arrow) {
 }
 static void NGVisitCandidateControls(UIView *view, NSUInteger depth) {
     if (depth>12) return;
-    Class arrow=NSClassFromString(@"TUICandidateArrowButton");
+    static Class arrow;
+    if (!arrow) arrow=NSClassFromString(@"TUICandidateArrowButton");
     if (arrow && [view isKindOfClass:arrow]) { NGApplyArrowControls(view); return; }
     for (UIView *child in view.subviews) NGVisitCandidateControls(child,depth+1);
 }
@@ -71,7 +73,7 @@ static void NGCandidateLayoutCore(UIView *view, SEL cmd, void (*original)(id,SEL
         NGRestoreCandidateControls(view);
         original(view,cmd);
         NGObserveView(view);
-        if (!NGPrefsLoaded || CACurrentMediaTime()-NGLastPreferenceCheck>1) NGReadPrefs();
+        if (!NGPrefsLoaded || CACurrentMediaTime()-NGLastPreferenceCheck>30) NGReadPrefs();
         if (NGHideCandidateControls) NGVisitCandidateControls(view,0);
     } @finally { NGUpdatingControls=NO; }
 }

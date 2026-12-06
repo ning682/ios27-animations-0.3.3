@@ -14,6 +14,7 @@
 + (void)update:(UITabBar *)bar;
 + (void)detach:(UITabBar *)bar;
 + (void)suspend:(UITabBar *)bar;
++ (void)wakePresentation:(UITabBar *)bar;
 + (BOOL)usesOverlay:(UITabBar *)bar;
 @end
 
@@ -21,12 +22,20 @@
 static UIView *NGHit(UITabBar *bar, SEL cmd, CGPoint pt, UIEvent *event);
 static BOOL NGInstallHit(Class cls);
 static UIControlEvents NGActivationEvent(UIControl *control);
+static Class NGTabBarButtonClass(void);
 static NSArray<UIView *> *NGValidatedControls(UITabBar *bar, NSMutableArray<UIView *> *controls, NSUInteger count);
 static BOOL NGIsBaseBar(UITabBar *bar);
 static void NGLayout(UITabBar *bar, SEL cmd);
 static void NGWindow(UITabBar *bar, SEL cmd);
 static void NGSelected(UITabBar *bar, SEL cmd, UITabBarItem *item);
+static void NGSuperview(UITabBar *bar, SEL cmd);
+static void NGCenter(UITabBar *bar, SEL cmd, CGPoint center);
+static void NGBounds(UITabBar *bar, SEL cmd, CGRect bounds);
+static void NGHidden(UITabBar *bar, SEL cmd, BOOL hidden);
+static void NGAlpha(UITabBar *bar, SEL cmd, CGFloat alpha);
+static void NGTransform(UITabBar *bar, SEL cmd, CGAffineTransform transform);
 static void NGInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs);
+static void NGInstallArg(Class cls, SEL sel, IMP replacement, IMP *original, const char *argEncoding);
 static void NGInstallAll(void);
 
 static char I27TBResourceAnchor;
@@ -75,8 +84,16 @@ static UIControlEvents NGActivationEvent(UIControl *control) {
     return 0;
 }
 
+static Class NGTabBarButtonClass(void) {
+    static Class cached;
+    if (!cached) cached = NSClassFromString(@"UITabBarButton");
+    return cached;
+}
+
 void NGSystemTabNote(NSString *reason, UITabBar *bar) {
     static NSMutableDictionary<NSString *, NSNumber *> *counts;
+    static dispatch_queue_t logQueue;
+    static dispatch_once_t queueOnce;
     if (!NSThread.isMainThread) return;
     if (!counts) counts = [NSMutableDictionary dictionary];
     NSString *key = [NSString stringWithFormat:@"%@/%@", reason, bar ? NSStringFromClass(object_getClass(bar)) : @"process"];
@@ -85,12 +102,20 @@ void NGSystemTabNote(NSString *reason, UITabBar *bar) {
     counts[key] = @(count + 1);
     NSString *line = [NSString stringWithFormat:@"%@ %@ bars=%lu selected=%@ view=%.0fx%.0f\n", [NSDate date], key, (unsigned long)bar.items.count, bar.selectedItem ? @"yes" : @"no", bar.bounds.size.width, bar.bounds.size.height];
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/TheseusSystemTabs.log"];
-    NSFileManager *fm = NSFileManager.defaultManager;
-    [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
-    NSFileHandle *fd = [NSFileHandle fileHandleForWritingAtPath:path];
-    @try { [fd seekToEndOfFile]; [fd writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; } @catch (NSException *e) { (void)e; }
-    [fd closeFile];
+    dispatch_once(&queueOnce, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        logQueue = dispatch_queue_create("com.ning.ios27anims.tabbar.log", attr);
+    });
+    dispatch_async(logQueue, ^{
+        @autoreleasepool {
+            NSFileManager *fm = NSFileManager.defaultManager;
+            [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+            if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
+            NSFileHandle *fd = [NSFileHandle fileHandleForWritingAtPath:path];
+            @try { [fd seekToEndOfFile]; [fd writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; } @catch (NSException *e) { (void)e; }
+            [fd closeFile];
+        }
+    });
 }
 
 static NSArray<UIView *> *NGValidatedControls(UITabBar *bar, NSMutableArray<UIView *> *controls, NSUInteger count) {
@@ -118,7 +143,7 @@ NSArray<UIView *> *NGSystemTabControls(UITabBar *bar, NSInteger expectedCount) {
     NSUInteger count = (NSUInteger)expectedCount;
 
     // Only UIKit-generated tab buttons qualify; custom bars remain untouched.
-    Class button = NSClassFromString(@"UITabBarButton");
+    Class button = NGTabBarButtonClass();
     if (!button) return nil;
     NSMutableArray<UIView *> *controls = [NSMutableArray arrayWithCapacity:count];
     NSMutableArray<UIView *> *queue = [bar.subviews mutableCopy];
@@ -142,8 +167,8 @@ NSString *NGSystemTabButtonTitle(UIView *control, NSString *badgeValue) {
     NSString *title = nil;
     for (NSUInteger i = 0; i < queue.count && i < 32; ++i) {
         UIView *view = queue[i];
-        NSString *name = NSStringFromClass(object_getClass(view));
-        if ([name rangeOfString:@"badge" options:NSCaseInsensitiveSearch].location != NSNotFound) continue;
+        const char *cname = class_getName([view class]);
+        if (cname && strcasestr(cname, "badge") != NULL) continue;
         if ([view isKindOfClass:UILabel.class]) {
             UILabel *label = (UILabel *)view;
             NSString *text = [label.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -162,9 +187,8 @@ UIImage *NGSystemTabButtonImage(UIView *control) {
     UIImage *hiddenImage = nil;
     for (NSUInteger i = 0; i < queue.count && i < 32; ++i) {
         UIView *view = queue[i];
-        NSString *name = NSStringFromClass(object_getClass(view));
-        if ([name rangeOfString:@"badge" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [name rangeOfString:@"background" options:NSCaseInsensitiveSearch].location != NSNotFound) continue;
+        const char *cname = class_getName([view class]);
+        if (cname && (strcasestr(cname, "badge") != NULL || strcasestr(cname, "background") != NULL)) continue;
         if ([view isKindOfClass:UIImageView.class]) {
             UIImageView *imageView = (UIImageView *)view;
             UIImage *image = imageView.image;
@@ -203,7 +227,7 @@ NSInteger NGSystemTabSelectedIndex(UITabBar *bar, NSArray<UIView *> *controls) {
 BOOL NGActivateSystemTabControl(UITabBar *bar, UIView *control, NSInteger index) {
     if (!NSThread.isMainThread || !I27TBIsEnabled() || NGSystemTabIsCapturing()) return NO;
     if (!bar || !control || !control.window || !bar.window || index < 0) return NO;
-    Class buttonClass = NSClassFromString(@"UITabBarButton");
+    Class buttonClass = NGTabBarButtonClass();
     if (![control isKindOfClass:buttonClass] || ![control isKindOfClass:UIControl.class]) return NO;
     UIControl *button = (UIControl *)control;
     if (!button.enabled) return NO;
@@ -274,6 +298,12 @@ static BOOL NGIsBaseBar(UITabBar *bar) {
 static void (*NGOrigLayout)(UITabBar *, SEL);
 static void (*NGOrigWindow)(UITabBar *, SEL);
 static void (*NGOrigSelected)(UITabBar *, SEL, UITabBarItem *);
+static void (*NGOrigSuperview)(UITabBar *, SEL);
+static void (*NGOrigCenter)(UITabBar *, SEL, CGPoint);
+static void (*NGOrigBounds)(UITabBar *, SEL, CGRect);
+static void (*NGOrigHidden)(UITabBar *, SEL, BOOL);
+static void (*NGOrigAlpha)(UITabBar *, SEL, CGFloat);
+static void (*NGOrigTransform)(UITabBar *, SEL, CGAffineTransform);
 
 static void NGLayout(UITabBar *bar, SEL cmd) {
     NGOrigLayout(bar, cmd);
@@ -296,6 +326,36 @@ static void NGSelected(UITabBar *bar, SEL cmd, UITabBarItem *item) {
     if (NGIsBaseBar(bar) && bar.window) [bar setNeedsLayout];
 }
 
+static void NGSuperview(UITabBar *bar, SEL cmd) {
+    NGOrigSuperview(bar, cmd);
+    if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+}
+
+static void NGCenter(UITabBar *bar, SEL cmd, CGPoint center) {
+    NGOrigCenter(bar, cmd, center);
+    if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+}
+
+static void NGBounds(UITabBar *bar, SEL cmd, CGRect bounds) {
+    NGOrigBounds(bar, cmd, bounds);
+    if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+}
+
+static void NGHidden(UITabBar *bar, SEL cmd, BOOL hidden) {
+    NGOrigHidden(bar, cmd, hidden);
+    if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+}
+
+static void NGAlpha(UITabBar *bar, SEL cmd, CGFloat alpha) {
+    NGOrigAlpha(bar, cmd, alpha);
+    if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+}
+
+static void NGTransform(UITabBar *bar, SEL cmd, CGAffineTransform transform) {
+    NGOrigTransform(bar, cmd, transform);
+    if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+}
+
 static void NGInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs) {
     Method method = class_getInstanceMethod(cls, sel);
     if (*original || !method || method_getNumberOfArguments(method) != nargs) return;
@@ -316,6 +376,21 @@ static void NGInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsign
     }
 }
 
+static void NGInstallArg(Class cls, SEL sel, IMP replacement, IMP *original, const char *argEncoding) {
+    Method method = class_getInstanceMethod(cls, sel);
+    if (*original || !method || method_getNumberOfArguments(method) != 3) return;
+    char ret[8] = {0}, arg[64] = {0};
+    method_getReturnType(method, ret, sizeof(ret));
+    method_getArgumentType(method, 2, arg, sizeof(arg));
+    if (ret[0] != 'v' || strcmp(arg, argEncoding) != 0) return;
+    IMP impl = method_getImplementation(method);
+    if (!impl || impl == replacement) return;
+    *original = impl;
+    if (!class_addMethod(cls, sel, replacement, method_getTypeEncoding(method))) {
+        *original = method_setImplementation(method, replacement);
+    }
+}
+
 static void NGInstallAll(void) {
     NGSystemTabNote(@"loaded-own-replacement", nil);
     Class cls = UITabBar.class;
@@ -323,6 +398,12 @@ static void NGInstallAll(void) {
     NGInstall(cls, @selector(layoutSubviews), (IMP)NGLayout, (IMP *)&NGOrigLayout, 2);
     NGInstall(cls, @selector(didMoveToWindow), (IMP)NGWindow, (IMP *)&NGOrigWindow, 2);
     NGInstall(cls, @selector(setSelectedItem:), (IMP)NGSelected, (IMP *)&NGOrigSelected, 3);
+    NGInstall(cls, @selector(didMoveToSuperview), (IMP)NGSuperview, (IMP *)&NGOrigSuperview, 2);
+    NGInstallArg(cls, @selector(setCenter:), (IMP)NGCenter, (IMP *)&NGOrigCenter, @encode(CGPoint));
+    NGInstallArg(cls, @selector(setBounds:), (IMP)NGBounds, (IMP *)&NGOrigBounds, @encode(CGRect));
+    NGInstallArg(cls, @selector(setHidden:), (IMP)NGHidden, (IMP *)&NGOrigHidden, @encode(BOOL));
+    NGInstallArg(cls, @selector(setAlpha:), (IMP)NGAlpha, (IMP *)&NGOrigAlpha, @encode(CGFloat));
+    NGInstallArg(cls, @selector(setTransform:), (IMP)NGTransform, (IMP *)&NGOrigTransform, @encode(CGAffineTransform));
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }
 

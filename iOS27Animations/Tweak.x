@@ -3,6 +3,7 @@
 #import <objc/message.h>
 #include <sys/stat.h>
 #include <os/lock.h>
+#include <string.h>
 #include "SpringMath.h"
 #include "GenieEngine.h"
 #include "../shared/HookCompatibility.h"
@@ -94,9 +95,11 @@ static BOOL gCG27RuntimeReady;
 static CFPropertyListRef CG27CopyPref(CFStringRef key) {
     static CFMutableDictionaryRef cache;
     os_unfair_lock_lock(&gCG27PrefsLock);
-    double now = CACurrentMediaTime();
     if (!cache) cache = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    if (gCG27PrefsLoaded < 0 || now - gCG27PrefsLoaded > 0.5) { CFDictionaryRemoveAllValues(cache); gCG27PrefsLoaded = now; }
+    if (gCG27PrefsLoaded < 0) {
+        CFDictionaryRemoveAllValues(cache);
+        gCG27PrefsLoaded = 1;
+    }
     CFPropertyListRef v = CFDictionaryGetValue(cache, key);
     if (!v) {
         v = CFPreferencesCopyAppValue(key, CFSTR("com.ning.ios2627anims"));
@@ -136,11 +139,38 @@ static BOOL CG27AppEnabled(void) {
 }
 
 static NSUInteger CG27UIntIvar(id obj, const char *name) {
-    Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
-    if (!iv) return NSNotFound;
-    const char *type = ivar_getTypeEncoding(iv);
-    if (!type || (strcmp(type, @encode(NSUInteger)) && strcmp(type, @encode(NSInteger)))) return NSNotFound;
-    return *(NSUInteger *)((uint8_t *)(__bridge void *)obj + ivar_getOffset(iv));
+    if (!obj || !name) return NSNotFound;
+    Class cls = object_getClass(obj);
+    typedef struct { Class cls; const char *name; ptrdiff_t offset; BOOL valid; } CG27IvarSlot;
+    static CG27IvarSlot slots[8];
+    static unsigned nextSlot;
+    if (NSThread.isMainThread) {
+        for (unsigned i = 0; i < 8; i++) {
+            if (slots[i].cls == cls && slots[i].name && strcmp(slots[i].name, name) == 0) {
+                if (!slots[i].valid) return NSNotFound;
+                return *(NSUInteger *)((uint8_t *)(__bridge void *)obj + slots[i].offset);
+            }
+        }
+    }
+    Ivar iv = class_getInstanceVariable(cls, name);
+    BOOL valid = NO;
+    ptrdiff_t offset = 0;
+    if (iv) {
+        const char *type = ivar_getTypeEncoding(iv);
+        if (type && (!strcmp(type, @encode(NSUInteger)) || !strcmp(type, @encode(NSInteger)))) {
+            valid = YES;
+            offset = ivar_getOffset(iv);
+        }
+    }
+    if (NSThread.isMainThread) {
+        unsigned idx = nextSlot++ & 7u;
+        slots[idx].cls = cls;
+        slots[idx].name = name;
+        slots[idx].offset = offset;
+        slots[idx].valid = valid;
+    }
+    if (!valid) return NSNotFound;
+    return *(NSUInteger *)((uint8_t *)(__bridge void *)obj + offset);
 }
 
 static double CG27SlowFactor(void) {
@@ -268,9 +298,9 @@ static NSArray<UIView *> *CG27OverflowingIcons(UIView *accessory) {
         [stack removeLastObject];
         CALayer *shown = v.layer.presentationLayer ?: v.layer;
         if (v.hidden || shown.opacity < 0.01) continue;
-        NSString *name = NSStringFromClass(v.class);
-        if ([name containsString:@"Badge"]) continue;
-        if ([name containsString:@"IconImage"] && v.bounds.size.width > 1) {
+        const char *name = class_getName([v class]);
+        if (name && strstr(name, "Badge")) continue;
+        if (name && strstr(name, "IconImage") && v.bounds.size.width > 1) {
             if (!CGRectContainsRect(bounds, [v convertRect:v.bounds toView:accessory])) [found addObject:v];
             continue;
         }
@@ -284,11 +314,16 @@ static void CG27EnsureIOS27Settings(id modifier);
 
 static NSString *const kCG27GrabberHideKey = @"iOS2627AnimsGrabberHide";
 
+static void CG27CollectViewsOfClass(UIView *v, Class cls, int depth, NSHashTable<UIView *> *out) {
+    if (!v || !cls || depth > 14) return;
+    if ([v isKindOfClass:cls]) { [out addObject:v]; return; }
+    for (UIView *sub in v.subviews) CG27CollectViewsOfClass(sub, cls, depth + 1, out);
+}
+
 static void CG27CollectViews(UIView *v, NSString *className, int depth, NSHashTable<UIView *> *out) {
     Class cls = NSClassFromString(className);
-    if (!cls || depth > 14) return;
-    if ([v isKindOfClass:cls]) { [out addObject:v]; return; }
-    for (UIView *sub in v.subviews) CG27CollectViews(sub, className, depth + 1, out);
+    if (!cls) return;
+    CG27CollectViewsOfClass(v, cls, depth, out);
 }
 
 static void CG27HideGrabbers(NSHashTable<UIView *> *grabbers) {
@@ -374,44 +409,59 @@ static NSString *const kCG27MeshAnimationKey = @"iOS2627AnimsMesh";
     [CATransaction commit];
 }
 
-- (id)meshForEngine:(const G27Genie *)g {
-    double xy[G27_V][2];
+- (id)meshForEngine:(const G27Genie *)g outXY:(double (*)[2])outXY {
+    static double kUV[G27_N];
+    static CG27MeshFace kFaces[(G27_N - 1) * (G27_N - 1)];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (int i = 0; i < G27_N; i++) kUV[i] = (double)i / (G27_N - 1);
+        int idx = 0;
+        for (unsigned int i = 0; i + 1 < G27_N; i++) {
+            for (unsigned int j = 0; j + 1 < G27_N; j++) {
+                unsigned int a = i * G27_N + j;
+                kFaces[idx++] = (CG27MeshFace){ {a, a + 1, a + G27_N + 1, a + G27_N}, {0, 0, 0, 0} };
+            }
+        }
+    });
+    double localXY[G27_V][2];
+    double (*xy)[2] = outXY ?: localXY;
     G27GenieMesh(g, g->b, xy);
     double gain = self.intensity;
-    if (gain != 1.0)
-        for (int k = 0; k < G27_V; k++) {
-            xy[k][0] = (double)(k % G27_N) / (G27_N - 1) + gain * (xy[k][0] - (double)(k % G27_N) / (G27_N - 1));
-            xy[k][1] = (double)(k / G27_N) / (G27_N - 1) + gain * (xy[k][1] - (double)(k / G27_N) / (G27_N - 1));
+    if (gain != 1.0) {
+        for (int i = 0; i < G27_N; i++) {
+            double v0 = kUV[i];
+            for (int j = 0; j < G27_N; j++) {
+                int k = i * G27_N + j;
+                double u0 = kUV[j];
+                xy[k][0] = u0 + gain * (xy[k][0] - u0);
+                xy[k][1] = v0 + gain * (xy[k][1] - v0);
+            }
         }
+    }
     CAMutableMeshTransform *mesh = [%c(CAMutableMeshTransform) meshTransform];
     mesh.subdivisionSteps = -1;
     for (int i = 0; i < G27_N; i++) {
+        double v0 = kUV[i];
         for (int j = 0; j < G27_N; j++) {
             int k = i * G27_N + j;
-            CG27MeshVertex vx = { {(double)j / (G27_N - 1), (double)i / (G27_N - 1)}, {xy[k][0], xy[k][1], 0} };
+            CG27MeshVertex vx = { {kUV[j], v0}, {xy[k][0], xy[k][1], 0} };
             [mesh addVertex:vx];
         }
     }
-    for (unsigned int i = 0; i + 1 < G27_N; i++) {
-        for (unsigned int j = 0; j + 1 < G27_N; j++) {
-            unsigned int a = i * G27_N + j;
-            CG27MeshFace face = { {a, a + 1, a + G27_N + 1, a + G27_N}, {0, 0, 0, 0} };
-            [mesh addFace:face];
-        }
-    }
+    const int faceCount = (G27_N - 1) * (G27_N - 1);
+    for (int f = 0; f < faceCount; f++) [mesh addFace:kFaces[f]];
     return mesh;
+}
+
+- (id)meshForEngine:(const G27Genie *)g {
+    return [self meshForEngine:g outXY:NULL];
 }
 
 - (void)applyMeshWithLead:(double)lead at:(double)showTime frame:(double)frame {
     G27Genie ahead = _engine;
     if (lead > 0 && lead < 0.05) G27GenieStep(&ahead, lead);
     self.renderedB = ahead.b;
-    id mesh = [self meshForEngine:&ahead];
-    G27GenieMesh(&ahead, ahead.b, _shownXY);
-    for (int k = 0; k < G27_V && self.intensity != 1.0; k++) {
-        _shownXY[k][0] = (double)(k % G27_N) / (G27_N - 1) + self.intensity * (_shownXY[k][0] - (double)(k % G27_N) / (G27_N - 1));
-        _shownXY[k][1] = (double)(k / G27_N) / (G27_N - 1) + self.intensity * (_shownXY[k][1] - (double)(k / G27_N) / (G27_N - 1));
-    }
+    id mesh = [self meshForEngine:&ahead outXY:_shownXY];
     _hasShownXY = YES;
     CAKeyframeAnimation *prediction = nil;
     if (showTime > 0 && frame > 0.004 && frame < 0.034 && !G27GenieSettled(&ahead)) {
@@ -513,8 +563,7 @@ static NSString *const kCG27MeshAnimationKey = @"iOS2627AnimsMesh";
     if (!self.link) return;
     BOOL ownerRunning = self.owner && CG27UIntIvar(self.owner, "_transitionPhase") == kPhaseWillUpdate;
     if (G27GenieSettled(&_engine) && (!ownerRunning || now - self.startTime > 0.15)) { [self finish]; return; }
-    BOOL tracking = self.sawLayout && self.owner &&
-        CG27UIntIvar(self.owner, "_transitionPhase") == kPhaseWillUpdate;
+    BOOL tracking = self.sawLayout && ownerRunning;
     double frame = link.targetTimestamp - link.timestamp;
     [self applyMeshWithLead:tracking ? frame : 0 at:link.targetTimestamp frame:frame];
     [self placeBadgeCopy];
@@ -1211,12 +1260,18 @@ static double CG27FlyCrossing(double response, double damping, double level) {
 static BOOL CG27FlyIconHasBackdrop(UIView *iconView) {
     id icon = [iconView respondsToSelector:@selector(icon)] ? ((id (*)(id, SEL))objc_msgSend)(iconView, @selector(icon)) : nil;
     if (!icon) return NO;
-    for (NSString *sel in @[@"isWidgetIcon", @"isFolderIcon", @"isWidgetStackIcon"]) {
-        SEL s = NSSelectorFromString(sel);
-        if ([icon respondsToSelector:s] && ((BOOL (*)(id, SEL))objc_msgSend)(icon, s)) return YES;
+    static SEL sels[3];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sels[0] = NSSelectorFromString(@"isWidgetIcon");
+        sels[1] = NSSelectorFromString(@"isFolderIcon");
+        sels[2] = NSSelectorFromString(@"isWidgetStackIcon");
+    });
+    for (int i = 0; i < 3; i++) {
+        if ([icon respondsToSelector:sels[i]] && ((BOOL (*)(id, SEL))objc_msgSend)(icon, sels[i])) return YES;
     }
-    NSString *name = NSStringFromClass([icon class]);
-    return [name containsString:@"Widget"] || [name containsString:@"Folder"];
+    const char *name = class_getName([icon class]);
+    return name && (strstr(name, "Widget") != NULL || strstr(name, "Folder") != NULL);
 }
 
 static BOOL CG27FlyIconOverflows(UIView *iconView) {
@@ -1226,7 +1281,8 @@ static BOOL CG27FlyIconOverflows(UIView *iconView) {
         UIView *v = stack.lastObject;
         [stack removeLastObject];
         if (v.hidden || v.alpha < 0.01) continue;
-        if ([NSStringFromClass(v.class) containsString:@"Badge"]) {
+        const char *name = class_getName([v class]);
+        if (name && strstr(name, "Badge") != NULL) {
             CGRect r = [v convertRect:v.bounds toView:iconView];
             if (!CGRectContainsRect(CGRectInset(bounds, -0.5, -0.5), r)) return YES;
         }

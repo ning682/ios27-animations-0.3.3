@@ -20,15 +20,25 @@ void NGSwitchFeatureDiagnostic(NSString *event, NSString *detail) {
     // Per-host metadata only; no screen capture, user text or global log permission.
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/iOS27Animations-switch.log"];
     NSData *data = [message dataUsingEncoding:NSUTF8StringEncoding];
-    @try {
-        NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL];
-        if (!attributes || [attributes[NSFileSize] unsignedLongLongValue] > 65536) {
-            [data writeToFile:path atomically:YES];
-        } else {
-            NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:path];
-            [file seekToEndOfFile]; [file writeData:data]; [file closeFile];
+    static dispatch_queue_t logQueue;
+    static dispatch_once_t queueOnce;
+    dispatch_once(&queueOnce, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        logQueue = dispatch_queue_create("com.ning.ios27anims.switch.log", attr);
+    });
+    dispatch_async(logQueue, ^{
+        @autoreleasepool {
+            @try {
+                NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL];
+                if (!attributes || [attributes[NSFileSize] unsignedLongLongValue] > 65536) {
+                    [data writeToFile:path atomically:YES];
+                } else {
+                    NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:path];
+                    [file seekToEndOfFile]; [file writeData:data]; [file closeFile];
+                }
+            } @catch (__unused NSException *exception) {}
         }
-    } @catch (__unused NSException *exception) {}
+    });
 }
 
 static int NGAcquireSwitchConfigurationAccess(void) {

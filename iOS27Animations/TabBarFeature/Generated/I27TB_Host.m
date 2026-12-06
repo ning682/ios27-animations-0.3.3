@@ -14,6 +14,7 @@
 + (void)update:(UITabBar *)bar;
 + (void)detach:(UITabBar *)bar;
 + (void)suspend:(UITabBar *)bar;
++ (void)wakePresentation:(UITabBar *)bar;
 + (BOOL)usesOverlay:(UITabBar *)bar;
 @end
 
@@ -21,12 +22,20 @@
 static UIView *I27TBHit(UITabBar *bar, SEL cmd, CGPoint pt, UIEvent *event);
 static BOOL I27TBInstallHit(Class cls);
 static UIControlEvents I27TBActivationEvent(UIControl *control);
+static Class I27TBTabBarButtonClass(void);
 static NSArray<UIView *> *I27TBValidatedControls(UITabBar *bar, NSMutableArray<UIView *> *controls, NSUInteger count);
 static BOOL I27TBIsBaseBar(UITabBar *bar);
 static void I27TB_NGLayout(UITabBar *bar, SEL cmd);
 static void I27TBWindow(UITabBar *bar, SEL cmd);
 static void I27TBSelected(UITabBar *bar, SEL cmd, UITabBarItem *item);
+static void I27TBSuperview(UITabBar *bar, SEL cmd);
+static void I27TBCenter(UITabBar *bar, SEL cmd, CGPoint center);
+static void I27TBBounds(UITabBar *bar, SEL cmd, CGRect bounds);
+static void I27TBHidden(UITabBar *bar, SEL cmd, BOOL hidden);
+static void I27TBAlpha(UITabBar *bar, SEL cmd, CGFloat alpha);
+static void I27TBTransform(UITabBar *bar, SEL cmd, CGAffineTransform transform);
 static void I27TBInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs);
+static void I27TBInstallArg(Class cls, SEL sel, IMP replacement, IMP *original, const char *argEncoding);
 static void I27TBInstallAll(void);
 
 static char I27TBResourceAnchor;
@@ -75,8 +84,16 @@ static UIControlEvents I27TBActivationEvent(UIControl *control) {
     return 0;
 }
 
+static Class I27TBTabBarButtonClass(void) {
+    static Class cached;
+    if (!cached) cached = NSClassFromString(@"UITabBarButton");
+    return cached;
+}
+
 void I27TBSystemTabNote(NSString *reason, UITabBar *bar) {
     static NSMutableDictionary<NSString *, NSNumber *> *counts;
+    static dispatch_queue_t logQueue;
+    static dispatch_once_t queueOnce;
     if (!NSThread.isMainThread) return;
     if (!counts) counts = [NSMutableDictionary dictionary];
     NSString *key = [NSString stringWithFormat:@"%@/%@", reason, bar ? NSStringFromClass(object_getClass(bar)) : @"process"];
@@ -85,12 +102,20 @@ void I27TBSystemTabNote(NSString *reason, UITabBar *bar) {
     counts[key] = @(count + 1);
     NSString *line = [NSString stringWithFormat:@"%@ %@ bars=%lu selected=%@ view=%.0fx%.0f\n", [NSDate date], key, (unsigned long)bar.items.count, bar.selectedItem ? @"yes" : @"no", bar.bounds.size.width, bar.bounds.size.height];
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/TheseusSystemTabs.log"];
-    NSFileManager *fm = NSFileManager.defaultManager;
-    [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
-    NSFileHandle *fd = [NSFileHandle fileHandleForWritingAtPath:path];
-    @try { [fd seekToEndOfFile]; [fd writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; } @catch (NSException *e) { (void)e; }
-    [fd closeFile];
+    dispatch_once(&queueOnce, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        logQueue = dispatch_queue_create("com.ning.ios27anims.tabbar.log", attr);
+    });
+    dispatch_async(logQueue, ^{
+        @autoreleasepool {
+            NSFileManager *fm = NSFileManager.defaultManager;
+            [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+            if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
+            NSFileHandle *fd = [NSFileHandle fileHandleForWritingAtPath:path];
+            @try { [fd seekToEndOfFile]; [fd writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; } @catch (NSException *e) { (void)e; }
+            [fd closeFile];
+        }
+    });
 }
 
 static NSArray<UIView *> *I27TBValidatedControls(UITabBar *bar, NSMutableArray<UIView *> *controls, NSUInteger count) {
@@ -118,7 +143,7 @@ NSArray<UIView *> *I27TBSystemTabControls(UITabBar *bar, NSInteger expectedCount
     NSUInteger count = (NSUInteger)expectedCount;
 
     // Only UIKit-generated tab buttons qualify; custom bars remain untouched.
-    Class button = NSClassFromString(@"UITabBarButton");
+    Class button = I27TBTabBarButtonClass();
     if (!button) return nil;
     NSMutableArray<UIView *> *controls = [NSMutableArray arrayWithCapacity:count];
     NSMutableArray<UIView *> *queue = [bar.subviews mutableCopy];
@@ -142,8 +167,8 @@ NSString *I27TBSystemTabButtonTitle(UIView *control, NSString *badgeValue) {
     NSString *title = nil;
     for (NSUInteger i = 0; i < queue.count && i < 32; ++i) {
         UIView *view = queue[i];
-        NSString *name = NSStringFromClass(object_getClass(view));
-        if ([name rangeOfString:@"badge" options:NSCaseInsensitiveSearch].location != NSNotFound) continue;
+        const char *cname = class_getName([view class]);
+        if (cname && strcasestr(cname, "badge") != NULL) continue;
         if ([view isKindOfClass:UILabel.class]) {
             UILabel *label = (UILabel *)view;
             NSString *text = [label.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -162,9 +187,8 @@ UIImage *I27TBSystemTabButtonImage(UIView *control) {
     UIImage *hiddenImage = nil;
     for (NSUInteger i = 0; i < queue.count && i < 32; ++i) {
         UIView *view = queue[i];
-        NSString *name = NSStringFromClass(object_getClass(view));
-        if ([name rangeOfString:@"badge" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [name rangeOfString:@"background" options:NSCaseInsensitiveSearch].location != NSNotFound) continue;
+        const char *cname = class_getName([view class]);
+        if (cname && (strcasestr(cname, "badge") != NULL || strcasestr(cname, "background") != NULL)) continue;
         if ([view isKindOfClass:UIImageView.class]) {
             UIImageView *imageView = (UIImageView *)view;
             UIImage *image = imageView.image;
@@ -203,7 +227,7 @@ NSInteger I27TBSystemTabSelectedIndex(UITabBar *bar, NSArray<UIView *> *controls
 BOOL I27TBActivateSystemTabControl(UITabBar *bar, UIView *control, NSInteger index) {
     if (!NSThread.isMainThread || !I27TBIsEnabled() || I27TBSystemTabIsCapturing()) return NO;
     if (!bar || !control || !control.window || !bar.window || index < 0) return NO;
-    Class buttonClass = NSClassFromString(@"UITabBarButton");
+    Class buttonClass = I27TBTabBarButtonClass();
     if (![control isKindOfClass:buttonClass] || ![control isKindOfClass:UIControl.class]) return NO;
     UIControl *button = (UIControl *)control;
     if (!button.enabled) return NO;
@@ -274,6 +298,12 @@ static BOOL I27TBIsBaseBar(UITabBar *bar) {
 static void (*I27TBOrigLayout)(UITabBar *, SEL);
 static void (*I27TBOrigWindow)(UITabBar *, SEL);
 static void (*I27TBOrigSelected)(UITabBar *, SEL, UITabBarItem *);
+static void (*I27TBOrigSuperview)(UITabBar *, SEL);
+static void (*I27TBOrigCenter)(UITabBar *, SEL, CGPoint);
+static void (*I27TBOrigBounds)(UITabBar *, SEL, CGRect);
+static void (*I27TBOrigHidden)(UITabBar *, SEL, BOOL);
+static void (*I27TBOrigAlpha)(UITabBar *, SEL, CGFloat);
+static void (*I27TBOrigTransform)(UITabBar *, SEL, CGAffineTransform);
 
 static void I27TB_NGLayout(UITabBar *bar, SEL cmd) {
     I27TBOrigLayout(bar, cmd);
@@ -296,6 +326,36 @@ static void I27TBSelected(UITabBar *bar, SEL cmd, UITabBarItem *item) {
     if (I27TBIsBaseBar(bar) && bar.window) [bar setNeedsLayout];
 }
 
+static void I27TBSuperview(UITabBar *bar, SEL cmd) {
+    I27TBOrigSuperview(bar, cmd);
+    if (I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar]) [I27TBSystemTabsBridge wakePresentation:bar];
+}
+
+static void I27TBCenter(UITabBar *bar, SEL cmd, CGPoint center) {
+    I27TBOrigCenter(bar, cmd, center);
+    if (I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar]) [I27TBSystemTabsBridge wakePresentation:bar];
+}
+
+static void I27TBBounds(UITabBar *bar, SEL cmd, CGRect bounds) {
+    I27TBOrigBounds(bar, cmd, bounds);
+    if (I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar]) [I27TBSystemTabsBridge wakePresentation:bar];
+}
+
+static void I27TBHidden(UITabBar *bar, SEL cmd, BOOL hidden) {
+    I27TBOrigHidden(bar, cmd, hidden);
+    if (I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar]) [I27TBSystemTabsBridge wakePresentation:bar];
+}
+
+static void I27TBAlpha(UITabBar *bar, SEL cmd, CGFloat alpha) {
+    I27TBOrigAlpha(bar, cmd, alpha);
+    if (I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar]) [I27TBSystemTabsBridge wakePresentation:bar];
+}
+
+static void I27TBTransform(UITabBar *bar, SEL cmd, CGAffineTransform transform) {
+    I27TBOrigTransform(bar, cmd, transform);
+    if (I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar]) [I27TBSystemTabsBridge wakePresentation:bar];
+}
+
 static void I27TBInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs) {
     Method method = class_getInstanceMethod(cls, sel);
     if (*original || !method || method_getNumberOfArguments(method) != nargs) return;
@@ -316,6 +376,21 @@ static void I27TBInstall(Class cls, SEL sel, IMP replacement, IMP *original, uns
     }
 }
 
+static void I27TBInstallArg(Class cls, SEL sel, IMP replacement, IMP *original, const char *argEncoding) {
+    Method method = class_getInstanceMethod(cls, sel);
+    if (*original || !method || method_getNumberOfArguments(method) != 3) return;
+    char ret[8] = {0}, arg[64] = {0};
+    method_getReturnType(method, ret, sizeof(ret));
+    method_getArgumentType(method, 2, arg, sizeof(arg));
+    if (ret[0] != 'v' || strcmp(arg, argEncoding) != 0) return;
+    IMP impl = method_getImplementation(method);
+    if (!impl || impl == replacement) return;
+    *original = impl;
+    if (!class_addMethod(cls, sel, replacement, method_getTypeEncoding(method))) {
+        *original = method_setImplementation(method, replacement);
+    }
+}
+
 static void I27TBInstallAll(void) {
     I27TBSystemTabNote(@"loaded-own-replacement", nil);
     Class cls = UITabBar.class;
@@ -323,6 +398,12 @@ static void I27TBInstallAll(void) {
     I27TBInstall(cls, @selector(layoutSubviews), (IMP)I27TB_NGLayout, (IMP *)&I27TBOrigLayout, 2);
     I27TBInstall(cls, @selector(didMoveToWindow), (IMP)I27TBWindow, (IMP *)&I27TBOrigWindow, 2);
     I27TBInstall(cls, @selector(setSelectedItem:), (IMP)I27TBSelected, (IMP *)&I27TBOrigSelected, 3);
+    I27TBInstall(cls, @selector(didMoveToSuperview), (IMP)I27TBSuperview, (IMP *)&I27TBOrigSuperview, 2);
+    I27TBInstallArg(cls, @selector(setCenter:), (IMP)I27TBCenter, (IMP *)&I27TBOrigCenter, @encode(CGPoint));
+    I27TBInstallArg(cls, @selector(setBounds:), (IMP)I27TBBounds, (IMP *)&I27TBOrigBounds, @encode(CGRect));
+    I27TBInstallArg(cls, @selector(setHidden:), (IMP)I27TBHidden, (IMP *)&I27TBOrigHidden, @encode(BOOL));
+    I27TBInstallArg(cls, @selector(setAlpha:), (IMP)I27TBAlpha, (IMP *)&I27TBOrigAlpha, @encode(CGFloat));
+    I27TBInstallArg(cls, @selector(setTransform:), (IMP)I27TBTransform, (IMP *)&I27TBOrigTransform, @encode(CGAffineTransform));
     I27TBSystemTabNote(I27TBOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }
 

@@ -83,5 +83,28 @@ do {
     require(!f.mounted && f.bar.layer.mask == nil, "post-capture detach restores native")
 }
 
+// 6. Demand-driven presentation CADisplayLink settles to 0Hz when idle and wakes on transition.
+resetAll()
+do {
+    let f = BarFixture()
+    SystemTabsBridge.update(f.bar)
+    require(f.mounted && !CADisplayLink.activeLinks.isEmpty, "displayLink active right after mount")
+    for _ in 0..<15 {
+        for link in CADisplayLink.activeLinks { link.fire() }
+    }
+    require(CADisplayLink.activeLinks.isEmpty, "displayLink auto-pauses to 0Hz once settled")
+    SystemTabsBridge.wakePresentation(f.bar)
+    require(!CADisplayLink.activeLinks.isEmpty, "wakePresentation immediately resumes tracking")
+    // Backgrounding pauses active displayLink cleanly.
+    UIApplication.shared.applicationState = .background
+    NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    drain(0.01)
+    require(CADisplayLink.activeLinks.isEmpty, "backgrounding stops presentation displayLink")
+    UIApplication.shared.applicationState = .active
+    NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    drain(0.01)
+    require(!CADisplayLink.activeLinks.isEmpty, "foregrounding resumes presentation tracking")
+}
+
 resetAll()
 print("PASS standalone-0.5 parity Swift checks=\(parityChecks) (Foundation stand-ins, not real UIKit/Metal)")

@@ -1,6 +1,7 @@
 import Metal
 import MetalKit
 import UIKit
+import QuartzCore
 import IOSurface
 import CoreVideo
 
@@ -42,8 +43,13 @@ enum I27TBCaptureStatistics {
 
 private final class I27TBSurfacePool {
     private var cache: [I27TBSurfaceDimensions: [IOSurface]] = [:]
+    private var insertionOrder: [I27TBSurfaceDimensions] = []
+    private var totalCount = 0
+    private var totalBytes = 0
     private let lock = NSLock()
     private let maxSurfacesPerSize = 5
+    private let maxTotalCount = 12
+    private let maxTotalBytes = 8 * 1024 * 1024
 
     struct I27TBSurfaceDimensions: Hashable {
         let width: Int
@@ -56,7 +62,14 @@ private final class I27TBSurfacePool {
 
         if var available = cache[dimensions], !available.isEmpty {
             let surface = available.removeLast()
-            cache[dimensions] = available
+            totalCount = max(0, totalCount - 1)
+            totalBytes = max(0, totalBytes - IOSurfaceGetAllocSize(surface))
+            if available.isEmpty {
+                cache.removeValue(forKey: dimensions)
+                insertionOrder.removeAll { $0 == dimensions }
+            } else {
+                cache[dimensions] = available
+            }
             return surface
         }
 
@@ -72,17 +85,44 @@ private final class I27TBSurfacePool {
             height: IOSurfaceGetHeight(surface)
         )
 
-        guard (cache[dims]?.count ?? 0) < maxSurfacesPerSize else {
+        let bytes = IOSurfaceGetAllocSize(surface)
+        guard bytes <= maxTotalBytes, (cache[dims]?.count ?? 0) < maxSurfacesPerSize else {
             return
         }
 
+        while (totalCount >= maxTotalCount || totalBytes + bytes > maxTotalBytes),
+              let oldest = insertionOrder.first {
+            if var bucket = cache[oldest], !bucket.isEmpty {
+                let evicted = bucket.removeFirst()
+                totalCount = max(0, totalCount - 1)
+                totalBytes = max(0, totalBytes - IOSurfaceGetAllocSize(evicted))
+                if bucket.isEmpty {
+                    cache.removeValue(forKey: oldest)
+                    insertionOrder.removeFirst()
+                } else {
+                    cache[oldest] = bucket
+                }
+            } else {
+                cache.removeValue(forKey: oldest)
+                insertionOrder.removeFirst()
+            }
+        }
+
+        if cache[dims] == nil {
+            insertionOrder.append(dims)
+        }
         cache[dims, default: []].append(surface)
+        totalCount += 1
+        totalBytes += bytes
     }
 
     func clearCache() {
         lock.lock()
         defer { lock.unlock() }
         cache.removeAll()
+        insertionOrder.removeAll()
+        totalCount = 0
+        totalBytes = 0
     }
 
     private func makeSurface(dimensions: I27TBSurfaceDimensions) -> IOSurface? {
@@ -107,6 +147,7 @@ final class I27TBViewLayerCapture {
 
     private let device: MTLDevice
     private let surfacePool = I27TBSurfacePool()
+    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     private var blurScratch: [UInt8] = []
 
     init(device: MTLDevice) {
@@ -128,19 +169,29 @@ final class I27TBViewLayerCapture {
         backdropOverlay: ((CGContext, UIView) -> Void)? = nil
     ) -> I27TBCaptureResult? {
         let previousVisibility = excludedViews.map { $0.isHidden }
-        excludedViews.forEach { $0.isHidden = true }
-
-        // Must follow the exclusion hiding above so excluded subtrees are skipped.
-        let compensation = I27TBCaptureCompensation.begin(in: sourceView, region: limitCompensation ? region : nil)
+        var compensation: [I27TBCaptureCompensation.I27TBEntry] = []
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        UIView.performWithoutAnimation {
+            excludedViews.forEach { $0.isHidden = true }
+            // Must follow the exclusion hiding above so excluded subtrees are skipped.
+            compensation = I27TBCaptureCompensation.begin(in: sourceView, region: limitCompensation ? region : nil)
+        }
+        CATransaction.commit()
 
         var restored = false
         func restoreVisibility() {
             guard !restored else { return }
             restored = true
-            I27TBCaptureCompensation.end(compensation)
-            for (view, wasHidden) in zip(excludedViews, previousVisibility) {
-                view.isHidden = wasHidden
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            UIView.performWithoutAnimation {
+                I27TBCaptureCompensation.end(compensation)
+                for (view, wasHidden) in zip(excludedViews, previousVisibility) {
+                    view.isHidden = wasHidden
+                }
             }
+            CATransaction.commit()
         }
         defer { restoreVisibility() }
 
@@ -178,7 +229,7 @@ final class I27TBViewLayerCapture {
             height: pixelHeight,
             bitsPerComponent: 8,
             bytesPerRow: bytesPerRow,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: colorSpace,
             bitmapInfo: bitmapInfo
         ) else {
             surfacePool.returnSurface(surface)
@@ -229,7 +280,12 @@ final class I27TBViewLayerCapture {
             UIGraphicsPopContext()
         }
         ctx.restoreGState()
-        let meanColor = ctx.makeImage().map(I27TBCaptureStatistics.meanColor(of:)) ?? .grey(0.5)
+        let meanColor = I27TBBackgroundCaptureDraw.meanColor(
+            of: baseAddress,
+            width: pixelWidth,
+            height: pixelHeight,
+            bytesPerRow: bytesPerRow
+        )
 
         let texDesc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm,

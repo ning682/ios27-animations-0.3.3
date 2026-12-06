@@ -14,5 +14,10 @@ static inline BOOL NGAllowsApplicationHooksForBundle(NSBundle *bundle) {
     return YES;
 }
 static inline BOOL NGAllowsApplicationHooks(void) {
-    return NGAllowsApplicationHooksForBundle(NSBundle.mainBundle);
+    static dispatch_once_t once;
+    static BOOL allowed;
+    dispatch_once(&once, ^{
+        allowed = NGAllowsApplicationHooksForBundle(NSBundle.mainBundle);
+    });
+    return allowed;
 }

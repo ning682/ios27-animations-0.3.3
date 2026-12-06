@@ -25,16 +25,15 @@ __attribute__((objc_root_class))
 }
 @end
 @interface NSString : NSObject { @public const char *bytes; unsigned int length; }
+@property(readonly) const char *UTF8String;
 - (BOOL)isEqualToString:(NSString *)other;
 - (BOOL)containsString:(NSString *)other;
 @end
 @implementation NSString
+- (const char *)UTF8String { return bytes; }
 - (BOOL)isEqualToString:(NSString *)other { return other && strcmp(bytes, other->bytes) == 0; }
 - (BOOL)containsString:(NSString *)other { return other && strstr(bytes, other->bytes) != NULL; }
 @end
-static NSString *NSStringFromClass(Class cls) {
-    NSString *s = [NSString new]; s->bytes = cls ? class_getName(cls) : ""; return s;
-}
 typedef struct { unsigned long state; id *itemsPtr; unsigned long *mutationsPtr; unsigned long extra[5]; } NSFastEnumerationState;
 @interface NSArray<__covariant Element> : NSObject { @public id entries[64]; NSUInteger used; }
 + (id)arrayWithObjects:(const id [])objects count:(NSUInteger)count;

@@ -1,12 +1,14 @@
 import UIKit
 import QuartzCore
 
+private let ngIsClockHost = Bundle.main.bundleIdentifier == "com.apple.mobiletimer"
+
 // The overlay itself never has an intentional animation. In Clock, prevent
 // implicit actions inherited from a host list transaction at this layer only.
 // Knob and glass layers retain their own explicit animations.
 private final class NGClockOverlayLayer: CALayer {
     override func action(forKey event: String) -> CAAction? {
-        if Bundle.main.bundleIdentifier == "com.apple.mobiletimer" {
+        if ngIsClockHost {
             switch event {
             case "position", "bounds", "anchorPoint", "transform", "opacity", "hidden", "sublayerTransform":
                 return NSNull()
@@ -35,7 +37,7 @@ final class NGTheseusSwitch: UIView {
         backgroundColor = .clear
         clipsToBounds = false
         isOpaque = false
-        toggle.isolatesClockCapture = Bundle.main.bundleIdentifier == "com.apple.mobiletimer"
+        toggle.isolatesClockCapture = ngIsClockHost
         addSubview(toggle)
         toggle.frame = bounds
         toggle.onValueChanged = { [weak self] value in self?.onChanged?(value) }

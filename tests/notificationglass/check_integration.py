@@ -11,8 +11,12 @@ MODULE = ROOT / 'iOS27Animations/NotificationGlass'
 RES = ROOT / 'iOS27Animations/Prefs/Resources'
 origin = json.loads((ROOT / 'tests/fixtures/notificationglass-source-023.json').read_text())
 assert origin['commit'] == '4ce3b2e288456b3af8c9e23757aa8e2bbb65c12e'
-for name in ('NPGGlassPlatterView.m', 'NPGStackGeometry.h'):
-    assert hashlib.sha256((MODULE/name).read_bytes()).hexdigest() == origin['files'][name], name
+assert hashlib.sha256((MODULE/'NPGStackGeometry.h').read_bytes()).hexdigest() == origin['files']['NPGStackGeometry.h'], 'NPGStackGeometry.h'
+view_src = (MODULE/'NPGGlassPlatterView.m').read_text()
+# Renderer visual math is locked by performance_equivalence.py; verify zero-loss performance contracts.
+for item in ('NPGEnsurePreferencesObserver', 'NPGReloadPreferencesCache', 'gNPGLivePlatters',
+             'if (maskAlpha >= 0.999)', 'if (nextIntensity >= 0.999)', '_fixedMaterialView = [UIImageView new];'):
+    assert item in view_src, item
 make = (ROOT/'iOS27Animations/Makefile').read_text()
 units = ['NotificationGlass.m','NPGGlassPlatterView.m','NPGActionGlass.m','NotificationGlassIntegration.m']
 for name in units:

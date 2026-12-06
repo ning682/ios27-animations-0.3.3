@@ -41,12 +41,18 @@ enum I27TBCaptureCompensation {
 
     private static func apply(to view: UIView, in root: UIView, region: CGRect?, entries: inout [I27TBEntry]) {
         guard !view.isHidden, view.alpha > 0.01 else { return }
-        // An unclipped ancestor may have in-range descendants even when its
-        // own rect is outside the capture. Prune only proven clipped branches.
-        if let region, view !== root, view.clipsToBounds,
-           !view.convert(view.bounds, to: root).intersects(region) { return }
+        // Skip compensating off-region effect views and template icons (e.g. page
+        // content far above the tab bar), while still traversing unclipped ancestors
+        // so overflowing children inside the capture region remain compensated.
+        let intersects: Bool
+        if let region, view !== root {
+            intersects = view.convert(view.bounds, to: root).intersects(region)
+            if !intersects && view.clipsToBounds { return }
+        } else {
+            intersects = true
+        }
 
-        if let effectView = view as? UIVisualEffectView, effectView.effect != nil {
+        if intersects, let effectView = view as? UIVisualEffectView, effectView.effect != nil {
             entries.append(I27TBEntry(
                 view: effectView,
                 originalColor: effectView.backgroundColor,
@@ -61,7 +67,7 @@ enum I27TBCaptureCompensation {
 
         // `layer.render` cannot read a CAMetalLayer, so the host is hidden and
         // a veil (or the glass's own snapshot) stands in.
-        if let glass = view as? I27TBTheseusView, let host = glass.captureMetalHost {
+        if intersects, let glass = view as? I27TBTheseusView, let host = glass.captureMetalHost {
             var entry = I27TBEntry(
                 view: glass,
                 originalColor: glass.backgroundColor,
@@ -91,7 +97,7 @@ enum I27TBCaptureCompensation {
 
         // `layer.render(in:)` applies template tints at display time, not into
         // `layer.contents`, so a pre-tinted `.alwaysOriginal` bitmap stands in.
-        if #available(iOS 13.0, *),
+        if intersects, #available(iOS 13.0, *),
            let imageView = view as? UIImageView,
            let image = imageView.image,
            image.renderingMode == .alwaysTemplate {

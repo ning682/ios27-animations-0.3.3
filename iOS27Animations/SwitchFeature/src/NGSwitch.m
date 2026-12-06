@@ -11,7 +11,22 @@ static NSHashTable<UISwitch *> *NGBoundSwitches(void) {
     return gNGBoundSwitches;
 }
 static BOOL NGIsClock(void) {
-    return [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.mobiletimer"];
+    static BOOL isClock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        isClock = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.mobiletimer"];
+    });
+    return isClock;
+}
+static Class NGAlarmCellClass(void) {
+    static Class cls;
+    if (!cls) cls = NSClassFromString(@"MTAAlarmTableViewCell");
+    return cls;
+}
+static Class NGSwitchComponentClass(void) {
+    static Class cls;
+    if (!cls) cls = NSClassFromString(@"NGTheseusSwitch");
+    return cls;
 }
 #if NG_CLOCK_TRACE
 static void NGClockTrace(UISwitch *source, UIView *overlay, NSString *event) {
@@ -110,7 +125,8 @@ void NGClockScheduleReplay(UITableView *table) {
             [current numberOfRowsInSection:ticket.path.section] != ticket.rowCount ||
             ticket.path.row >= ticket.rowCount || current.editing) return;
         UITableViewCell *cell = [current cellForRowAtIndexPath:ticket.path];
-        if (!cell.window || ![cell isKindOfClass:NSClassFromString(@"MTAAlarmTableViewCell")] ||
+        Class alarmCellClass = NGAlarmCellClass();
+        if (!cell.window || !alarmCellClass || ![cell isKindOfClass:alarmCellClass] ||
             ![current.indexPathsForVisibleRows containsObject:ticket.path] ||
             ![[current indexPathForCell:cell] isEqual:ticket.path]) return;
         NGSwitchBinding *binding = NGClockFindBinding(cell);
@@ -133,7 +149,8 @@ void NGClockScheduleReplay(UITableView *table) {
 static UITableView *NGClockBeginReplay(NGSwitchBinding *binding, BOOL value) {
     UITableViewCell *cell = nil;
     UITableView *table = NGClockTableForSource(binding.source, &cell);
-    if (!table || ![cell isKindOfClass:NSClassFromString(@"MTAAlarmTableViewCell")]) return nil;
+    Class alarmCellClass = NGAlarmCellClass();
+    if (!table || !alarmCellClass || ![cell isKindOfClass:alarmCellClass]) return nil;
     // Supersede an older tap before validating the new ticket.
     objc_setAssociatedObject(table, &kNGClockReplayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSIndexPath *path = [table indexPathForCell:cell];
@@ -186,11 +203,18 @@ static UITableView *NGClockBeginReplay(NGSwitchBinding *binding, BOOL value) {
 static void NGApplySwitchState(UISwitch *source, NGSwitchBinding *binding) {
     if (binding.forwarding) return;
     id<NGSwitchComponent> component = (id)binding.overlay;
+    BOOL displayed = [(id)component isOn];
+    BOOL native = source.isOn;
+    BOOL enabled = source.enabled;
+    BOOL enabledDirty = !binding.enabledKnown || binding.mirroredEnabled != enabled;
+    NSString *label = source.accessibilityLabel;
+    BOOL labelDirty = binding.overlay.accessibilityLabel != label && ![binding.overlay.accessibilityLabel isEqualToString:label];
+    BOOL alphaDirty = binding.overlay.alpha != binding.originalAlpha;
+    BOOL clockDirty = NGIsClock() && (source.layer.opacity != 0 || [source.layer animationForKey:@"opacity"] != nil);
+    if (displayed == native && !enabledDirty && !labelDirty && !alphaDirty && !clockDirty) return;
     NGWithoutAnimation(^{
         // UIKit's animated flag describes the native control, not a user gesture
         // on our overlay. A same-value refresh must be a strict no-op.
-        BOOL displayed = [(id)component isOn];
-        BOOL native = source.isOn;
         if (displayed != native) {
             NGClockTrace(source, binding.overlay, @"nativeValueChanged");
             [component setOn:native animated:NO];
@@ -199,19 +223,17 @@ static void NGApplySwitchState(UISwitch *source, NGSwitchBinding *binding) {
                 NGClockScheduleReplay(NGClockTableForSource(source, NULL));
             }
         }
-        BOOL enabled = source.enabled;
-        if (!binding.enabledKnown || binding.mirroredEnabled != enabled) {
-            SEL selector = NSSelectorFromString(@"setControlEnabled:");
+        if (enabledDirty) {
+            SEL selector = @selector(setControlEnabled:);
             if ([binding.overlay respondsToSelector:selector])
                 ((void(*)(id,SEL,BOOL))objc_msgSend)(binding.overlay,selector,enabled);
             binding.enabledKnown = YES;
             binding.mirroredEnabled = enabled;
         }
-        NSString *label = source.accessibilityLabel;
-        if (binding.overlay.accessibilityLabel != label && ![binding.overlay.accessibilityLabel isEqualToString:label])
+        if (labelDirty)
             binding.overlay.accessibilityLabel = label;
-        if (binding.overlay.alpha != binding.originalAlpha) binding.overlay.alpha = binding.originalAlpha;
-        if (NGIsClock()) {
+        if (alphaDirty) binding.overlay.alpha = binding.originalAlpha;
+        if (clockDirty) {
             // The sibling overlay owns its visuals; never let a native opacity
             // transition briefly reveal the underlying switch during a list update.
             if (source.layer.opacity != 0) source.layer.opacity = 0;
@@ -337,7 +359,7 @@ void NGRefreshSwitch(UISwitch *source) {
         if (!NGBundleResources()) return; // Do not hide a working native control if resources are missing.
         binding = [NGSwitchBinding new]; binding.source = source;
         binding.originalAlpha = source.alpha; binding.originalAccessibility = source.isAccessibilityElement;
-        Class component = NSClassFromString(@"NGTheseusSwitch"); if (!component) return;
+        Class component = NGSwitchComponentClass(); if (!component) return;
         binding.overlay = [[component alloc] initWithFrame:CGRectMake(0,0,63,28)];
         __weak NGSwitchBinding *weak = binding;
         [(id<NGSwitchComponent>)binding.overlay setOnChanged:^(BOOL value) { [weak commit:value]; }];

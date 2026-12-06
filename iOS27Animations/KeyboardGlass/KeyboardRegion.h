@@ -2,8 +2,9 @@
 // Read-only region resolution. UIInputSetHostView can fill the entire display;
 // its class name/bounds alone are never evidence of a visible keyboard.
 static BOOL NGKeyboardWindow(UIWindow *window) {
-    NSString *name=NSStringFromClass(window.class);
-    return [name containsString:@"Keyboard"] || [name containsString:@"TextEffects"];
+    if(!window)return NO;
+    const char *name=class_getName([window class]);
+    return name && (strstr(name,"Keyboard")!=NULL || strstr(name,"TextEffects")!=NULL);
 }
 static BOOL NGVisibleKeyboardRegion(UIView *host,CGRect *result) {
     UIWindow *window=host.window;

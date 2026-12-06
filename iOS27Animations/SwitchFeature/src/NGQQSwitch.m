@@ -75,19 +75,25 @@ static BOOL NGQQVisible(UISwitch *source) {
 }
 static void NGQQSuppressNative(NGQQBinding *binding) {
     UISwitch *source = binding.source;
-    for (NGQQSavedLayer *saved in [binding.layers copy]) {
-        if (!saved.layer || saved.layer.superlayer != source.layer) {
-            if (saved.layer.mask == saved.mask) saved.layer.mask = saved.originalMask;
-            [binding.layers removeObject:saved];
+    CALayer *sourceLayer = source.layer;
+    CALayer *visualLayer = binding.visual.layer;
+    NSMutableArray<NGQQSavedLayer *> *savedLayers = binding.layers;
+    for (NSInteger idx = (NSInteger)savedLayers.count - 1; idx >= 0; idx--) {
+        NGQQSavedLayer *saved = savedLayers[(NSUInteger)idx];
+        CALayer *layer = saved.layer;
+        if (!layer || layer.superlayer != sourceLayer) {
+            if (layer.mask == saved.mask) layer.mask = saved.originalMask;
+            [savedLayers removeObjectAtIndex:(NSUInteger)idx];
         }
     }
-    for (CALayer *layer in [source.layer.sublayers copy]) {
-        if (layer == binding.visual.layer) continue;
+    NSArray<CALayer *> *sublayers = sourceLayer.sublayers;
+    for (CALayer *layer in sublayers) {
+        if (layer == visualLayer) continue;
         NGQQSavedLayer *saved = nil;
-        for (NGQQSavedLayer *item in binding.layers) if (item.layer == layer) { saved = item; break; }
+        for (NGQQSavedLayer *item in savedLayers) if (item.layer == layer) { saved = item; break; }
         if (!saved) {
             saved = [NGQQSavedLayer new]; saved.layer = layer; saved.mask = [CALayer layer];
-            [binding.layers addObject:saved];
+            [savedLayers addObject:saved];
         }
         if (layer.mask != saved.mask) { saved.originalMask = layer.mask; layer.mask = saved.mask; }
     }
@@ -187,7 +193,9 @@ void NGQQRefreshSwitch(UISwitch *source) {
     if (binding.refreshing) return;
     if (!binding) {
         if (!NGBundleResources()) return;
-        Class cls = NSClassFromString(@"NGQQTheseusSwitch"); if (!cls) return;
+        static Class qqSwitchClass;
+        if (!qqSwitchClass) qqSwitchClass = NSClassFromString(@"NGQQTheseusSwitch");
+        Class cls = qqSwitchClass; if (!cls) return;
         binding = [NGQQBinding new]; binding.source = source;
         binding.clips = source.clipsToBounds; binding.layers = [NSMutableArray array];
         binding.visual = [[cls alloc] initWithFrame:CGRectMake(0,0,63,28)];
@@ -218,12 +226,15 @@ void NGQQRefreshSwitch(UISwitch *source) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
         if (binding.visual.superview != source) [source addSubview:binding.visual];
-        [source bringSubviewToFront:binding.visual];
-        source.clipsToBounds = NO;
-        binding.visual.transform = CGAffineTransformIdentity;
-        binding.visual.bounds = CGRectMake(0,0,63,28);
-        binding.visual.center = CGPointMake(CGRectGetMidX(source.bounds),CGRectGetMidY(source.bounds));
-        binding.visual.hidden = source.hidden || CGRectIsEmpty(source.bounds);
+        else if (source.subviews.lastObject != binding.visual) [source bringSubviewToFront:binding.visual];
+        if (source.clipsToBounds) source.clipsToBounds = NO;
+        if (!CGAffineTransformIsIdentity(binding.visual.transform)) binding.visual.transform = CGAffineTransformIdentity;
+        CGRect targetBounds = CGRectMake(0,0,63,28);
+        if (!CGRectEqualToRect(binding.visual.bounds, targetBounds)) binding.visual.bounds = targetBounds;
+        CGPoint targetCenter = CGPointMake(CGRectGetMidX(source.bounds),CGRectGetMidY(source.bounds));
+        if (!CGPointEqualToPoint(binding.visual.center, targetCenter)) binding.visual.center = targetCenter;
+        BOOL targetHidden = source.hidden || CGRectIsEmpty(source.bounds);
+        if (binding.visual.hidden != targetHidden) binding.visual.hidden = targetHidden;
         NGQQSuppressNative(binding);
     } @finally { [CATransaction commit]; binding.refreshing = NO; }
     if (!NGQQVisible(source)) {

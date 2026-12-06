@@ -5,8 +5,18 @@ final class I27TBTexturePool {
 
     private let device: MTLDevice
     private var availableTextures: [I27TBTextureDimensions: [MTLTexture]] = [:]
+    private var insertionOrder: [I27TBTextureDimensions] = []
+    private var totalPooledCount = 0
+    private var totalPooledBytes = 0
     private let lock = NSLock()
     private let maxPooledPerDimension = 5
+    private let maxTotalCount = 24
+    private let maxTotalBytes = 8 * 1024 * 1024
+
+    private static func estimatedBytes(width: Int, height: Int, mipmapped: Bool) -> Int {
+        let base = max(width, 1) * max(height, 1) * 4
+        return mipmapped ? (base * 4) / 3 : base
+    }
 
     struct I27TBTextureDimensions: Hashable {
         let width: Int
@@ -27,7 +37,14 @@ final class I27TBTexturePool {
 
         if var pooled = availableTextures[dims], !pooled.isEmpty {
             let texture = pooled.removeLast()
-            availableTextures[dims] = pooled
+            totalPooledCount = max(0, totalPooledCount - 1)
+            totalPooledBytes = max(0, totalPooledBytes - Self.estimatedBytes(width: dims.width, height: dims.height, mipmapped: dims.mipmapped))
+            if pooled.isEmpty {
+                availableTextures.removeValue(forKey: dims)
+                insertionOrder.removeAll { $0 == dims }
+            } else {
+                availableTextures[dims] = pooled
+            }
             return texture
         }
 
@@ -45,26 +62,56 @@ final class I27TBTexturePool {
             mipmapped: texture.mipmapLevelCount > 1
         )
 
-        guard (availableTextures[dims]?.count ?? 0) < maxPooledPerDimension else {
+        let bytes = Self.estimatedBytes(width: dims.width, height: dims.height, mipmapped: dims.mipmapped)
+        guard bytes <= maxTotalBytes, (availableTextures[dims]?.count ?? 0) < maxPooledPerDimension else {
             return
         }
 
+        while (totalPooledCount >= maxTotalCount || totalPooledBytes + bytes > maxTotalBytes),
+              let oldest = insertionOrder.first {
+            if var bucket = availableTextures[oldest], !bucket.isEmpty {
+                bucket.removeFirst()
+                totalPooledCount = max(0, totalPooledCount - 1)
+                totalPooledBytes = max(0, totalPooledBytes - Self.estimatedBytes(width: oldest.width, height: oldest.height, mipmapped: oldest.mipmapped))
+                if bucket.isEmpty {
+                    availableTextures.removeValue(forKey: oldest)
+                    insertionOrder.removeFirst()
+                } else {
+                    availableTextures[oldest] = bucket
+                }
+            } else {
+                availableTextures.removeValue(forKey: oldest)
+                insertionOrder.removeFirst()
+            }
+        }
+
+        if availableTextures[dims] == nil {
+            insertionOrder.append(dims)
+        }
         availableTextures[dims, default: []].append(texture)
+        totalPooledCount += 1
+        totalPooledBytes += bytes
     }
 
     func drain() {
         lock.lock()
         defer { lock.unlock() }
         availableTextures.removeAll()
+        insertionOrder.removeAll()
+        totalPooledCount = 0
+        totalPooledBytes = 0
     }
 
     func trimExcess() {
         lock.lock()
         defer { lock.unlock() }
 
-        for dims in availableTextures.keys {
+        for dims in Array(availableTextures.keys) {
             if let textures = availableTextures[dims], textures.count > 1 {
+                let removed = textures.count - 1
                 availableTextures[dims] = Array(textures.suffix(1))
+                totalPooledCount = max(0, totalPooledCount - removed)
+                totalPooledBytes = max(0, totalPooledBytes - removed * Self.estimatedBytes(width: dims.width, height: dims.height, mipmapped: dims.mipmapped))
             }
         }
     }

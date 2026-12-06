@@ -71,6 +71,19 @@ private struct I27TBTabData: Equatable {
     private var presentationLink: CADisplayLink?
     private var presentationTicker: I27TBSystemTabsPresentationTicker?
     private var lastSyncFrame: CGRect = .null
+    private var idlePresentationFrames = 0
+    private var isBackgrounded = false
+    private var lastPeriodicBounds: CGRect = .null
+    private var lastPeriodicFrame: CGRect = .null
+    private var lastPeriodicTransform: CGAffineTransform = .identity
+    private var lastPeriodicHidden = false
+    private var lastPeriodicAlpha: CGFloat = -1
+    private var lastPeriodicCustomizing = false
+    private var lastPeriodicUserInteraction = true
+    private var lastPeriodicSelected: ObjectIdentifier?
+    private var lastPeriodicTint: UIColor?
+    private var lastPeriodicUnselectedTint: UIColor?
+    private var lastPeriodicItemSnapshot: [(id: ObjectIdentifier, title: String?, badge: String?, badgeColor: UIColor?, accessibility: String?, enabled: Bool, image: ObjectIdentifier?, selectedImage: ObjectIdentifier?)] = []
 
     init(_ bar: UITabBar) {
         native = bar
@@ -92,15 +105,35 @@ private struct I27TBTabData: Equatable {
         !isDetached && Thread.isMainThread && !I27TBSystemTabIsCapturing() && I27TBIsEnabled()
     }
 
+    private func hasActiveAnimation(on bar: UITabBar, upTo win: UIWindow) -> Bool {
+        var layer: CALayer? = bar.layer
+        var depth = 0
+        while let current = layer, depth < 16 {
+            if let keys = current.animationKeys(), !keys.isEmpty { return true }
+            if current === win.layer { break }
+            layer = current.superlayer
+            depth += 1
+        }
+        return false
+    }
+
     /// UIKit animates pushes and pops on the bar's presentation layer while the
     /// model frame is already final. Following it per frame keeps the replacement
     /// bar glued to the real bar instead of hanging behind or flashing into view.
+    /// Automatically pauses once settled so idle pages and backgrounded apps do
+    /// not run a 60 Hz display link.
     private func startPresentationTracking() {
-        guard canUpdate(), presentationLink == nil else { return }
+        guard canUpdate(), !isBackgrounded, UIApplication.shared.applicationState != .background else { return }
+        idlePresentationFrames = 0
+        guard presentationLink == nil else { return }
         let ticker = I27TBSystemTabsPresentationTicker()
         ticker.state = self
         let link = CADisplayLink(target: ticker, selector: Selector("step"))
-        link.preferredFramesPerSecond = 60
+        if #available(iOS 15.0, *) {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        } else {
+            link.preferredFramesPerSecond = 60
+        }
         link.add(to: .main, forMode: .common)
         presentationTicker = ticker
         presentationLink = link
@@ -111,10 +144,23 @@ private struct I27TBTabData: Equatable {
         presentationLink = nil
         presentationTicker = nil
         lastSyncFrame = .null
+        idlePresentationFrames = 0
     }
 
+    func wakePresentation() {
+        guard canUpdate(), isPresented, !isBackgrounded,
+              UIApplication.shared.applicationState != .background else { return }
+        syncPresentation()
+        startPresentationTracking()
+    }
+
+    var isPresentationTrackingActive: Bool { presentationLink != nil }
+
     fileprivate func syncPresentation() {
-        guard canUpdate() else { return }
+        guard canUpdate(), !isBackgrounded, UIApplication.shared.applicationState != .background else {
+            stopPresentationTracking()
+            return
+        }
         guard let bar = native, let parent = bar.superview, glass.superview === parent,
               let win = bar.window else {
             stopPresentationTracking()
@@ -129,23 +175,102 @@ private struct I27TBTabData: Equatable {
                                                 dy: origin.y - model.frame.minY)
         let targetInWindow = parent.convert(target, to: win)
         let hidden = bar.isHidden || bar.isCustomizing || opacity <= 0.005 || !win.bounds.intersects(targetInWindow)
-        if glass.isHidden != hidden { glass.isHidden = hidden }
+        var changed = false
+        if glass.isHidden != hidden { glass.isHidden = hidden; changed = true }
         if !hidden {
-            if glass.alpha != opacity { glass.alpha = opacity }
+            if glass.alpha != opacity { glass.alpha = opacity; changed = true }
             if lastSyncFrame != target {
                 glass.frame = target
                 lastSyncFrame = target
+                changed = true
             }
         }
         // Match standalone 27TabBar 0.5: reassert nativeMask whenever UIKit resets it.
-        if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
-        if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds }
+        if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask; changed = true }
+        if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds; changed = true }
+
+        let presentationMatchesModel = origin == model.frame.origin
+            && abs(opacity - CGFloat(model.opacity)) <= 0.001
+        if changed || !presentationMatchesModel || hasActiveAnimation(on: bar, upTo: win) {
+            idlePresentationFrames = 0
+        } else {
+            idlePresentationFrames += 1
+            if idlePresentationFrames >= 12 {
+                stopPresentationTracking()
+            }
+        }
+    }
+
+    private func startMetadataTimer(mount: UInt64) {
+        guard timer == nil, canUpdate(), isPresented, !isBackgrounded,
+              UIApplication.shared.applicationState != .background else { return }
+        let hosted = glass.ngUseHostPosition
+        let interval: TimeInterval = hosted ? 0.5 : (1.0 / 12)
+        let next = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.canUpdate(), !self.isBackgrounded, self.generation == mount,
+                      let bar = self.native, !self.glass.ngHostIsInteracting else { return }
+                if hosted && !self.needsPeriodicUpdate(for: bar) { return }
+                I27TBSystemTabsBridge.update(bar)
+            }
+        }
+        next.tolerance = hosted ? 0.15 : 0.02
+        RunLoop.main.add(next, forMode: .common)
+        timer = next
+    }
+
+    private func recordPeriodicSnapshot(for bar: UITabBar) {
+        lastPeriodicBounds = bar.bounds
+        lastPeriodicFrame = bar.frame
+        lastPeriodicTransform = bar.transform
+        lastPeriodicHidden = bar.isHidden
+        lastPeriodicAlpha = bar.alpha
+        lastPeriodicCustomizing = bar.isCustomizing
+        lastPeriodicUserInteraction = bar.isUserInteractionEnabled
+        lastPeriodicSelected = bar.selectedItem.map(ObjectIdentifier.init)
+        lastPeriodicTint = bar.tintColor
+        lastPeriodicUnselectedTint = bar.unselectedItemTintColor
+        lastPeriodicItemSnapshot = (bar.items ?? []).map {
+            (ObjectIdentifier($0), $0.title, $0.badgeValue, $0.badgeColor, $0.accessibilityLabel, $0.isEnabled,
+             $0.image.map(ObjectIdentifier.init), $0.selectedImage.map(ObjectIdentifier.init))
+        }
+    }
+
+    private func needsPeriodicUpdate(for bar: UITabBar) -> Bool {
+        guard let win = bar.window, let parent = bar.superview, glass.superview === parent else { return true }
+        if bar.layer.mask !== nativeMask || nativeMask.frame != bar.bounds { return true }
+        if bar.bounds != lastPeriodicBounds || bar.frame != lastPeriodicFrame ||
+           bar.transform != lastPeriodicTransform ||
+           bar.isHidden != lastPeriodicHidden || bar.alpha != lastPeriodicAlpha ||
+           bar.isCustomizing != lastPeriodicCustomizing ||
+           bar.isUserInteractionEnabled != lastPeriodicUserInteraction { return true }
+        if let pres = bar.layer.presentation(),
+           pres.frame.origin != bar.layer.frame.origin || abs(pres.opacity - bar.layer.opacity) > 0.001 {
+            startPresentationTracking()
+        }
+        if bar.tintColor !== lastPeriodicTint || bar.unselectedItemTintColor !== lastPeriodicUnselectedTint { return true }
+        if glass.overrideUserInterfaceStyle != bar.overrideUserInterfaceStyle { return true }
+        if glass.effectiveUserInterfaceLayoutDirection != bar.effectiveUserInterfaceLayoutDirection { return true }
+        if bar.selectedItem.map(ObjectIdentifier.init) != lastPeriodicSelected { return true }
+        let items = bar.items ?? []
+        if items.count != lastPeriodicItemSnapshot.count { return true }
+        for (i, item) in items.enumerated() {
+            let snap = lastPeriodicItemSnapshot[i]
+            if snap.id != ObjectIdentifier(item) || snap.title != item.title ||
+               snap.badge != item.badgeValue || snap.badgeColor !== item.badgeColor ||
+               snap.accessibility != item.accessibilityLabel || snap.enabled != item.isEnabled ||
+               snap.image != item.image.map(ObjectIdentifier.init) ||
+               snap.selectedImage != item.selectedImage.map(ObjectIdentifier.init) { return true }
+        }
+        if hasActiveAnimation(on: bar, upTo: win) { startPresentationTracking() }
+        return false
     }
 
     func attach(to bar: UITabBar, in parent: UIView, at frame: CGRect) {
         guard canUpdate(), !isPresented else { return }
         generation &+= 1
         let mount = generation
+        isBackgrounded = UIApplication.shared.applicationState == .background
         glass.ngExcludedBar = bar
         glass.ngApplyHostFrame(frame)
         glass.ngPrepareReplacement()
@@ -165,17 +290,7 @@ private struct I27TBTabData: Equatable {
             if !I27TBSystemTabIsCapturing() { glass.removeFromSuperview() }
             return
         }
-        timer = Timer(timeInterval: 1.0 / 12, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.canUpdate(), self.generation == mount,
-                      let bar = self.native, !self.glass.ngHostIsInteracting else { return }
-                I27TBSystemTabsBridge.update(bar)
-            }
-        }
-        if let timer {
-            timer.tolerance = 0.02
-            RunLoop.main.add(timer, forMode: .common)
-        }
+        startMetadataTimer(mount: mount)
         startPresentationTracking()
         let fallback = DispatchWorkItem { [weak self] in
             guard let self, self.canUpdate(), self.generation == mount, !self.metalPresented else { return }
@@ -227,14 +342,54 @@ private struct I27TBTabData: Equatable {
         glass.alpha = presentedAlpha
         CATransaction.commit()
         glass.isUserInteractionEnabled = !glass.isHidden && bar.isUserInteractionEnabled
-        if bar.window != nil { startPresentationTracking() } else { stopPresentationTracking() }
+        if bar.window != nil && !isBackgrounded && UIApplication.shared.applicationState != .background {
+            startMetadataTimer(mount: generation)
+            startPresentationTracking()
+        } else {
+            timer?.invalidate()
+            timer = nil
+            stopPresentationTracking()
+        }
     }
 
     func suspend() {
         guard !I27TBSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
+        timer?.invalidate()
+        timer = nil
         stopPresentationTracking()
         glass.isHidden = true
         glass.isUserInteractionEnabled = false
+    }
+
+    func pauseForBackground() {
+        guard !isDetached else { return }
+        isBackgrounded = true
+        timer?.invalidate()
+        timer = nil
+        stopPresentationTracking()
+        var queue: [UIView] = [glass]
+        var cursor = 0
+        while cursor < queue.count, cursor < 4096 {
+            let view = queue[cursor]
+            cursor += 1
+            if let surface = view as? I27TBTheseusView {
+                surface.continuousUpdate = false
+                surface.pauseRendering()
+            }
+            for child in view.subviews.prefix(128) {
+                guard queue.count < 4096 else { break }
+                queue.append(child)
+            }
+        }
+    }
+
+    func resumeFromBackground() {
+        guard !isDetached else { return }
+        isBackgrounded = false
+        if isPresented, native?.window != nil {
+            startMetadataTimer(mount: generation)
+            startPresentationTracking()
+        }
     }
 
     private func stopOwnedRendering() {
@@ -287,6 +442,8 @@ private struct I27TBTabData: Equatable {
         glass.ngExcludedBar = nil
         data.removeAll()
         scrollSample.removeAll()
+        lastPeriodicItemSnapshot.removeAll()
+        isBackgrounded = false
     }
 
     func apply(_ tabs: [I27TBTabData], index: Int, bar: UITabBar, frame: CGRect) {
@@ -315,9 +472,10 @@ private struct I27TBTabData: Equatable {
             data = tabs
         }
         if !activationPending { glass.ngApplySelection(index) }
-        // Sample while a scroll view behind the bar is moving. Update stable
-        // content at a slower cadence (e.g. badges, asynchronously loaded cells).
-        guard !glass.ngHostIsInteracting else { return }
+        recordPeriodicSnapshot(for: bar)
+        // Hosted platter uses native UIVisualEffectView blur and ignores
+        // invalidateBackground(); skip the 128-view scroll-tree BFS in hosted mode.
+        guard !glass.ngHostIsInteracting, !glass.ngUseHostPosition else { return }
         refreshTick = (refreshTick + 1) % 8
         let scroll = sampleScroll(in: bar)
         if scroll != scrollSample || refreshTick == 0 {
@@ -379,16 +537,33 @@ private struct I27TBTabData: Equatable {
         UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataDidBecomeAvailableNotification,
         UIAccessibility.voiceOverStatusDidChangeNotification,
         UIAccessibility.reduceTransparencyStatusDidChangeNotification].map { name in
-        NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
+            let isBackground = note.name == UIApplication.didEnterBackgroundNotification
+            let isForeground = note.name == UIApplication.didBecomeActiveNotification
+                || note.name == UIApplication.protectedDataDidBecomeAvailableNotification
             MainActor.assumeIsolated {
                 let generation = refreshGeneration
                 DispatchQueue.main.async {
                     guard generation == refreshGeneration, I27TBIsEnabled() else { return }
                     guard !I27TBSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
+                    if isBackground {
+                        let owned = states.objectEnumerator()?.allObjects as? [I27TBSystemTabsState] ?? []
+                        for state in owned { state.pauseForBackground() }
+                        return
+                    }
+                    if isForeground {
+                        let owned = states.objectEnumerator()?.allObjects as? [I27TBSystemTabsState] ?? []
+                        for state in owned { state.resumeFromBackground() }
+                    }
                     for bar in observed.allObjects.prefix(128) { update(bar) }
                 }
             }
         }
+    }
+
+    @objc(wakePresentation:) static func wakePresentation(_ bar: UITabBar) {
+        guard Thread.isMainThread, I27TBIsEnabled(), !I27TBSystemTabIsCapturing() else { return }
+        states.object(forKey: bar)?.wakePresentation()
     }
 
     @objc(suspend:) static func suspend(_ bar: UITabBar) {

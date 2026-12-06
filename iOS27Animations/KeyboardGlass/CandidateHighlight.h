@@ -15,7 +15,8 @@ static void NGRestoreHighlightViews(UIView *scope) {
     }
 }
 static BOOL NGIsCandidateCell(id cell) {
-    Class cls=NSClassFromString(@"TUICandidateCell");
+    static Class cls;
+    if (!cls) cls=NSClassFromString(@"TUICandidateCell");
     return cls && [cell isKindOfClass:cls];
 }
 static void NGTrackHighlightHost(UIView *view) {
@@ -25,19 +26,23 @@ static void NGTrackHighlightHost(UIView *view) {
 static BOOL NGObjectGetter(Class cls,SEL selector) {
     Method m=class_getInstanceMethod(cls,selector);
     if (!m || method_getNumberOfArguments(m)!=2) return NO;
-    char *type=method_copyReturnType(m);
-    BOOL ok=type && type[0]=='@'; free(type); return ok;
+    char type[8]={0};
+    method_getReturnType(m,type,sizeof(type));
+    return type[0]=='@';
 }
 static BOOL NGBackgroundSetter(Class cls,SEL selector) {
     Method m=class_getInstanceMethod(cls,selector);
     if (!m || method_getNumberOfArguments(m)!=4) return NO;
-    char *ret=method_copyReturnType(m),*a=method_copyArgumentType(m,2),*b=method_copyArgumentType(m,3);
-    BOOL ok=ret && strcmp(ret,"v")==0 && a && a[0]=='@' && b && b[0]=='@';
-    free(ret);free(a);free(b);return ok;
+    char ret[8]={0},a[8]={0},b[8]={0};
+    method_getReturnType(m,ret,sizeof(ret));
+    method_getArgumentType(m,2,a,sizeof(a));
+    method_getArgumentType(m,3,b,sizeof(b));
+    return strcmp(ret,"v")==0 && a[0]=='@' && b[0]=='@';
 }
 static void NGPaintCandidateCell(UIView *cell) {
     if(!NGSystemKeyboardMode() || !NGHideCandidateHighlight || !NGIsCandidateCell(cell))return;
-    SEL selector=NSSelectorFromString(@"updateBackground:color:");
+    static SEL selector;
+    if (!selector) selector=NSSelectorFromString(@"updateBackground:color:");
     if (NGBackgroundSetter(object_getClass(cell),selector)) {
         typedef void (*Paint)(id,SEL,id,id);
         ((Paint)objc_msgSend)(cell,selector,nil,UIColor.clearColor);
@@ -45,7 +50,8 @@ static void NGPaintCandidateCell(UIView *cell) {
 }
 static void NGApplySelectedRowHighlight(UIView *grid) {
     if(!NGSystemKeyboardMode() || !NGHideCandidateHighlight || !grid.window)return;
-    SEL getter=NSSelectorFromString(@"selectedRowHighlightView");
+    static SEL getter;
+    if (!getter) getter=NSSelectorFromString(@"selectedRowHighlightView");
     if (!NGObjectGetter(object_getClass(grid),getter)) return;
     id view=((id (*)(id,SEL))objc_msgSend)(grid,getter);
     if (![view isKindOfClass:UIView.class] || view==grid || ![view isDescendantOfView:grid]) return;
@@ -99,11 +105,12 @@ static void NGRefreshCandidateHighlight(void) {
 }
 static void NGInstallCandidateHighlightHooks(void) {
     if(!NGSystemKeyboardMode())return;
+    static BOOL baseDone=NO,cellDone=NO,gridDone=NO,updateDone=NO;
+    if (baseDone && cellDone && gridDone && updateDone) return;
     typedef void (*Hook)(Class,SEL,IMP,IMP *);
     Hook hook=(Hook)dlsym(RTLD_DEFAULT,"MSHookMessageEx");
     if (!hook) return;
     Class base=NSClassFromString(@"TUICandidateBaseCell"),cell=NSClassFromString(@"TUICandidateCell"),grid=NSClassFromString(@"TUICandidateGrid");
-    static BOOL baseDone=NO,cellDone=NO,gridDone=NO,updateDone=NO;
     SEL paint=NSSelectorFromString(@"updateBackground:color:"),layout=@selector(layoutSubviews),update=NSSelectorFromString(@"updateSelectedRowHighlightView");
     if (!baseDone && base && [base isSubclassOfClass:UICollectionViewCell.class] && NGBackgroundSetter(base,paint)) {
         baseDone=YES;hook(base,paint,(IMP)NGCellBackgroundUpdate,(IMP *)&NGOriginalCellBackgroundUpdate);

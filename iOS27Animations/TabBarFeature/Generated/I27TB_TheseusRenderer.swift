@@ -73,6 +73,10 @@ final class I27TBTheseusRenderer: NSObject {
     var ngBackdropHeld = false
     var ngBackdropBlurRadius: CGFloat = 0
     var ngBackdropOverlay: ((CGContext, UIView) -> Void)?
+    private static let idleCacheGrace: TimeInterval = 3
+    private var idleCleanup: DispatchWorkItem?
+    private var idleCleanupGeneration: UInt64 = 0
+    private var lastRenderedDisplayTimestamp: CFTimeInterval?
     // CAMetalLayer acquisition can wait for the compositor. Keep the one
     // outstanding acquisition off the UI thread; all live view sampling and
     // encoding of its latest coordinates still happen on the main thread.
@@ -189,10 +193,13 @@ final class I27TBTheseusRenderer: NSObject {
     }
 
     deinit {
-        stopRendering()
+        stopRendering(scheduleCleanup: false)
+        cancelIdleCleanup()
+        NotificationCenter.default.removeObserver(self)
     }
 
     func startRendering() {
+        cancelIdleCleanup()
         guard !isRendering else { return }
 
         currentRefractionQuality = I27TBTheseusSettings.shared.effectiveRefractionQuality
@@ -209,7 +216,7 @@ final class I27TBTheseusRenderer: NSObject {
         if !ngNonblockingRendering { markAllFramesCompleted() }
     }
 
-    func stopRendering() {
+    func stopRendering(scheduleCleanup: Bool = true) {
         guard isRendering else { return }
 
         isShuttingDown = true
@@ -218,16 +225,60 @@ final class I27TBTheseusRenderer: NSObject {
         displayLink?.invalidate()
         displayLink = nil
         isRendering = false
+        lastRenderedDisplayTimestamp = nil
 
         if ngNonblockingRendering {
             ngDrawableEpoch &+= 1
             ngReadyDrawable = nil
+        } else if Thread.isMainThread {
+            drainGPUWithoutBlocking()
         } else {
             waitForGPUCompletion()
             markAllFramesCompleted()
         }
 
         isShuttingDown = false
+        if scheduleCleanup { scheduleIdleCleanup() }
+    }
+
+    private func cancelIdleCleanup() {
+        idleCleanupGeneration &+= 1
+        idleCleanup?.cancel()
+        idleCleanup = nil
+    }
+
+    private func scheduleIdleCleanup() {
+        cancelIdleCleanup()
+        let generation = idleCleanupGeneration
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.isRendering,
+                  self.idleCleanupGeneration == generation else { return }
+            self.idleCleanup = nil
+            self.purgeCachedResources()
+        }
+        idleCleanup = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.idleCacheGrace, execute: work)
+    }
+
+    private func purgeCachedResources() {
+        texturePool.drain()
+        viewLayerCapture?.invalidate()
+        backgroundCaptureDraw?.invalidate()
+        itemLayerContext = nil
+        itemLayerTextures.removeAll()
+        itemLayerTextureIndex = 0
+        blurKernelCalculator.invalidateCache()
+        frostCoarseKernel.invalidateCache()
+        frostFillKernel.invalidateCache()
+    }
+
+    private func drainGPUWithoutBlocking() {
+        guard frameCounter > lastCompletedFrame else { return }
+        guard let flushBuffer = context.commandQueue.makeCommandBuffer() else { return }
+        flushBuffer.commit()
+        flushBuffer.addCompletedHandler { [weak self] _ in
+            self?.markAllFramesCompleted()
+        }
     }
 
     private func waitForGPUCompletion() {
@@ -254,6 +305,7 @@ final class I27TBTheseusRenderer: NSObject {
     }
 
     func updateSourceView(_ view: UIView?) {
+        guard sourceView !== view else { return }
         sourceView = view
         viewLayerCapture?.invalidate()
         backgroundCaptureDraw?.invalidate()
@@ -289,6 +341,10 @@ final class I27TBTheseusRenderer: NSObject {
     private func render() {
         guard !isShuttingDown, !ngBackdropHeld else { return }
         if hostView?.isHidden == true { return }
+        if let tick = I27TBDisplayLinkDriver.shared.currentTickTimestamp,
+           lastRenderedDisplayTimestamp == tick {
+            return
+        }
         guard shouldRender() else { return }
 
         let framesInFlight = frameCounter - lastCompletedFrame
@@ -311,6 +367,9 @@ final class I27TBTheseusRenderer: NSObject {
             return
         }
 
+        if let tick = I27TBDisplayLinkDriver.shared.currentTickTimestamp {
+            lastRenderedDisplayTimestamp = tick
+        }
         needsRender = false
     }
 
@@ -1105,6 +1164,13 @@ final class I27TBTheseusRenderer: NSObject {
 
         NotificationCenter.default.addObserver(
             self,
+            selector: #selector(handleAppDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+
+        NotificationCenter.default.addObserver(
+            self,
             selector: #selector(handleAppDidBecomeActive),
             name: UIApplication.didBecomeActiveNotification,
             object: nil
@@ -1135,15 +1201,27 @@ final class I27TBTheseusRenderer: NSObject {
     }
 
     @objc private func handleMemoryWarning() {
-        texturePool.drain()
-        viewLayerCapture?.invalidate()
-        backgroundCaptureDraw?.invalidate()
-        blurKernelCalculator.invalidateCache()
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.handleMemoryWarning() }
+            return
+        }
+        cancelIdleCleanup()
+        purgeCachedResources()
     }
 
     @objc private func handleAppWillResignActive() {
         stopRendering()
         texturePool.trimExcess()
+    }
+
+    @objc private func handleAppDidEnterBackground() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.handleAppDidEnterBackground() }
+            return
+        }
+        stopRendering(scheduleCleanup: false)
+        cancelIdleCleanup()
+        purgeCachedResources()
     }
 
     @objc private func handleAppDidBecomeActive() {

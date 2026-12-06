@@ -177,11 +177,48 @@ static UIImage *NPGFixedRegularImage(BOOL dark, CGFloat intensity) {
     return image;
 }
 
+typedef struct {
+    NSInteger blurStyleIndex;
+    CGFloat blurIntensity;
+    CGFloat blurOpacity;
+    CGFloat edgeBrightness;
+    CGFloat edgeThickness;
+    BOOL loaded;
+} NPGCachedPrefs;
+
+static NPGCachedPrefs gNPGCachedPrefs;
+static NSHashTable<NPGGlassPlatterView *> *gNPGLivePlatters;
+
+static void NPGReloadPreferencesCache(void) {
+    gNPGCachedPrefs.blurStyleIndex = NPGReadBlurStyle();
+    gNPGCachedPrefs.blurIntensity = NPGReadBlurIntensity();
+    gNPGCachedPrefs.blurOpacity = NPGReadBlurOpacity();
+    gNPGCachedPrefs.edgeBrightness = NPGReadEdgeValue(kNPGEdgeBrightnessKey, 100.0);
+    gNPGCachedPrefs.edgeThickness = NPGReadEdgeValue(kNPGEdgeThicknessKey, 50.0);
+    gNPGCachedPrefs.loaded = YES;
+}
+
 static void NPGPreferencesDidChange(CFNotificationCenterRef center, void *observer, CFStringRef name,
                                     const void *object, CFDictionaryRef userInfo) {
-    (void)center; (void)name; (void)object; (void)userInfo;
-    __weak NPGGlassPlatterView *view = (__bridge NPGGlassPlatterView *)observer;
-    dispatch_async(dispatch_get_main_queue(), ^{ [view npg_updateBlurStyle]; });
+    (void)center; (void)observer; (void)name; (void)object; (void)userInfo;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CFPreferencesAppSynchronize(kNPGPreferencesDomain);
+        NPGReloadPreferencesCache();
+        for (NPGGlassPlatterView *view in gNPGLivePlatters.allObjects) {
+            [view npg_updateBlurStyle];
+        }
+    });
+}
+
+static void NPGEnsurePreferencesObserver(NPGGlassPlatterView *view) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gNPGLivePlatters = [NSHashTable weakObjectsHashTable];
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), &gNPGCachedPrefs,
+            NPGPreferencesDidChange, kNPGPreferencesChanged, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    });
+    if (!gNPGCachedPrefs.loaded) NPGReloadPreferencesCache();
+    if (view) [gNPGLivePlatters addObject:view];
 }
 
 static CGFloat NPGCoverage(CGFloat distance, CGFloat nx, CGFloat ny) {
@@ -324,11 +361,12 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     self.backgroundColor = UIColor.clearColor;
     self.opaque = NO;
     self.userInteractionEnabled = NO;
-    self.blurStyleIndex = NPGReadBlurStyle();
-    self.blurIntensity = NPGReadBlurIntensity();
-    self.blurOpacity = NPGReadBlurOpacity();
-    self.edgeBrightness = NPGReadEdgeValue(kNPGEdgeBrightnessKey, 100.0);
-    self.edgeThickness = NPGReadEdgeValue(kNPGEdgeThicknessKey, 50.0);
+    NPGEnsurePreferencesObserver(self);
+    self.blurStyleIndex = -1;
+    self.blurIntensity = gNPGCachedPrefs.blurIntensity;
+    self.blurOpacity = gNPGCachedPrefs.blurOpacity;
+    self.edgeBrightness = gNPGCachedPrefs.edgeBrightness;
+    self.edgeThickness = gNPGCachedPrefs.edgeThickness;
     self.shadowBrightness = self.edgeBrightness;
     self.shadowThickness = self.edgeThickness;
     _platter = [UIView new];
@@ -339,7 +377,6 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     _dynamicBlurView.clipsToBounds = YES;
     _blurOpacityMaskView = [UIView new];
     _blurOpacityMaskView.backgroundColor = UIColor.whiteColor;
-    _dynamicBlurView.maskView = _blurOpacityMaskView;
     [_platter addSubview:_dynamicBlurView];
     _overlapOcclusionView = [UIView new];
     _overlapOcclusionView.userInteractionEnabled = NO;
@@ -352,8 +389,7 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
         }];
     }
     [_platter addSubview:_overlapOcclusionView];
-    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    _fixedMaterialView = [[UIImageView alloc] initWithImage:NPGFixedRegularImage(dark, self.blurIntensity)];
+    _fixedMaterialView = [UIImageView new];
     _fixedMaterialView.userInteractionEnabled = NO;
     _fixedMaterialView.contentMode = UIViewContentModeScaleToFill;
     _fixedMaterialView.hidden = YES;
@@ -370,8 +406,6 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     [_edgeGlowLayer setCompositingFilter:@"plusL"];
     [self.layer addSublayer:_edgeShadeLayer];
     [self.layer addSublayer:_edgeGlowLayer];
-    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)self,
-        NPGPreferencesDidChange, kNPGPreferencesChanged, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     [self npg_updateBlurStyle];
     [self npg_updateEdgeAppearance];
 }
@@ -443,8 +477,6 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     if (!CGRectEqualToRect(_fixedMaterialView.frame, materialBounds)) _fixedMaterialView.frame = materialBounds;
     if (fabs(_fixedMaterialView.layer.cornerRadius - radius) > 0.001) _fixedMaterialView.layer.cornerRadius = radius;
     if (![_fixedMaterialView.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]) _fixedMaterialView.layer.cornerCurve = kCACornerCurveContinuous;
-    if (!CGRectEqualToRect(_blurOpacityMaskView.frame, _dynamicBlurView.bounds))
-        _blurOpacityMaskView.frame = _dynamicBlurView.bounds;
     [self npg_applyBlurOpacity];
     [self npg_updateEdges];
     [self npg_updateShadow];
@@ -461,12 +493,18 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
 }
 
 - (void)npg_applyBlurOpacity {
-    CGRect maskFrame = _dynamicBlurView.bounds;
-    if (!CGRectEqualToRect(_blurOpacityMaskView.frame, maskFrame)) _blurOpacityMaskView.frame = maskFrame;
     CGFloat maskAlpha = self.blurOpacity;
-    if (fabs(_blurOpacityMaskView.alpha - maskAlpha) > 0.001) _blurOpacityMaskView.alpha = maskAlpha;
     if (fabs(_dynamicBlurView.alpha - 1.0) > 0.001) _dynamicBlurView.alpha = 1.0;
-    if (_dynamicBlurView.maskView != _blurOpacityMaskView) _dynamicBlurView.maskView = _blurOpacityMaskView;
+    // At 100% opacity (default), an opaque full-bounds maskView is a mathematical
+    // identity that still forces an offscreen render pass per card in backboardd.
+    if (maskAlpha >= 0.999) {
+        if (_dynamicBlurView.maskView != nil) _dynamicBlurView.maskView = nil;
+    } else {
+        CGRect maskFrame = _dynamicBlurView.bounds;
+        if (!CGRectEqualToRect(_blurOpacityMaskView.frame, maskFrame)) _blurOpacityMaskView.frame = maskFrame;
+        if (fabs(_blurOpacityMaskView.alpha - maskAlpha) > 0.001) _blurOpacityMaskView.alpha = maskAlpha;
+        if (_dynamicBlurView.maskView != _blurOpacityMaskView) _dynamicBlurView.maskView = _blurOpacityMaskView;
+    }
     CGFloat veilAlpha = 0.65;
     if (fabs(_overlapOcclusionView.alpha - veilAlpha) > 0.001) _overlapOcclusionView.alpha = veilAlpha;
     if (fabs(_fixedMaterialView.alpha - self.blurOpacity) > 0.001) _fixedMaterialView.alpha = self.blurOpacity;
@@ -479,29 +517,47 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
 }
 
 - (void)npg_updateBlurStyle {
-    NSInteger nextStyle = NPGReadBlurStyle();
-    CGFloat nextIntensity = NPGReadBlurIntensity();
+    if (!gNPGCachedPrefs.loaded) NPGReloadPreferencesCache();
+    NSInteger nextStyle = gNPGCachedPrefs.blurStyleIndex;
+    CGFloat nextIntensity = fmin(fmax(gNPGCachedPrefs.blurIntensity, 0.0), 1.0);
     BOOL changedStyle = nextStyle != self.blurStyleIndex;
     BOOL changedIntensity = fabs(nextIntensity - self.blurIntensity) > 0.0001;
     self.blurStyleIndex = nextStyle;
-    self.blurIntensity = nextIntensity;
-    self.blurOpacity = NPGReadBlurOpacity();
-    self.edgeBrightness = NPGReadEdgeValue(kNPGEdgeBrightnessKey, 100.0);
-    self.edgeThickness = NPGReadEdgeValue(kNPGEdgeThicknessKey, 50.0);
+    _blurIntensity = nextIntensity;
+    self.blurOpacity = gNPGCachedPrefs.blurOpacity;
+    self.edgeBrightness = gNPGCachedPrefs.edgeBrightness;
+    self.edgeThickness = gNPGCachedPrefs.edgeThickness;
     BOOL fixed = nextStyle == 20;
     _fixedMaterialView.hidden = !fixed;
     _dynamicBlurView.hidden = fixed;
     _overlapOcclusionView.hidden = fixed;
     if (fixed) {
-        [self.blurAnimator stopAnimation:YES];
-        self.blurAnimator = nil;
+        if (self.blurAnimator) {
+            [self.blurAnimator stopAnimation:YES];
+            self.blurAnimator = nil;
+        }
         _dynamicBlurView.effect = nil;
         if (changedStyle || changedIntensity || _fixedMaterialView.image == nil)
             [self npg_updateFixedMaterialAppearance];
         return;
     }
+    if (_fixedMaterialView.image != nil) _fixedMaterialView.image = nil;
+    // At 100% intensity (default), apply UIBlurEffect directly without keeping a
+    // permanently paused UIViewPropertyAnimator alive per notification card.
+    if (nextIntensity >= 0.999) {
+        if (self.blurAnimator) {
+            [self.blurAnimator stopAnimation:YES];
+            self.blurAnimator = nil;
+            _dynamicBlurView.effect = nil;
+        }
+        if (changedStyle || _dynamicBlurView.effect == nil) {
+            _dynamicBlurView.effect = [UIBlurEffect effectWithStyle:NPGBlurStyleForIndex(nextStyle)];
+        }
+        return;
+    }
     if (changedStyle || self.blurAnimator == nil) {
-        [self.blurAnimator stopAnimation:YES];
+        if (self.blurAnimator) [self.blurAnimator stopAnimation:YES];
+        _dynamicBlurView.effect = nil;
         UIBlurEffect *effect = [UIBlurEffect effectWithStyle:NPGBlurStyleForIndex(nextStyle)];
         __weak NPGGlassPlatterView *weakSelf = self;
         self.blurAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:1.0 curve:UIViewAnimationCurveLinear animations:^{
@@ -519,9 +575,35 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
 }
 
 - (void)setBlurIntensity:(CGFloat)blurIntensity {
-    _blurIntensity = fmin(fmax(blurIntensity, 0.0), 1.0);
-    if (self.blurStyleIndex == 20) [self npg_updateFixedMaterialAppearance];
-    else if (self.blurAnimator) self.blurAnimator.fractionComplete = _blurIntensity;
+    CGFloat clamped = fmin(fmax(blurIntensity, 0.0), 1.0);
+    BOOL changed = fabs(_blurIntensity - clamped) > 0.0001;
+    _blurIntensity = clamped;
+    if (self.blurStyleIndex == 20) {
+        if (changed || _fixedMaterialView.image == nil) [self npg_updateFixedMaterialAppearance];
+    } else if (_dynamicBlurView && self.blurStyleIndex >= 0) {
+        if (_blurIntensity >= 0.999) {
+            if (self.blurAnimator) {
+                [self.blurAnimator stopAnimation:YES];
+                self.blurAnimator = nil;
+                _dynamicBlurView.effect = nil;
+                _dynamicBlurView.effect = [UIBlurEffect effectWithStyle:NPGBlurStyleForIndex(self.blurStyleIndex)];
+            } else if (_dynamicBlurView.effect == nil) {
+                _dynamicBlurView.effect = [UIBlurEffect effectWithStyle:NPGBlurStyleForIndex(self.blurStyleIndex)];
+            }
+        } else {
+            if (!self.blurAnimator) {
+                _dynamicBlurView.effect = nil;
+                UIBlurEffect *effect = [UIBlurEffect effectWithStyle:NPGBlurStyleForIndex(self.blurStyleIndex)];
+                __weak NPGGlassPlatterView *weakSelf = self;
+                self.blurAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:1.0 curve:UIViewAnimationCurveLinear animations:^{
+                    weakSelf.dynamicBlurView.effect = effect;
+                }];
+                [self.blurAnimator startAnimation];
+                [self.blurAnimator pauseAnimation];
+            }
+            self.blurAnimator.fractionComplete = _blurIntensity;
+        }
+    }
 }
 
 - (void)npg_updateEdgeAppearance {
@@ -537,8 +619,6 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     if (animator && animator.state != UIViewAnimatingStateStopped)
         [animator stopAnimation:YES];
     _blurAnimator = nil;
-    CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)self,
-                                       kNPGPreferencesChanged, NULL);
 }
 
 + (BOOL)npg_makeEdgeImages:(CGSize)size body:(CGRect)body radius:(CGFloat)cornerRadius scale:(CGFloat)scale dark:(BOOL)dark brightness:(CGFloat)brightness thickness:(CGFloat)thickness antialias:(BOOL)aa shade:(CGImageRef *)outShade glow:(CGImageRef *)outGlow {

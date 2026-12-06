@@ -1,15 +1,52 @@
 import Accelerate
 import Metal
+import QuartzCore
 import UIKit
 
 /// Captures with `layer.render(in:)` into a reused bitmap, copied into one of
 /// three textures so a frame still on the GPU never sees the next one's pixels.
 final class I27TBBackgroundCaptureDraw {
 
+    private final class I27TBCaptureResources {
+        let width: Int
+        let height: Int
+        let byteCost: Int
+        let context: CGContext
+        let textures: [MTLTexture]
+        var textureIndex = 0
+        var lastUsed: UInt64
+
+        init?(device: MTLDevice, width: Int, height: Int, colorSpace: CGColorSpace, lastUsed: UInt64) {
+            let (pixels, pixelsOverflow) = width.multipliedReportingOverflow(by: height)
+            let (byteCost, bytesOverflow) = pixels.multipliedReportingOverflow(by: 16)
+            guard !pixelsOverflow, !bytesOverflow else { return nil }
+            guard let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+            ) else { return nil }
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+            descriptor.usage = .shaderRead
+            descriptor.storageMode = .shared
+            var textures: [MTLTexture] = []
+            for _ in 0..<3 {
+                guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+                textures.append(texture)
+            }
+            self.width = width
+            self.height = height
+            self.byteCost = byteCost
+            self.context = context
+            self.textures = textures
+            self.lastUsed = lastUsed
+        }
+    }
+
     private let device: MTLDevice
-    private var context: CGContext?
-    private var textures: [MTLTexture] = []
-    private var textureIndex = 0
+    private var resources: [I27TBCaptureResources] = []
+    private var resourceClock: UInt64 = 0
+    private let maxCachedSizes = 3
+    private let maxCachedBytes = 16 * 1024 * 1024
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     private var blurScratch: [UInt8] = []
 
@@ -32,19 +69,29 @@ final class I27TBBackgroundCaptureDraw {
         backdropOverlay: ((CGContext, UIView) -> Void)? = nil
     ) -> (texture: MTLTexture, meanColor: I27TBCaptureColor)? {
         let hiddenStates = excludedViews.map { $0.isHidden }
-        excludedViews.forEach { $0.isHidden = true }
-
-        // Must follow the exclusion hiding above so excluded subtrees are skipped.
-        let compensation = I27TBCaptureCompensation.begin(in: sourceView, region: limitCompensation ? region : nil)
+        var compensation: [I27TBCaptureCompensation.I27TBEntry] = []
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        UIView.performWithoutAnimation {
+            excludedViews.forEach { $0.isHidden = true }
+            // Must follow the exclusion hiding above so excluded subtrees are skipped.
+            compensation = I27TBCaptureCompensation.begin(in: sourceView, region: limitCompensation ? region : nil)
+        }
+        CATransaction.commit()
 
         var restored = false
         func restoreVisibility() {
             guard !restored else { return }
             restored = true
-            I27TBCaptureCompensation.end(compensation)
-            for (view, wasHidden) in zip(excludedViews, hiddenStates) {
-                view.isHidden = wasHidden
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            UIView.performWithoutAnimation {
+                I27TBCaptureCompensation.end(compensation)
+                for (view, wasHidden) in zip(excludedViews, hiddenStates) {
+                    view.isHidden = wasHidden
+                }
             }
+            CATransaction.commit()
         }
         defer { restoreVisibility() }
 
@@ -54,22 +101,26 @@ final class I27TBBackgroundCaptureDraw {
         let height = Int(ceil(region.height * effectiveScale - 0.001))
         guard width > 0, height > 0 else { return nil }
 
-        if context?.width != width || context?.height != height {
-            context = CGContext(
-                data: nil,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: 0,
-                space: colorSpace,
-                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-            )
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
-            descriptor.usage = .shaderRead
-            descriptor.storageMode = .shared
-            textures = (0..<3).compactMap { _ in device.makeTexture(descriptor: descriptor) }
+        resourceClock &+= 1
+        let capture: I27TBCaptureResources
+        if let cached = resources.first(where: { $0.width == width && $0.height == height }) {
+            cached.lastUsed = resourceClock
+            capture = cached
+        } else {
+            guard let created = I27TBCaptureResources(device: device, width: width, height: height,
+                                                 colorSpace: colorSpace, lastUsed: resourceClock) else { return nil }
+            if created.byteCost <= maxCachedBytes {
+                while !resources.isEmpty,
+                      resources.count >= maxCachedSizes || resources.reduce(0, { $0 + $1.byteCost }) > maxCachedBytes - created.byteCost {
+                    guard let oldest = resources.indices.min(by: { resources[$0].lastUsed < resources[$1].lastUsed }) else { break }
+                    resources.remove(at: oldest)
+                }
+                resources.append(created)
+            }
+            capture = created
         }
-        guard let ctx = context, let data = ctx.data, textures.count == 3 else { return nil }
+        let ctx = capture.context
+        guard let data = ctx.data else { return nil }
 
         ctx.saveGState()
         ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
@@ -118,14 +169,14 @@ final class I27TBBackgroundCaptureDraw {
         }
         ctx.restoreGState()
 
-        textureIndex = (textureIndex + 1) % 3
-        let texture = textures[textureIndex]
+        capture.textureIndex = (capture.textureIndex + 1) % capture.textures.count
+        let texture = capture.textures[capture.textureIndex]
         texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: data, bytesPerRow: ctx.bytesPerRow)
         return (texture, Self.meanColor(of: data, width: width, height: height, bytesPerRow: ctx.bytesPerRow))
     }
 
     /// Premultiplied average over a 16 x 16 grid of samples.
-    private static func meanColor(of data: UnsafeMutableRawPointer, width: Int, height: Int, bytesPerRow: Int) -> I27TBCaptureColor {
+    static func meanColor(of data: UnsafeMutableRawPointer, width: Int, height: Int, bytesPerRow: Int) -> I27TBCaptureColor {
         let pixels = data.assumingMemoryBound(to: UInt8.self)
         var red = 0, green = 0, blue = 0, count = 0
         for row in 0..<16 {
@@ -144,6 +195,8 @@ final class I27TBBackgroundCaptureDraw {
     }
 
     /// Fast 3-pass box blur approximating a Gaussian of `sigmaPoints` in premultiplied BGRA8888.
+    /// Reuses a single backing buffer for both the ping-pong pixels and vImage's
+    /// internal temporary workspace (zero heap allocations per drag frame).
     static func blurPremultipliedBGRA(
         _ data: UnsafeMutableRawPointer,
         width: Int,
@@ -155,9 +208,6 @@ final class I27TBBackgroundCaptureDraw {
     ) {
         guard sigmaPoints > 0.1, effectiveScale > 0, width >= 3, height >= 3, bytesPerRow >= width * 4 else { return }
         let byteCount = bytesPerRow * height
-        if scratch.count < byteCount {
-            scratch = [UInt8](repeating: 0, count: byteCount)
-        }
         let sigmaPx = sigmaPoints * effectiveScale
         var k = Int(floor(sigmaPx * 3.0 * sqrt(2.0 * CGFloat.pi) / 4.0 + 0.5))
         if k < 3 { k = 3 }
@@ -172,24 +222,41 @@ final class I27TBBackgroundCaptureDraw {
             width: vImagePixelCount(width),
             rowBytes: bytesPerRow
         )
+        var probe = vImage_Buffer(
+            data: data,
+            height: vImagePixelCount(height),
+            width: vImagePixelCount(width),
+            rowBytes: bytesPerRow
+        )
+        let tempQuery = vImageBoxConvolve_ARGB8888(
+            &primary, &probe, nil, 0, 0, kernel, kernel, nil,
+            vImage_Flags(kvImageEdgeExtend) | vImage_Flags(kvImageGetTempBufferSize)
+        )
+        let tempBytes = tempQuery > 0 ? Int(tempQuery) : 0
+        let alignedPixels = (byteCount + 15) & ~15
+        let totalNeeded = alignedPixels + tempBytes
+        if scratch.count < totalNeeded {
+            scratch = [UInt8](repeating: 0, count: totalNeeded)
+        }
         scratch.withUnsafeMutableBytes { raw in
             guard let scratchBase = raw.baseAddress else { return }
+            let workBuffer: UnsafeMutableRawPointer? = tempBytes > 0 ? scratchBase.advanced(by: alignedPixels) : nil
             var temp = vImage_Buffer(
                 data: scratchBase,
                 height: vImagePixelCount(height),
                 width: vImagePixelCount(width),
                 rowBytes: bytesPerRow
             )
-            guard vImageBoxConvolve_ARGB8888(&primary, &temp, nil, 0, 0, kernel, kernel, nil, flags) == ok else { return }
-            guard vImageBoxConvolve_ARGB8888(&temp, &primary, nil, 0, 0, kernel, kernel, nil, flags) == ok else { return }
-            guard vImageBoxConvolve_ARGB8888(&primary, &temp, nil, 0, 0, kernel, kernel, nil, flags) == ok else { return }
+            guard vImageBoxConvolve_ARGB8888(&primary, &temp, workBuffer, 0, 0, kernel, kernel, nil, flags) == ok else { return }
+            guard vImageBoxConvolve_ARGB8888(&temp, &primary, workBuffer, 0, 0, kernel, kernel, nil, flags) == ok else { return }
+            guard vImageBoxConvolve_ARGB8888(&primary, &temp, workBuffer, 0, 0, kernel, kernel, nil, flags) == ok else { return }
             memcpy(data, scratchBase, byteCount)
         }
     }
 
     func invalidate() {
-        context = nil
-        textures = []
+        resources.removeAll()
+        resourceClock = 0
         blurScratch.removeAll(keepingCapacity: false)
     }
 }

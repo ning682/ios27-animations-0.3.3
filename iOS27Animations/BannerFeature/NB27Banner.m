@@ -6,6 +6,7 @@
 #import <notify.h>
 #import <dlfcn.h>
 #import <string.h>
+#include <stdatomic.h>
 #import "NB27ReferenceMotion.h"
 #import "NB27Compact.h"
 #import "NB27Diagnostics.h"
@@ -21,7 +22,8 @@ static char NB27CurrentKey,NB27PendingKey,NB27OwnerKey,NB27InteractionKey,NB27Ge
 static BOOL NB27OriginalClassSeen=NO;
 static void NB27Reload(void);
 static NSHashTable *NB27Sessions;
-static BOOL NB27UserEnabled=YES,NB27OriginalEnabled=NO;
+static _Atomic NSUInteger NB27ActiveSessions = 0;
+static BOOL NB27UserEnabled=YES,NB27OriginalEnabled=NO,NB27ReduceMotion=NO,NB27HooksComplete=NO;
 static double NB27Elasticity=1.0,NB27TransitionScale=1.0,NB27DwellScale=1.0;
 static BOOL NB27BannerTransitionDurationDone=NO;
 static BOOL NB27DismissTimerDone=NO,NB27StartTimerWithDelayDone=NO;
@@ -85,6 +87,12 @@ static double NB27NativeExitDuration(id animator,id<UIViewControllerContextTrans
 @property(nonatomic) double elasticity,transitionScale;
 @end
 @implementation NB27Session
+-(void)dealloc {
+ if(_active) {
+  _active=NO;
+  atomic_fetch_sub_explicit(&NB27ActiveSessions,1,memory_order_release);
+ }
+}
 -(void)animationDidStop:(CAAnimation *)animation finished:(BOOL)finished {
  (void)animation;(void)finished;
  if(self.exiting) {
@@ -122,6 +130,7 @@ static void NB27End(NB27Session *s) {
  if(c&&NB27Associated(c,&NB27PendingKey)==s)
   objc_setAssociatedObject(c,&NB27PendingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
  if(!s.active)return;s.active=NO;
+ atomic_fetch_sub_explicit(&NB27ActiveSessions,1,memory_order_release);
  NB27CompactAbortExit(s.compactTicket);s.compactTicket=0;
  NB27RemoveCardAnimations(s.card);
  for(CALayer *layer in s.guardedLayers.allObjects) {
@@ -146,8 +155,9 @@ static void NB27CancelPendingForTransition(UIViewController *c,id generation) {
  objc_setAssociatedObject(c,&NB27GenerationKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static BOOL NB27Enabled(void) {
+ if(!NB27UserEnabled||NB27ReduceMotion)return NO;
  if(!NB27OriginalClassSeen&&NSClassFromString(@"GAXIOS27BannerSession"))NB27Reload();
- return NB27UserEnabled&&!NB27OriginalEnabled&&!UIAccessibilityIsReduceMotionEnabled();
+ return NB27UserEnabled&&!NB27OriginalEnabled&&!NB27ReduceMotion;
 }
 static void NB27Guard(NB27Session *s,CALayer *layer) {
  if(!layer)return;NB27Session *owner=NB27Associated(layer,&NB27OwnerKey);
@@ -177,7 +187,8 @@ static NSArray<NB27Pose *> *NB27Capture(NSArray<CALayer *> *layers) {
 }
 static UIView *NB27FindShortLook(UIView *view,NSUInteger depth) {
  if(!view||depth>12)return nil;
- Class cls=NSClassFromString(@"NCNotificationShortLookView");
+ static Class cls;
+ if(!cls)cls=NSClassFromString(@"NCNotificationShortLookView");
  if(cls&&[view isKindOfClass:cls])return view;
  for(UIView *child in view.subviews) { UIView *found=NB27FindShortLook(child,depth+1);if(found)return found; }
  return nil;
@@ -377,18 +388,22 @@ static NB27Session *NB27FindSession(id object) {
 }
 static NB27Session *NB27NewSession(UIViewController *controller) {
  NB27Session *s=[NB27Session new];s.controller=controller;s.active=YES;
+ atomic_fetch_add_explicit(&NB27ActiveSessions,1,memory_order_release);
  s.elasticity=NB27Elasticity;s.transitionScale=NB27TransitionScale;
  s.transitionGeneration=NB27Associated(controller,&NB27GenerationKey);
  s.guardedLayers=[NSHashTable weakObjectsHashTable];[NB27Sessions addObject:s];
  objc_setAssociatedObject(controller,&NB27CurrentKey,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);return s;
 }
 static BOOL NB27IsReplacement(id animator) {
- Class cls=NSClassFromString(@"BNBannerReplacementTransitionAnimator");return cls&&[animator isKindOfClass:cls];
+ static Class cls;
+ if(!cls)cls=NSClassFromString(@"BNBannerReplacementTransitionAnimator");
+ return cls&&[animator isKindOfClass:cls];
 }
 static BOOL NB27IsReplacementTransition(id animator,id<UIViewControllerContextTransitioning> context) {
  if(NB27IsReplacement(animator))return YES;
  if(!context)return NO;
- Class presentable=NSClassFromString(@"SBNotificationPresentableViewController");
+ static Class presentable;
+ if(!presentable)presentable=NSClassFromString(@"SBNotificationPresentableViewController");
  UIViewController *from=[context viewControllerForKey:UITransitionContextFromViewControllerKey];
  UIViewController *to=[context viewControllerForKey:UITransitionContextToViewControllerKey];
  return presentable&&from&&to&&from!=to&&[from isKindOfClass:presentable]&&[to isKindOfClass:presentable];
@@ -619,6 +634,10 @@ static void NB27AnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransi
  }
 }
 static void NB27AddHook(CALayer *layer,SEL cmd,CAAnimation *animation,NSString *key) {
+ if(__builtin_expect(atomic_load_explicit(&NB27ActiveSessions,memory_order_acquire)==0,1)) {
+  NB27OriginalAdd(layer,cmd,animation,key);
+  return;
+ }
  NB27Session *s=NB27Associated(layer,&NB27OwnerKey);
  if(s.active&&!NB27Enabled())NB27End(s);
  if(s.active&&CACurrentMediaTime()<=s.deadline&&![key hasPrefix:NB27Prefix])
@@ -735,6 +754,7 @@ static void NB27Reload(void) {
  id original=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("NotificationIOS27Enabled"),CFSTR("com.wkk.glasssuitex.preferences")));
  NB27OriginalClassSeen=NSClassFromString(@"GAXIOS27BannerSession")!=Nil;
  NB27OriginalEnabled=NB27OriginalClassSeen&&[original isKindOfClass:NSNumber.class]&&[original boolValue];
+ NB27ReduceMotion=UIAccessibilityIsReduceMotionEnabled();
  BOOL enabled=NB27Enabled();
  NB27CompactSetEnabled(NB27UserEnabled&&!NB27OriginalEnabled);
  if(!enabled)for(NB27Session *s in NB27Sessions.allObjects)NB27End(s);
@@ -791,6 +811,7 @@ static BOOL NB27Hook(Class cls,NSString *name,IMP replacement,IMP *original,BOOL
  *done=YES;hook(cls,sel,replacement,original);return YES;
 }
 static void NB27Install(void) {
+ if(NB27HooksComplete)return;
  static BOOL animateDone=NO,layerDone=NO,willDone=NO,didDone=NO;
  static BOOL interactionDone=NO,viewInteractionDone=NO,longLookDone=NO;
  Class animator=NSClassFromString(@"BNBannerAnimator");
@@ -826,6 +847,8 @@ static void NB27Install(void) {
  NB27Hook(destination,@"longLookWillPresentForNotificationViewController:",(IMP)NB27LongLook,(IMP *)&NB27OriginalLongLook,&longLookDone,1);
  static BOOL reported=NO;
  if(animateDone&&layerDone&&!reported){reported=YES;NSLog(@"[27banner] animation hooks installed (not a visual verification)");}
+ NB27HooksComplete=animateDone&&layerDone&&willDone&&didDone&&interactionDone&&viewInteractionDone&&longLookDone&&
+  NB27BannerTransitionDurationDone&&NB27DismissTimerDone&&NB27StartTimerWithDelayDone;
 }
 __attribute__((constructor)) static void NB27Initialize(void) {
  @autoreleasepool {
@@ -842,9 +865,11 @@ __attribute__((constructor)) static void NB27Initialize(void) {
    notify_register_dispatch("com.ning.ios2627anims.changed",&legacyToken,dispatch_get_main_queue(),^(int t){(void)t;NB27Reload();});
    notify_register_dispatch("com.wkk.glasssuitex.preferences.changed",&originalToken,dispatch_get_main_queue(),^(int t){(void)t;NB27Reload();});
    [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification
-    object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){(void)note;NB27Reload();}];
+    object:nil queue:nil usingBlock:^(NSNotification *note){(void)note;dispatch_async(dispatch_get_main_queue(),^{NB27Reload();});}];
    // Bounded delayed loading recovery; every hook has an independent once flag.
-   for(int i=1;i<=10;i++)dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)i*NSEC_PER_SEC),dispatch_get_main_queue(),^{NB27Reload();NB27Install();});
+   for(int i=1;i<=10;i++)dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)i*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+    if(!NB27HooksComplete){NB27Install();if(!NB27OriginalClassSeen&&NSClassFromString(@"GAXIOS27BannerSession"))NB27Reload();}
+   });
   });
  }
 }

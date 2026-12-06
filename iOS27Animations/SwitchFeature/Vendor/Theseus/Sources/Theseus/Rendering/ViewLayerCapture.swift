@@ -87,6 +87,7 @@ final class ViewLayerCapture {
 
     private let device: MTLDevice
     private let surfacePool = SurfacePool()
+    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     init(device: MTLDevice) {
         self.device = device
@@ -157,7 +158,7 @@ final class ViewLayerCapture {
             height: pixelHeight,
             bitsPerComponent: 8,
             bytesPerRow: bytesPerRow,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: colorSpace,
             bitmapInfo: bitmapInfo
         ) else {
             return nil
@@ -178,7 +179,12 @@ final class ViewLayerCapture {
             visible: CaptureEdges.visibleBounds(of: sourceView),
             scale: renderScale
         )
-        let meanColor = ctx.makeImage().map(CaptureStatistics.meanColor(of:)) ?? .grey(0.5)
+        let meanColor = BackgroundCaptureDraw.meanColor(
+            of: baseAddress,
+            width: pixelWidth,
+            height: pixelHeight,
+            bytesPerRow: bytesPerRow
+        )
 
         let texDesc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm,

@@ -139,7 +139,7 @@ final class BackgroundCaptureDraw {
     }
 
     /// Premultiplied average over a 16 x 16 grid of samples.
-    private static func meanColor(of data: UnsafeMutableRawPointer, width: Int, height: Int, bytesPerRow: Int) -> CaptureColor {
+    static func meanColor(of data: UnsafeMutableRawPointer, width: Int, height: Int, bytesPerRow: Int) -> CaptureColor {
         let pixels = data.assumingMemoryBound(to: UInt8.self)
         var red = 0, green = 0, blue = 0, count = 0
         for row in 0..<16 {

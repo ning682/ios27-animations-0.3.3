@@ -11,6 +11,7 @@
 @property(nonatomic,weak) UIView *superview;
 @property(nonatomic,strong) id window;
 @property(nonatomic,strong) NSMutableArray<UIView *> *children;
+@property(nonatomic,readonly) NSArray<UIView *> *subviews;
 @property(nonatomic) BOOL hidden, userInteractionEnabled, clipsToBounds, accessibilityElementsHidden;
 @property(nonatomic) CGFloat alpha;
 @property(nonatomic) CGRect bounds;
@@ -28,6 +29,7 @@
 - (instancetype)init { if ((self=[super init])) { _layer=[CALayer layer]; _alpha=1; _userInteractionEnabled=YES; _children=[NSMutableArray array]; _transform=CGAffineTransformIdentity; } return self; }
 - (instancetype)initWithFrame:(CGRect)frame { if ((self=[self init])) _bounds=(CGRect){CGPointZero,frame.size}; return self; }
 - (CGPoint)convertPoint:(CGPoint)point toView:(UIView *)view { (void)view; return point; }
+- (NSArray<UIView *> *)subviews { return _children; }
 - (void)addSubview:(UIView *)view { [view removeFromSuperview]; [_children addObject:view]; view.superview=self; [self.layer addSublayer:view.layer]; }
 - (void)bringSubviewToFront:(UIView *)view { [_children removeObjectIdenticalTo:view]; [_children addObject:view]; }
 - (void)removeFromSuperview { [self.superview.children removeObjectIdenticalTo:self]; self.superview=nil; [self.layer removeFromSuperlayer]; }

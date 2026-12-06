@@ -47,6 +47,12 @@ static void NGQueueHost(UIView *host);
 @property(nonatomic) NSUInteger failures;
 @property(nonatomic) BOOL inFlight;
 @property(nonatomic) CFTimeInterval retryAfter;
+@property(nonatomic) BOOL shadowReady;
+@property(nonatomic) CGSize shadowSize;
+@property(nonatomic) CGFloat shadowCorner;
+@property(nonatomic) CGFloat shadowCurve;
+@property(nonatomic) CGFloat shadowBright;
+@property(nonatomic) CGFloat shadowThick;
 @end
 @implementation NGKeyboardEdgeState
 - (void)dealloc { [_root removeFromSuperlayer]; }
@@ -207,8 +213,9 @@ static void NGRequestEdges(UIView *host,NGKeyboardEdgeState *state,
 }
 
 static void NGRegisterHostTraits(UIView *host,NGKeyboardEdgeState *state) {
+    if(state.traitToken)return;
     SEL selector=NSSelectorFromString(@"registerForTraitChanges:withHandler:");
-    if(state.traitToken || ![host respondsToSelector:selector])return;
+    if(![host respondsToSelector:selector])return;
     NSMutableArray *traits=[NSMutableArray array];
     for(NSString *name in @[@"UITraitUserInterfaceStyle",@"UITraitDisplayScale"]){
         Class trait=NSClassFromString(name);if(trait)[traits addObject:trait];
@@ -252,20 +259,33 @@ static void NGApply(UIView *host) {
     // shadow: clipping imposed by UIKit is intentionally respected.
     if(state.root.superlayer!=host.layer || host.layer.sublayers.lastObject!=state.root)
         [host.layer addSublayer:state.root];
-    state.root.frame=rect;
+    if(!CGRectEqualToRect(state.root.frame,rect))state.root.frame=rect;
     // Visibility is inherited. Copying a transient host.hidden into our root
     // would latch it off if UIKit later unhides without another layout.
-    state.root.hidden=NO;
+    if(state.root.hidden)state.root.hidden=NO;
     CGRect bounds=CGRectMake(0,0,rect.size.width,rect.size.height);
-    state.shade.frame=CGRectInset(bounds,-3,-3);state.glow.frame=state.shade.frame;
-    state.shadow.frame=bounds;
+    CGRect insetBounds=CGRectInset(bounds,-3,-3);
+    if(!CGRectEqualToRect(state.shade.frame,insetBounds))state.shade.frame=insetBounds;
+    if(!CGRectEqualToRect(state.glow.frame,insetBounds))state.glow.frame=insetBounds;
+    if(!CGRectEqualToRect(state.shadow.frame,bounds))state.shadow.frame=bounds;
     CGFloat shape=host.layer.mask?2:NGCornerShape;
-    CGPathRef path=NGCreateKeyboardContour(bounds,radius,shape);
-    state.shadow.shadowPath=path;CGPathRelease(path);
-    state.shadow.shadowColor=UIColor.blackColor.CGColor;
-    state.shadow.shadowOffset=CGSizeMake(0,8.03);
-    state.shadow.shadowRadius=2.8*(0.5+NGEdgeThickness);
-    state.shadow.shadowOpacity=(float)(0.015*NGEdgeBrightness);
+    if(!state.shadowReady || !CGSizeEqualToSize(state.shadowSize,bounds.size) ||
+       fabs(state.shadowCorner-radius)>0.01 || fabs(state.shadowCurve-shape)>0.01){
+        CGPathRef path=NGCreateKeyboardContour(bounds,radius,shape);
+        state.shadow.shadowPath=path;CGPathRelease(path);
+        state.shadowSize=bounds.size;state.shadowCorner=radius;state.shadowCurve=shape;
+    }
+    if(!state.shadowReady){
+        state.shadow.shadowColor=UIColor.blackColor.CGColor;
+        state.shadow.shadowOffset=CGSizeMake(0,8.03);
+    }
+    if(!state.shadowReady || fabs(state.shadowThick-NGEdgeThickness)>1e-4 ||
+       fabs(state.shadowBright-NGEdgeBrightness)>1e-4){
+        state.shadow.shadowRadius=2.8*(0.5+NGEdgeThickness);
+        state.shadow.shadowOpacity=(float)(0.015*NGEdgeBrightness);
+        state.shadowThick=NGEdgeThickness;state.shadowBright=NGEdgeBrightness;
+    }
+    state.shadowReady=YES;
     NGRequestEdges(host,state,bounds.size,radius,scale,dark,NGEdgeBrightness,NGEdgeThickness,shape);
     [CATransaction commit];
 }
@@ -283,7 +303,7 @@ static void NGQueueHost(UIView *host) {
         if(NGUpdating || NGReadingPrefs){for(UIView *item in hosts)NGQueueHost(item);return;}
         NGUpdating=YES;
         @try {
-            if(!NGPrefsLoaded || CACurrentMediaTime()-NGLastPreferenceCheck>1)NGReadPrefs();
+            if(!NGPrefsLoaded || CACurrentMediaTime()-NGLastPreferenceCheck>30)NGReadPrefs();
             for(UIView *item in hosts)NGApply(item);
         } @finally {NGUpdating=NO;}
     });
@@ -332,6 +352,8 @@ static BOOL NGHasVoidMethod(Class cls,SEL selector,BOOL trait) {
 
 static void NGInstallBackdropHook(void) {
     if(!NGSystemKeyboardMode())return;
+    static BOOL allDone;
+    if(allDone)return;
     NGInputHostClass=NSClassFromString(@"UIInputSetHostView");
     NGBackdropClass=NSClassFromString(@"UIKBBackdropView");
     typedef void (*Hook)(Class,SEL,IMP,IMP *);
@@ -350,6 +372,8 @@ static void NGInstallBackdropHook(void) {
             done[i][j]=YES;hook(cls,selectors[j],replacements[i][j],slot);
         }
     }
+    allDone=done[0][0] && done[0][1] && done[0][2] && done[0][3] &&
+            done[1][0] && done[1][1] && done[1][2] && done[1][3];
 }
 static void NGDiscoverHosts(void) {
     if(!NGSystemKeyboardMode()){NGRestoreKeyboardHosts();return;}
@@ -382,7 +406,8 @@ __attribute__((constructor)) static void NGInstall(void) {
             UIKeyboardDidShowNotification,UIKeyboardDidChangeFrameNotification,UIWindowDidBecomeKeyNotification])
             [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){
                 if([note.name isEqual:UIKeyboardWillShowNotification] || [note.name isEqual:UIKeyboardDidShowNotification])NGKeyboardHiding=NO;
-                NGReadPrefs();NGInstallBackdropHook();NGInstallCandidateHooks();NGDiscoverHosts();NGRefreshHosts();}];
+                if(!NGPrefsLoaded || [note.name isEqual:UIApplicationDidBecomeActiveNotification])NGReadPrefs();
+                NGInstallBackdropHook();NGInstallCandidateHooks();NGDiscoverHosts();NGRefreshHosts();}];
         for(NSNotificationName name in @[UIKeyboardWillHideNotification,UIKeyboardDidHideNotification])
             [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){
                 NGKeyboardHiding=YES;NGRestoreKeyboardHosts();}];

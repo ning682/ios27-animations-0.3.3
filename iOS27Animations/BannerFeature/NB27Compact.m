@@ -52,7 +52,12 @@ static BOOL CompactRect(CGRect r) {
         isfinite(r.size.width) && isfinite(r.size.height) && r.size.width > 0 && r.size.height > 0;
 }
 static BOOL CompactSpringBoard(void) {
-    return [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"];
+    static dispatch_once_t once;
+    static BOOL isSB;
+    dispatch_once(&once, ^{
+        isSB = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"];
+    });
+    return isSB;
 }
 static void CompactDiagnostic(NSString *reason) {
     static unsigned count;
@@ -86,15 +91,26 @@ static char CompactReturn(Method m) {
     return ((a[0] == '@' || a[0] == '#') && !a[1] && b[0] == ':' && !b[1] && !r[1]) ? r[0] : 0;
 }
 static BOOL CompactUnlocked(void) {
-    Class cls = NSClassFromString(@"SBLockScreenManager");
-    SEL shared = NSSelectorFromString(@"sharedInstance"), locked = NSSelectorFromString(@"isUILocked");
-    if (!cls || CompactReturn(class_getClassMethod(cls, shared)) != '@') return NO;
+    static Class cls;
+    static SEL shared, locked;
+    static char sharedType, lockedType;
+    static BOOL resolved;
+    if (!resolved) {
+        cls = NSClassFromString(@"SBLockScreenManager");
+        if (cls) {
+            shared = NSSelectorFromString(@"sharedInstance");
+            locked = NSSelectorFromString(@"isUILocked");
+            sharedType = CompactReturn(class_getClassMethod(cls, shared));
+            lockedType = CompactReturn(class_getInstanceMethod(cls, locked));
+            resolved = YES;
+        }
+    }
+    if (!cls || sharedType != '@') return NO;
     @try {
         id manager = ((id (*)(id, SEL))objc_msgSend)(cls, shared);
         if (!manager || ![manager isKindOfClass:cls]) return NO;
-        char type = CompactReturn(class_getInstanceMethod(cls, locked));
-        if (type == 'B') return !((bool (*)(id, SEL))objc_msgSend)(manager, locked);
-        if (type == 'c') return !((signed char (*)(id, SEL))objc_msgSend)(manager, locked);
+        if (lockedType == 'B') return !((bool (*)(id, SEL))objc_msgSend)(manager, locked);
+        if (lockedType == 'c') return !((signed char (*)(id, SEL))objc_msgSend)(manager, locked);
     } @catch (NSException *exception) { (void)exception; }
     return NO;
 }
@@ -135,8 +151,12 @@ static UIWindowScene *CompactActiveScene(UIWindowScene *preferred, CGRect *bar) 
 }
 static UIColor *CompactTextColor(UIView *view) {
     if ([view isKindOfClass:UILabel.class]) return ((UILabel *)view).textColor;
-    Class cls = NSClassFromString(@"_UIStatusBarStringView");
-    SEL selector = NSSelectorFromString(@"textColor");
+    static Class cls;
+    static SEL selector;
+    if (!cls) {
+        cls = NSClassFromString(@"_UIStatusBarStringView");
+        selector = NSSelectorFromString(@"textColor");
+    }
     if (!cls || ![view isKindOfClass:cls] ||
         CompactReturn(class_getInstanceMethod([view class], selector)) != '@') return nil;
     @try {

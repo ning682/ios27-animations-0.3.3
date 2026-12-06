@@ -1,12 +1,12 @@
 {
   "baseline": "9d22135450ed81e7e1390fe7d9c4180b0d9f8d33",
   "unchanged": {
-    "iOS27Animations/Tweak.x": "cb15bef6d85de5366d01055ddafc16929e574fe13a4b2467816c75864960951e",
+    "iOS27Animations/Tweak.x": "963171a9616b270b68b71d48f50579ca452231cbfbaa08729438c488109d56ad",
     "shared/LiquidSwitchConfiguration.h": "34b3caf5f6571f7bce37191477027583e8e68839f657d1dc3af7bd84b6ab7410",
-    "iOS27Animations/SwitchFeature/src/Tweak.m": "78a816e1cb175304ae28f7b2d8c1ee84cc895fb4df05c637da29f7258631ae68",
-    "iOS27Animations/SwitchFeature/src/TheseusBridge.swift": "ad9b7eb54079822f31b0e53b234e500d1d77d5259606b2d6b03df83c6e76328f",
-    "iOS27Animations/SwitchFeature/src/NGResources.m": "d51a83c8eaf1b4195209161529e25b569b6b89c607ad20dc3c8ddce60b505fe3",
-    "iOS27Animations/SwitchFeature/src/NGSwitchPreferences.m": "df06c1509cfa69696c88f46506760ce077d1f2adba5ea1d1c9f30c0410b820e2",
+    "iOS27Animations/SwitchFeature/src/Tweak.m": "a352316437a303cd308ae5f5d97df2617c27d626d6d270ffcf261ec0459cf1d2",
+    "iOS27Animations/SwitchFeature/src/TheseusBridge.swift": "416c02fd22822b3ded39b1fedbe285d61f97952890b12d8390d255fb6c2e8773",
+    "iOS27Animations/SwitchFeature/src/NGResources.m": "a7b8133c265aacd216401b8940d8506d22ab87a2ac1302a5107fd0349c6b6827",
+    "iOS27Animations/SwitchFeature/src/NGSwitchPreferences.m": "67f7dd701e13e25774aa65c90f87eca1209be61eaeadb3ad929d7a8919b6c8db",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Core/TheseusConfiguration.swift": "62b89b0b63f441c4d0f0424e00941483b2e0ec6f76ca90a60cda37414abe47fc",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Core/TheseusSettings.swift": "b85bf9601ba564a2e796b3cac32595f1174753affecf59fa29cc4260841e75b4",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Core/TheseusMaterialModel.swift": "4d752fb410eb5635bc62872938dc39ef8bd5eac95c906c6586297e38fb736b96",
@@ -25,9 +25,9 @@
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Internal/FlexGlow.swift": "99eafad9e524459b30c2a403b5090cf9e085087da1f53ce0f1768cbe460d9fbc",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Internal/KnobGlassMotion.swift": "17c6de06e8ee73545ebb94124a09105c1fc3e22261d0130c7ade962bb547ae7d",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/VisualEffectFallback.swift": "e3d562950a99eea6070687dbf5bff6a4ec8a30f383f7f8d9bfa29ad95f4e57e0",
-    "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/ViewLayerCapture.swift": "27ddc38fa4535903d65f3452cc49c346557901b96d5055ffb8699e2f7f06bfd6",
+    "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/ViewLayerCapture.swift": "a360be1ee277dfc256390fc261a051643bbfec016acf27381ac6e2c851e843b6",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/CaptureEdges.swift": "16161b5857834e4502b61c2a598ffd0c93cef157bff658f414985386687a1754",
-    "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/BackgroundCaptureDraw.swift": "5079282a1d8df1da091504fdd48f5fc2581842328908d5b3f0b255a2add4c83c",
+    "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/BackgroundCaptureDraw.swift": "741c177df0addeefd14071fab0f07138bd0239dcb5282c5bc5a8543399edc076",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/TheseusRenderer.swift": "c7020b09969d18afea7531775d0cdf85939fff97cc3bb0cd4cbbfb559f1ae9fc",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/MetalContext.swift": "7fb249905c5317ca14caf8c9bf734f73d03ab81a7634c47731f06cc0b391c2e3",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/BlurKernelCalculator.swift": "ba868f50a23d00404db2dd396f9638b769c73a69615937937f57d6fea8b08b00",
@@ -39,6 +39,6 @@
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Shaders/TheseusShaders.metal": "608b0a6dd118a035c72c84009b56233d69e42b3020e95e9b184e72bf250db3fd",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Components/TheseusLensMaterial.swift": "b4eb6a23336e02a51b87d63559e81c33d5eee6d192b5d03788218ed61a5c1d6c"
   },
-  "normalized_core": "1e1b1d3b1a0410833f55e0916359230bf05e0c0fe20108c9b39d203ce0d243d3",
+  "normalized_core": "279662551bb7f450bb3c6bc3c0ec0b3c9622d2a2525a73a485203dbcf4f5b7d3",
   "normalized_switch": "b485afc97c85ddf582c1f7ce2bf409aa486d22342305d1f786cd525a8bf75dc0"
 }

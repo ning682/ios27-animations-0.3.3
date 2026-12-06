@@ -21,19 +21,107 @@ def replace_once(text, old, new, label):
     return text.replace(old, new, 1)
 
 
+def patch_capture_compensation(s):
+    s = replace_once(
+        s,
+        '''    private static func apply(to view: UIView, in root: UIView, region: CGRect?, entries: inout [Entry]) {
+        guard !view.isHidden, view.alpha > 0.01 else { return }
+        // An unclipped ancestor may have in-range descendants even when its
+        // own rect is outside the capture. Prune only proven clipped branches.
+        if let region, view !== root, view.clipsToBounds,
+           !view.convert(view.bounds, to: root).intersects(region) { return }
+
+        if let effectView = view as? UIVisualEffectView, effectView.effect != nil {''',
+        '''    private static func apply(to view: UIView, in root: UIView, region: CGRect?, entries: inout [Entry]) {
+        guard !view.isHidden, view.alpha > 0.01 else { return }
+        // Skip compensating off-region effect views and template icons (e.g. page
+        // content far above the tab bar), while still traversing unclipped ancestors
+        // so overflowing children inside the capture region remain compensated.
+        let intersects: Bool
+        if let region, view !== root {
+            intersects = view.convert(view.bounds, to: root).intersects(region)
+            if !intersects && view.clipsToBounds { return }
+        } else {
+            intersects = true
+        }
+
+        if intersects, let effectView = view as? UIVisualEffectView, effectView.effect != nil {''',
+        'CaptureCompensation region intersection',
+    )
+    s = replace_once(
+        s,
+        '        if let glass = view as? TheseusView, let host = glass.captureMetalHost {\n',
+        '        if intersects, let glass = view as? TheseusView, let host = glass.captureMetalHost {\n',
+        'CaptureCompensation TheseusView intersection',
+    )
+    s = replace_once(
+        s,
+        '''        if #available(iOS 13.0, *),
+           let imageView = view as? UIImageView,''',
+        '''        if intersects, #available(iOS 13.0, *),
+           let imageView = view as? UIImageView,''',
+        'CaptureCompensation UIImageView intersection',
+    )
+    return s
+
+
 def patch_background_capture_draw(s):
     s = replace_once(
         s,
         'import Metal\nimport UIKit\n',
-        'import Accelerate\nimport Metal\nimport UIKit\n',
+        'import Accelerate\nimport Metal\nimport QuartzCore\nimport UIKit\n',
         'BackgroundCaptureDraw imports',
     )
     s = replace_once(
         s,
-        '    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()\n',
-        '    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()\n'
-        '    private var blurScratch: [UInt8] = []\n',
-        'BackgroundCaptureDraw blurScratch',
+        '''    private let device: MTLDevice
+    private var context: CGContext?
+    private var textures: [MTLTexture] = []
+    private var textureIndex = 0
+    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()''',
+        '''    private final class CaptureResources {
+        let width: Int
+        let height: Int
+        let byteCost: Int
+        let context: CGContext
+        let textures: [MTLTexture]
+        var textureIndex = 0
+        var lastUsed: UInt64
+
+        init?(device: MTLDevice, width: Int, height: Int, colorSpace: CGColorSpace, lastUsed: UInt64) {
+            let (pixels, pixelsOverflow) = width.multipliedReportingOverflow(by: height)
+            let (byteCost, bytesOverflow) = pixels.multipliedReportingOverflow(by: 16)
+            guard !pixelsOverflow, !bytesOverflow else { return nil }
+            guard let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+            ) else { return nil }
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+            descriptor.usage = .shaderRead
+            descriptor.storageMode = .shared
+            var textures: [MTLTexture] = []
+            for _ in 0..<3 {
+                guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+                textures.append(texture)
+            }
+            self.width = width
+            self.height = height
+            self.byteCost = byteCost
+            self.context = context
+            self.textures = textures
+            self.lastUsed = lastUsed
+        }
+    }
+
+    private let device: MTLDevice
+    private var resources: [CaptureResources] = []
+    private var resourceClock: UInt64 = 0
+    private let maxCachedSizes = 3
+    private let maxCachedBytes = 16 * 1024 * 1024
+    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private var blurScratch: [UInt8] = []''',
+        'BackgroundCaptureDraw LRU pool and blurScratch',
     )
     s = replace_once(
         s,
@@ -68,22 +156,72 @@ def patch_background_capture_draw(s):
         backdropOverlay: ((CGContext, UIView) -> Void)? = nil
     ) -> (texture: MTLTexture, meanColor: CaptureColor)? {
         let hiddenStates = excludedViews.map { $0.isHidden }
-        excludedViews.forEach { $0.isHidden = true }
-
-        // Must follow the exclusion hiding above so excluded subtrees are skipped.
-        let compensation = CaptureCompensation.begin(in: sourceView, region: limitCompensation ? region : nil)
+        var compensation: [CaptureCompensation.Entry] = []
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        UIView.performWithoutAnimation {
+            excludedViews.forEach { $0.isHidden = true }
+            // Must follow the exclusion hiding above so excluded subtrees are skipped.
+            compensation = CaptureCompensation.begin(in: sourceView, region: limitCompensation ? region : nil)
+        }
+        CATransaction.commit()
 
         var restored = false
         func restoreVisibility() {
             guard !restored else { return }
             restored = true
-            CaptureCompensation.end(compensation)
-            for (view, wasHidden) in zip(excludedViews, hiddenStates) {
-                view.isHidden = wasHidden
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            UIView.performWithoutAnimation {
+                CaptureCompensation.end(compensation)
+                for (view, wasHidden) in zip(excludedViews, hiddenStates) {
+                    view.isHidden = wasHidden
+                }
             }
+            CATransaction.commit()
         }
         defer { restoreVisibility() }''',
         'BackgroundCaptureDraw signature and restore',
+    )
+    s = replace_once(
+        s,
+        '''        if context?.width != width || context?.height != height {
+            context = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+            )
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+            descriptor.usage = .shaderRead
+            descriptor.storageMode = .shared
+            textures = (0..<3).compactMap { _ in device.makeTexture(descriptor: descriptor) }
+        }
+        guard let ctx = context, let data = ctx.data, textures.count == 3 else { return nil }''',
+        '''        resourceClock &+= 1
+        let capture: CaptureResources
+        if let cached = resources.first(where: { $0.width == width && $0.height == height }) {
+            cached.lastUsed = resourceClock
+            capture = cached
+        } else {
+            guard let created = CaptureResources(device: device, width: width, height: height,
+                                                 colorSpace: colorSpace, lastUsed: resourceClock) else { return nil }
+            if created.byteCost <= maxCachedBytes {
+                while !resources.isEmpty,
+                      resources.count >= maxCachedSizes || resources.reduce(0, { $0 + $1.byteCost }) > maxCachedBytes - created.byteCost {
+                    guard let oldest = resources.indices.min(by: { resources[$0].lastUsed < resources[$1].lastUsed }) else { break }
+                    resources.remove(at: oldest)
+                }
+                resources.append(created)
+            }
+            capture = created
+        }
+        let ctx = capture.context
+        guard let data = ctx.data else { return nil }''',
+        'BackgroundCaptureDraw LRU checkout',
     )
     s = replace_once(
         s,
@@ -162,12 +300,28 @@ def patch_background_capture_draw(s):
     )
     s = replace_once(
         s,
+        '''        textureIndex = (textureIndex + 1) % 3
+        let texture = textures[textureIndex]''',
+        '''        capture.textureIndex = (capture.textureIndex + 1) % capture.textures.count
+        let texture = capture.textures[capture.textureIndex]''',
+        'BackgroundCaptureDraw LRU ring advance',
+    )
+    s = replace_once(
+        s,
+        '    private static func meanColor(of data: UnsafeMutableRawPointer, width: Int, height: Int, bytesPerRow: Int) -> CaptureColor {\n',
+        '    static func meanColor(of data: UnsafeMutableRawPointer, width: Int, height: Int, bytesPerRow: Int) -> CaptureColor {\n',
+        'BackgroundCaptureDraw expose meanColor',
+    )
+    s = replace_once(
+        s,
         '''    func invalidate() {
         context = nil
         textures = []
     }
 }''',
         '''    /// Fast 3-pass box blur approximating a Gaussian of `sigmaPoints` in premultiplied BGRA8888.
+    /// Reuses a single backing buffer for both the ping-pong pixels and vImage's
+    /// internal temporary workspace (zero heap allocations per drag frame).
     static func blurPremultipliedBGRA(
         _ data: UnsafeMutableRawPointer,
         width: Int,
@@ -179,9 +333,6 @@ def patch_background_capture_draw(s):
     ) {
         guard sigmaPoints > 0.1, effectiveScale > 0, width >= 3, height >= 3, bytesPerRow >= width * 4 else { return }
         let byteCount = bytesPerRow * height
-        if scratch.count < byteCount {
-            scratch = [UInt8](repeating: 0, count: byteCount)
-        }
         let sigmaPx = sigmaPoints * effectiveScale
         var k = Int(floor(sigmaPx * 3.0 * sqrt(2.0 * CGFloat.pi) / 4.0 + 0.5))
         if k < 3 { k = 3 }
@@ -196,24 +347,41 @@ def patch_background_capture_draw(s):
             width: vImagePixelCount(width),
             rowBytes: bytesPerRow
         )
+        var probe = vImage_Buffer(
+            data: data,
+            height: vImagePixelCount(height),
+            width: vImagePixelCount(width),
+            rowBytes: bytesPerRow
+        )
+        let tempQuery = vImageBoxConvolve_ARGB8888(
+            &primary, &probe, nil, 0, 0, kernel, kernel, nil,
+            vImage_Flags(kvImageEdgeExtend) | vImage_Flags(kvImageGetTempBufferSize)
+        )
+        let tempBytes = tempQuery > 0 ? Int(tempQuery) : 0
+        let alignedPixels = (byteCount + 15) & ~15
+        let totalNeeded = alignedPixels + tempBytes
+        if scratch.count < totalNeeded {
+            scratch = [UInt8](repeating: 0, count: totalNeeded)
+        }
         scratch.withUnsafeMutableBytes { raw in
             guard let scratchBase = raw.baseAddress else { return }
+            let workBuffer: UnsafeMutableRawPointer? = tempBytes > 0 ? scratchBase.advanced(by: alignedPixels) : nil
             var temp = vImage_Buffer(
                 data: scratchBase,
                 height: vImagePixelCount(height),
                 width: vImagePixelCount(width),
                 rowBytes: bytesPerRow
             )
-            guard vImageBoxConvolve_ARGB8888(&primary, &temp, nil, 0, 0, kernel, kernel, nil, flags) == ok else { return }
-            guard vImageBoxConvolve_ARGB8888(&temp, &primary, nil, 0, 0, kernel, kernel, nil, flags) == ok else { return }
-            guard vImageBoxConvolve_ARGB8888(&primary, &temp, nil, 0, 0, kernel, kernel, nil, flags) == ok else { return }
+            guard vImageBoxConvolve_ARGB8888(&primary, &temp, workBuffer, 0, 0, kernel, kernel, nil, flags) == ok else { return }
+            guard vImageBoxConvolve_ARGB8888(&temp, &primary, workBuffer, 0, 0, kernel, kernel, nil, flags) == ok else { return }
+            guard vImageBoxConvolve_ARGB8888(&primary, &temp, workBuffer, 0, 0, kernel, kernel, nil, flags) == ok else { return }
             memcpy(data, scratchBase, byteCount)
         }
     }
 
     func invalidate() {
-        context = nil
-        textures = []
+        resources.removeAll()
+        resourceClock = 0
         blurScratch.removeAll(keepingCapacity: false)
     }
 }''',
@@ -225,9 +393,108 @@ def patch_background_capture_draw(s):
 def patch_view_layer_capture(s):
     s = replace_once(
         s,
+        'import UIKit\n',
+        'import UIKit\nimport QuartzCore\n',
+        'ViewLayerCapture imports',
+    )
+    s = replace_once(
+        s,
+        '''    private var cache: [SurfaceDimensions: [IOSurface]] = [:]
+    private let lock = NSLock()
+    private let maxSurfacesPerSize = 5''',
+        '''    private var cache: [SurfaceDimensions: [IOSurface]] = [:]
+    private var insertionOrder: [SurfaceDimensions] = []
+    private var totalCount = 0
+    private var totalBytes = 0
+    private let lock = NSLock()
+    private let maxSurfacesPerSize = 5
+    private let maxTotalCount = 12
+    private let maxTotalBytes = 8 * 1024 * 1024''',
+        'SurfacePool bounded cache properties',
+    )
+    s = replace_once(
+        s,
+        '''        if var available = cache[dimensions], !available.isEmpty {
+            let surface = available.removeLast()
+            cache[dimensions] = available
+            return surface
+        }''',
+        '''        if var available = cache[dimensions], !available.isEmpty {
+            let surface = available.removeLast()
+            totalCount = max(0, totalCount - 1)
+            totalBytes = max(0, totalBytes - IOSurfaceGetAllocSize(surface))
+            if available.isEmpty {
+                cache.removeValue(forKey: dimensions)
+                insertionOrder.removeAll { $0 == dimensions }
+            } else {
+                cache[dimensions] = available
+            }
+            return surface
+        }''',
+        'SurfacePool request accounting',
+    )
+    s = replace_once(
+        s,
+        '''        guard (cache[dims]?.count ?? 0) < maxSurfacesPerSize else {
+            return
+        }
+
+        cache[dims, default: []].append(surface)
+    }
+
+    func clearCache() {
+        lock.lock()
+        defer { lock.unlock() }
+        cache.removeAll()
+    }''',
+        '''        let bytes = IOSurfaceGetAllocSize(surface)
+        guard bytes <= maxTotalBytes, (cache[dims]?.count ?? 0) < maxSurfacesPerSize else {
+            return
+        }
+
+        while (totalCount >= maxTotalCount || totalBytes + bytes > maxTotalBytes),
+              let oldest = insertionOrder.first {
+            if var bucket = cache[oldest], !bucket.isEmpty {
+                let evicted = bucket.removeFirst()
+                totalCount = max(0, totalCount - 1)
+                totalBytes = max(0, totalBytes - IOSurfaceGetAllocSize(evicted))
+                if bucket.isEmpty {
+                    cache.removeValue(forKey: oldest)
+                    insertionOrder.removeFirst()
+                } else {
+                    cache[oldest] = bucket
+                }
+            } else {
+                cache.removeValue(forKey: oldest)
+                insertionOrder.removeFirst()
+            }
+        }
+
+        if cache[dims] == nil {
+            insertionOrder.append(dims)
+        }
+        cache[dims, default: []].append(surface)
+        totalCount += 1
+        totalBytes += bytes
+    }
+
+    func clearCache() {
+        lock.lock()
+        defer { lock.unlock() }
+        cache.removeAll()
+        insertionOrder.removeAll()
+        totalCount = 0
+        totalBytes = 0
+    }''',
+        'SurfacePool bounded return/clear',
+    )
+    s = replace_once(
+        s,
         '    private let surfacePool = SurfacePool()\n',
-        '    private let surfacePool = SurfacePool()\n    private var blurScratch: [UInt8] = []\n',
-        'ViewLayerCapture blurScratch',
+        '    private let surfacePool = SurfacePool()\n'
+        '    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()\n'
+        '    private var blurScratch: [UInt8] = []\n',
+        'ViewLayerCapture colorSpace and blurScratch',
     )
     s = replace_once(
         s,
@@ -262,22 +529,49 @@ def patch_view_layer_capture(s):
         backdropOverlay: ((CGContext, UIView) -> Void)? = nil
     ) -> CaptureResult? {
         let previousVisibility = excludedViews.map { $0.isHidden }
-        excludedViews.forEach { $0.isHidden = true }
-
-        // Must follow the exclusion hiding above so excluded subtrees are skipped.
-        let compensation = CaptureCompensation.begin(in: sourceView, region: limitCompensation ? region : nil)
+        var compensation: [CaptureCompensation.Entry] = []
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        UIView.performWithoutAnimation {
+            excludedViews.forEach { $0.isHidden = true }
+            // Must follow the exclusion hiding above so excluded subtrees are skipped.
+            compensation = CaptureCompensation.begin(in: sourceView, region: limitCompensation ? region : nil)
+        }
+        CATransaction.commit()
 
         var restored = false
         func restoreVisibility() {
             guard !restored else { return }
             restored = true
-            CaptureCompensation.end(compensation)
-            for (view, wasHidden) in zip(excludedViews, previousVisibility) {
-                view.isHidden = wasHidden
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            UIView.performWithoutAnimation {
+                CaptureCompensation.end(compensation)
+                for (view, wasHidden) in zip(excludedViews, previousVisibility) {
+                    view.isHidden = wasHidden
+                }
             }
+            CATransaction.commit()
         }
         defer { restoreVisibility() }''',
         'ViewLayerCapture signature and restore',
+    )
+    s = replace_once(
+        s,
+        '            bytesPerRow: bytesPerRow,\n            space: CGColorSpaceCreateDeviceRGB(),\n',
+        '            bytesPerRow: bytesPerRow,\n            space: colorSpace,\n',
+        'ViewLayerCapture cached colorSpace',
+    )
+    s = replace_once(
+        s,
+        '''        let meanColor = ctx.makeImage().map(CaptureStatistics.meanColor(of:)) ?? .grey(0.5)''',
+        '''        let meanColor = BackgroundCaptureDraw.meanColor(
+            of: baseAddress,
+            width: pixelWidth,
+            height: pixelHeight,
+            bytesPerRow: bytesPerRow
+        )''',
+        'ViewLayerCapture direct meanColor',
     )
     s = replace_once(
         s,
@@ -362,14 +656,273 @@ def patch_view_layer_capture(s):
     return s
 
 
+def patch_display_link_driver(s):
+    s = replace_once(
+        s,
+        '    private var nextSequence: Int = 0\n',
+        '    private var nextSequence: Int = 0\n'
+        '    private(set) var currentTickTimestamp: CFTimeInterval?\n',
+        'DisplayLinkDriver currentTickTimestamp',
+    )
+    s = replace_once(
+        s,
+        '''        let timestamp = displayLink.timestamp
+        // Half a frame of slack so jitter never starves a subscriber at the display rate.
+        let slack = displayLink.duration * 0.5
+
+        for link in activeLinks {
+            let fps = max(link._preferredFramesPerSecond, 1)''',
+        '''        let timestamp = displayLink.timestamp
+        currentTickTimestamp = timestamp
+        defer { currentTickTimestamp = nil }
+        // Half a frame of slack so jitter never starves a subscriber at the display rate.
+        let slack = displayLink.duration * 0.5
+
+        for link in activeLinks {
+            // An earlier callback may invalidate this subscription during the
+            // same tick. Never deliver a stale callback from the snapshot.
+            lock.lock()
+            let stillActive = links[link.id]?.link === link && !link.isPaused
+            lock.unlock()
+            guard stillActive else { continue }
+            let fps = max(link._preferredFramesPerSecond, 1)''',
+        'DisplayLinkDriver tick guard',
+    )
+    return s
+
+
 def patch_theseus_renderer(s):
     s = replace_once(
         s,
         '    var ngBackdropHeld = false\n',
         '    var ngBackdropHeld = false\n'
         '    var ngBackdropBlurRadius: CGFloat = 0\n'
-        '    var ngBackdropOverlay: ((CGContext, UIView) -> Void)?\n',
+        '    var ngBackdropOverlay: ((CGContext, UIView) -> Void)?\n'
+        '    private static let idleCacheGrace: TimeInterval = 3\n'
+        '    private var idleCleanup: DispatchWorkItem?\n'
+        '    private var idleCleanupGeneration: UInt64 = 0\n'
+        '    private var lastRenderedDisplayTimestamp: CFTimeInterval?\n',
         'TheseusRenderer properties',
+    )
+    s = replace_once(
+        s,
+        '''    deinit {
+        stopRendering()
+    }
+
+    func startRendering() {
+        guard !isRendering else { return }''',
+        '''    deinit {
+        stopRendering(scheduleCleanup: false)
+        cancelIdleCleanup()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    func startRendering() {
+        cancelIdleCleanup()
+        guard !isRendering else { return }''',
+        'TheseusRenderer deinit and startRendering',
+    )
+    s = replace_once(
+        s,
+        '''    func stopRendering() {
+        guard isRendering else { return }
+
+        isShuttingDown = true
+
+        displayLink?.isPaused = true
+        displayLink?.invalidate()
+        displayLink = nil
+        isRendering = false
+
+        if ngNonblockingRendering {
+            ngDrawableEpoch &+= 1
+            ngReadyDrawable = nil
+        } else {
+            waitForGPUCompletion()
+            markAllFramesCompleted()
+        }
+
+        isShuttingDown = false
+    }''',
+        '''    func stopRendering(scheduleCleanup: Bool = true) {
+        guard isRendering else { return }
+
+        isShuttingDown = true
+
+        displayLink?.isPaused = true
+        displayLink?.invalidate()
+        displayLink = nil
+        isRendering = false
+        lastRenderedDisplayTimestamp = nil
+
+        if ngNonblockingRendering {
+            ngDrawableEpoch &+= 1
+            ngReadyDrawable = nil
+        } else if Thread.isMainThread {
+            drainGPUWithoutBlocking()
+        } else {
+            waitForGPUCompletion()
+            markAllFramesCompleted()
+        }
+
+        isShuttingDown = false
+        if scheduleCleanup { scheduleIdleCleanup() }
+    }
+
+    private func cancelIdleCleanup() {
+        idleCleanupGeneration &+= 1
+        idleCleanup?.cancel()
+        idleCleanup = nil
+    }
+
+    private func scheduleIdleCleanup() {
+        cancelIdleCleanup()
+        let generation = idleCleanupGeneration
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.isRendering,
+                  self.idleCleanupGeneration == generation else { return }
+            self.idleCleanup = nil
+            self.purgeCachedResources()
+        }
+        idleCleanup = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.idleCacheGrace, execute: work)
+    }
+
+    private func purgeCachedResources() {
+        texturePool.drain()
+        viewLayerCapture?.invalidate()
+        backgroundCaptureDraw?.invalidate()
+        itemLayerContext = nil
+        itemLayerTextures.removeAll()
+        itemLayerTextureIndex = 0
+        blurKernelCalculator.invalidateCache()
+        frostCoarseKernel.invalidateCache()
+        frostFillKernel.invalidateCache()
+    }
+
+    private func drainGPUWithoutBlocking() {
+        guard frameCounter > lastCompletedFrame else { return }
+        guard let flushBuffer = context.commandQueue.makeCommandBuffer() else { return }
+        flushBuffer.commit()
+        flushBuffer.addCompletedHandler { [weak self] _ in
+            self?.markAllFramesCompleted()
+        }
+    }''',
+        'TheseusRenderer stopRendering and idle cleanup',
+    )
+    s = replace_once(
+        s,
+        '''    func updateSourceView(_ view: UIView?) {
+        sourceView = view
+        viewLayerCapture?.invalidate()
+        backgroundCaptureDraw?.invalidate()
+        setNeedsRender()
+    }''',
+        '''    func updateSourceView(_ view: UIView?) {
+        guard sourceView !== view else { return }
+        sourceView = view
+        viewLayerCapture?.invalidate()
+        backgroundCaptureDraw?.invalidate()
+        setNeedsRender()
+    }''',
+        'TheseusRenderer updateSourceView guard',
+    )
+    s = replace_once(
+        s,
+        '''    private func render() {
+        guard !isShuttingDown, !ngBackdropHeld else { return }
+        if hostView?.isHidden == true { return }
+        guard shouldRender() else { return }''',
+        '''    private func render() {
+        guard !isShuttingDown, !ngBackdropHeld else { return }
+        if hostView?.isHidden == true { return }
+        if let tick = DisplayLinkDriver.shared.currentTickTimestamp,
+           lastRenderedDisplayTimestamp == tick {
+            return
+        }
+        guard shouldRender() else { return }''',
+        'TheseusRenderer same-tick dedup check',
+    )
+    s = replace_once(
+        s,
+        '''        guard didCommit else {
+            frameCounter -= 1
+            return
+        }
+
+        needsRender = false''',
+        '''        guard didCommit else {
+            frameCounter -= 1
+            return
+        }
+
+        if let tick = DisplayLinkDriver.shared.currentTickTimestamp {
+            lastRenderedDisplayTimestamp = tick
+        }
+        needsRender = false''',
+        'TheseusRenderer same-tick dedup record',
+    )
+    s = replace_once(
+        s,
+        '''        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppWillResignActive),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )''',
+        '''        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppWillResignActive),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )''',
+        'TheseusRenderer background notification',
+    )
+    s = replace_once(
+        s,
+        '''    @objc private func handleMemoryWarning() {
+        texturePool.drain()
+        viewLayerCapture?.invalidate()
+        backgroundCaptureDraw?.invalidate()
+        blurKernelCalculator.invalidateCache()
+    }
+
+    @objc private func handleAppWillResignActive() {
+        stopRendering()
+        texturePool.trimExcess()
+    }''',
+        '''    @objc private func handleMemoryWarning() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.handleMemoryWarning() }
+            return
+        }
+        cancelIdleCleanup()
+        purgeCachedResources()
+    }
+
+    @objc private func handleAppWillResignActive() {
+        stopRendering()
+        texturePool.trimExcess()
+    }
+
+    @objc private func handleAppDidEnterBackground() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.handleAppDidEnterBackground() }
+            return
+        }
+        stopRendering(scheduleCleanup: false)
+        cancelIdleCleanup()
+        purgeCachedResources()
+    }''',
+        'TheseusRenderer memory/background purge',
     )
     s = replace_once(
         s,
@@ -549,8 +1102,138 @@ def patch_theseus_tabbar(s):
     return s
 
 
+def patch_texture_cache(s):
+    s = replace_once(
+        s,
+        '''    private let device: MTLDevice
+    private var availableTextures: [TextureDimensions: [MTLTexture]] = [:]
+    private let lock = NSLock()
+    private let maxPooledPerDimension = 5''',
+        '''    private let device: MTLDevice
+    private var availableTextures: [TextureDimensions: [MTLTexture]] = [:]
+    private var insertionOrder: [TextureDimensions] = []
+    private var totalPooledCount = 0
+    private var totalPooledBytes = 0
+    private let lock = NSLock()
+    private let maxPooledPerDimension = 5
+    private let maxTotalCount = 24
+    private let maxTotalBytes = 8 * 1024 * 1024
+
+    private static func estimatedBytes(width: Int, height: Int, mipmapped: Bool) -> Int {
+        let base = max(width, 1) * max(height, 1) * 4
+        return mipmapped ? (base * 4) / 3 : base
+    }''',
+        'TexturePool bounded cache properties',
+    )
+    s = replace_once(
+        s,
+        '''        if var pooled = availableTextures[dims], !pooled.isEmpty {
+            let texture = pooled.removeLast()
+            availableTextures[dims] = pooled
+            return texture
+        }''',
+        '''        if var pooled = availableTextures[dims], !pooled.isEmpty {
+            let texture = pooled.removeLast()
+            totalPooledCount = max(0, totalPooledCount - 1)
+            totalPooledBytes = max(0, totalPooledBytes - Self.estimatedBytes(width: dims.width, height: dims.height, mipmapped: dims.mipmapped))
+            if pooled.isEmpty {
+                availableTextures.removeValue(forKey: dims)
+                insertionOrder.removeAll { $0 == dims }
+            } else {
+                availableTextures[dims] = pooled
+            }
+            return texture
+        }''',
+        'TexturePool checkout accounting',
+    )
+    s = replace_once(
+        s,
+        '''        guard (availableTextures[dims]?.count ?? 0) < maxPooledPerDimension else {
+            return
+        }
+
+        availableTextures[dims, default: []].append(texture)
+    }
+
+    func drain() {
+        lock.lock()
+        defer { lock.unlock() }
+        availableTextures.removeAll()
+    }
+
+    func trimExcess() {
+        lock.lock()
+        defer { lock.unlock() }
+
+        for dims in availableTextures.keys {
+            if let textures = availableTextures[dims], textures.count > 1 {
+                availableTextures[dims] = Array(textures.suffix(1))
+            }
+        }
+    }''',
+        '''        let bytes = Self.estimatedBytes(width: dims.width, height: dims.height, mipmapped: dims.mipmapped)
+        guard bytes <= maxTotalBytes, (availableTextures[dims]?.count ?? 0) < maxPooledPerDimension else {
+            return
+        }
+
+        while (totalPooledCount >= maxTotalCount || totalPooledBytes + bytes > maxTotalBytes),
+              let oldest = insertionOrder.first {
+            if var bucket = availableTextures[oldest], !bucket.isEmpty {
+                bucket.removeFirst()
+                totalPooledCount = max(0, totalPooledCount - 1)
+                totalPooledBytes = max(0, totalPooledBytes - Self.estimatedBytes(width: oldest.width, height: oldest.height, mipmapped: oldest.mipmapped))
+                if bucket.isEmpty {
+                    availableTextures.removeValue(forKey: oldest)
+                    insertionOrder.removeFirst()
+                } else {
+                    availableTextures[oldest] = bucket
+                }
+            } else {
+                availableTextures.removeValue(forKey: oldest)
+                insertionOrder.removeFirst()
+            }
+        }
+
+        if availableTextures[dims] == nil {
+            insertionOrder.append(dims)
+        }
+        availableTextures[dims, default: []].append(texture)
+        totalPooledCount += 1
+        totalPooledBytes += bytes
+    }
+
+    func drain() {
+        lock.lock()
+        defer { lock.unlock() }
+        availableTextures.removeAll()
+        insertionOrder.removeAll()
+        totalPooledCount = 0
+        totalPooledBytes = 0
+    }
+
+    func trimExcess() {
+        lock.lock()
+        defer { lock.unlock() }
+
+        for dims in Array(availableTextures.keys) {
+            if let textures = availableTextures[dims], textures.count > 1 {
+                let removed = textures.count - 1
+                availableTextures[dims] = Array(textures.suffix(1))
+                totalPooledCount = max(0, totalPooledCount - removed)
+                totalPooledBytes = max(0, totalPooledBytes - removed * Self.estimatedBytes(width: dims.width, height: dims.height, mipmapped: dims.mipmapped))
+            }
+        }
+    }''',
+        'TexturePool bounded checkin/drain/trimExcess',
+    )
+    return s
+
+
 def apply_lens_backdrop_patch(staged):
     patched = dict(staged)
+    patched['DisplayLinkDriver.swift'] = patch_display_link_driver(patched['DisplayLinkDriver.swift'])
+    patched['TheseusTextureCache.swift'] = patch_texture_cache(patched['TheseusTextureCache.swift'])
+    patched['CaptureCompensation.swift'] = patch_capture_compensation(patched['CaptureCompensation.swift'])
     patched['BackgroundCaptureDraw.swift'] = patch_background_capture_draw(patched['BackgroundCaptureDraw.swift'])
     patched['ViewLayerCapture.swift'] = patch_view_layer_capture(patched['ViewLayerCapture.swift'])
     patched['TheseusRenderer.swift'] = patch_theseus_renderer(patched['TheseusRenderer.swift'])

@@ -7,16 +7,21 @@ static BOOL NGInputModeChanging;
 static inline BOOL NGModeObjectGetter(Class cls,SEL selector) {
     Method method=class_getInstanceMethod(cls,selector);
     if(!method || method_getNumberOfArguments(method)!=2)return NO;
-    char *type=method_copyReturnType(method);
-    BOOL valid=type && type[0]=='@';free(type);return valid;
+    char type[8]={0};
+    method_getReturnType(method,type,sizeof(type));
+    return type[0]=='@';
 }
 static inline BOOL NGSystemKeyboardMode(void) {
     if(NGInputModeChanging || !NSThread.isMainThread || !NGAllowsApplicationHooks())return NO;
     @try {
-        Class cls=NSClassFromString(@"UIKeyboardInputModeController");
-        SEL shared=NSSelectorFromString(@"sharedInputModeController");
-        SEL current=NSSelectorFromString(@"currentInputMode");
-        SEL extension=NSSelectorFromString(@"isExtensionInputMode");
+        static Class cls;
+        static SEL shared,current,extension;
+        if(!cls)cls=NSClassFromString(@"UIKeyboardInputModeController");
+        if(!shared){
+            shared=NSSelectorFromString(@"sharedInputModeController");
+            current=NSSelectorFromString(@"currentInputMode");
+            extension=NSSelectorFromString(@"isExtensionInputMode");
+        }
         if(!cls || !NGModeObjectGetter(object_getClass(cls),shared))return NO;
         id controller=((id(*)(id,SEL))objc_msgSend)(cls,shared);
         if(!controller || !NGModeObjectGetter(object_getClass(controller),current))return NO;
@@ -24,9 +29,9 @@ static inline BOOL NGSystemKeyboardMode(void) {
         if(!mode)return NO;
         Method method=class_getInstanceMethod(object_getClass(mode),extension);
         if(!method || method_getNumberOfArguments(method)!=2)return NO;
-        char *type=method_copyReturnType(method);
-        BOOL valid=type && strcmp(type,@encode(BOOL))==0;free(type);
-        if(!valid)return NO;
+        char type[16]={0};
+        method_getReturnType(method,type,sizeof(type));
+        if(strcmp(type,@encode(BOOL))!=0)return NO;
         return !((BOOL(*)(id,SEL))objc_msgSend)(mode,extension);
     } @catch(__unused NSException *exception) {return NO;}
 }

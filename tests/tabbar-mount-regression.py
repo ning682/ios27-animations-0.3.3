@@ -28,9 +28,23 @@ if not shutil.which('xcrun'):
     sys.exit(0)
 
 S = (FEATURE / 'Upstream/tests/ReplacementStandins.swift').read_text()
-S = S.replace('var opacity: Float = 1', 'var opacity: Float = 1\n    var isHidden = false\n    func removeAllAnimations() {}')
+S = S.replace('var opacity: Float = 1', 'var opacity: Float = 1\n    var isHidden = false\n    weak var superlayer: CALayer?\n    var testAnimationKeys: [String]? = nil\n    func animationKeys() -> [String]? { testAnimationKeys }\n    func removeAllAnimations() {}')
+S = S.replace('final class CADisplayLink {\n    var preferredFramesPerSecond = 60\n    init(target: Any, selector: Selector) {}\n    func add(to: RunLoop, forMode: RunLoop.Mode) {}\n    func invalidate() {}\n}', '''struct CAFrameRateRange { var minimum: Float; var maximum: Float; var preferred: Float }
+final class CADisplayLink {
+    static var activeLinks: [CADisplayLink] = []
+    weak var targetObj: AnyObject?
+    var selector: Selector
+    var preferredFramesPerSecond = 60
+    var preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+    var invalidated = false
+    init(target: Any, selector: Selector) { self.targetObj = target as AnyObject; self.selector = selector }
+    func add(to: RunLoop, forMode: RunLoop.Mode) { CADisplayLink.activeLinks.append(self) }
+    func invalidate() { invalidated = true; CADisplayLink.activeLinks.removeAll { $0 === self } }
+    func fire() { guard !invalidated, let ticker = targetObj as? SystemTabsPresentationTicker else { return }; ticker.step() }
+}''')
+S = S.replace('var bounds = CGRect.zero', 'var bounds = CGRect.zero\n    var transform = CGAffineTransform.identity')
 S = S.replace('var layer = CALayer()', 'var layer = CALayer()\n    var gestureRecognizers: [UIGestureRecognizer]?')
-S = S.replace('class TheseusTabBar: UIView {', 'class UIGestureRecognizer { var isEnabled = true }\nclass TheseusView: UIView { var continuousUpdate = false; func pauseRendering() {} }\nclass TheseusTabBar: TheseusView {')
+S = S.replace('class TheseusTabBar: UIView {', 'class UIGestureRecognizer { var isEnabled = true }\nclass TheseusView: UIView { var continuousUpdate = false; var pauseCount = 0; func pauseRendering() { pauseCount += 1 } }\nclass TheseusTabBar: TheseusView {')
 S = S.replace('enum State { case active, background }', 'enum State { case active, background }\n    var connectedScenes: [UIScene] = []\n    var windows: [UIWindow] = []')
 S = S.replace('func NGSystemTabIsCapturing() -> Bool { false }', 'var testCapturing = false\nvar testEnabled = true\nvar testDeferred = 0\nfunc I27TBIsEnabled() -> Bool { testEnabled }\nfunc I27TBDeferUntilCaptureEnds() { testDeferred += 1 }\nfunc NGSystemTabIsCapturing() -> Bool { testCapturing }')
 S = S.replace('func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) {}', 'var testNotes: [String] = []\nfunc NGSystemTabNote(_ reason: String, _ bar: UITabBar?) { testNotes.append(reason) }')
