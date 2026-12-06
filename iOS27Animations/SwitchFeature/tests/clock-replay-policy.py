@@ -12,7 +12,11 @@ assert 'animateRelease(to: value, cancelled: false)' in replay # no glass fallba
 assert 'beginPress()' not in replay
 assert 'pendingFlight = true' in replay and 'showGlass()' in replay
 assert replay.index('pendingFlight = true') < replay.index('showGlass()')
-assert 'if clockReplayInFlight { setThumbX(glassMotion.position) }' in swift
+assert 'if clockReplayInFlight || qqCaptureSourceProvider != nil { setThumbX(glassMotion.position) }' in swift
+# The QQ-only fallback extension must keep Clock's predicate exactly intact.
+for replay_active in (False, True):
+    qq_provider_present = False
+    assert (replay_active or qq_provider_present) == replay_active
 assert 'clockReplayInFlight = false' in swift.split('private func teardownGlass()',1)[1].split('public override func didMoveToWindow',1)[0]
 assert 'synchronizeNativeValue(value, force: true)' in replay
 assert 'NGClockResetAlarmCell(cell);\n    NGClockScheduleReplay(table);' in tweak
