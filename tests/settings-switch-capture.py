@@ -13,6 +13,7 @@ methods=s[start:end].replace('private var','var')
 assert 'if isolatesClockCapture || isolatesCaptureHierarchy {' in methods
 assert 'if isolatesClockCapture || isolatesCaptureHierarchy || qqCaptureSourceProvider != nil { return self }' in methods
 source='''import Foundation
+import CoreGraphics
 class UIView {
  var superview: UIView?; var next: AnyObject?
  var frame = CGRect(x: 0, y: 0, width: 63, height: 28)
