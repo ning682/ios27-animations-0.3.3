@@ -28,7 +28,7 @@
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/ViewLayerCapture.swift": "a360be1ee277dfc256390fc261a051643bbfec016acf27381ac6e2c851e843b6",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/CaptureEdges.swift": "16161b5857834e4502b61c2a598ffd0c93cef157bff658f414985386687a1754",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/BackgroundCaptureDraw.swift": "741c177df0addeefd14071fab0f07138bd0239dcb5282c5bc5a8543399edc076",
-    "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/TheseusRenderer.swift": "c7020b09969d18afea7531775d0cdf85939fff97cc3bb0cd4cbbfb559f1ae9fc",
+    "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/TheseusRenderer.swift": "1419c48d43e4256b937ef170907ba01c0e53337ba7723659c5de1c9ab5a4185f",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/MetalContext.swift": "7fb249905c5317ca14caf8c9bf734f73d03ab81a7634c47731f06cc0b391c2e3",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/BlurKernelCalculator.swift": "ba868f50a23d00404db2dd396f9638b769c73a69615937937f57d6fea8b08b00",
     "iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Rendering/ShaderTypes.swift": "f2d7f4514839afbf54c7f72bfb4dbcb867046d614311be1b547a090e83a6ed23",

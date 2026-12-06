@@ -1,13 +1,13 @@
 {
   "Vendor/Theseus/Sources/Theseus/Components/TheseusSwitch.swift": {
     "upstream_sha256": "5349ffd26f8dd122e70d4158f5bd432d07190564a7c5998323d0db1217d48e65",
-    "patched_sha256": "b09784aa1035e0168f26196dbdf8427db52b3b90ee60c07600279ae16b14276c",
-    "reason": "Retain the complete 1.5.7 default/Clock path; opt in only from QQ passive native-value visuals, source-owned lens, opaque row readback and stale-owner guards. Renderer, shader and motion constants unchanged."
+    "patched_sha256": "65308e1a7a4a9ed9806f1ed2f3a4a9e0768040d9a30a15d1b3f0b3aab1599c05",
+    "reason": "Retain default/Clock input byte-for-byte; QQ re-press retargets the existing lens/motion and pending reveal instead of teardown; opaque fallback follows the spring. Explicit hierarchy-only isolation opt-in scopes Preferences capture/container without Clock touch rules. Shaders, resolution and motion constants unchanged."
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/TheseusRenderer.swift": {
     "upstream_sha256": "cba7c8ff8ef15c2db1b2230980f0bd07a7e9eda45cf482765cd7eb23a7a505fa",
-    "reason": "Retain existing lifecycle and GPU wait behavior; duplicate immediate/display-link submissions are guarded per refresh slot.",
-    "patched_sha256": "c7020b09969d18afea7531775d0cdf85939fff97cc3bb0cd4cbbfb559f1ae9fc"
+    "reason": "Nonblocking drain registers Metal completion before commit and uses a captured completion watermark across stop/start; original shaders, capture resolution and motion formulas unchanged.",
+    "patched_sha256": "1419c48d43e4256b937ef170907ba01c0e53337ba7723659c5de1c9ab5a4185f"
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/BackgroundCaptureDraw.swift": {
     "upstream_sha256": "adc48d72a6dd63fca5285e19b6d575a540254c3a756e1d9735b885b8f3614465",

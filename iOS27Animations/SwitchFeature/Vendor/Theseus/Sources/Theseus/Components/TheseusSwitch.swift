@@ -94,6 +94,8 @@ public class TheseusSwitch: UIControl {
     // Opt in only from the Clock integration. Capture the nearest reusable
     // row rather than traversing the entire alarm list. Other apps stay unchanged.
     var isolatesClockCapture = false
+    // A host may opt into row-scoped capture/lens ownership without Clock input rules.
+    var isolatesCaptureHierarchy = false
     // QQ-only visual adapter: keep the original native control as touch/value owner.
     var qqCaptureSourceProvider: (() -> UIView?)?
     var qqCaptureBackdropProvider: (() -> UIColor)?
@@ -441,7 +443,7 @@ public class TheseusSwitch: UIControl {
 
     private var theseusSourceView: UIView? {
         if let provider = qqCaptureSourceProvider { return provider() }
-        if isolatesClockCapture {
+        if isolatesClockCapture || isolatesCaptureHierarchy {
             var ancestor = superview
             while let view = ancestor {
                 if view is UITableViewCell || view is UICollectionViewCell {
@@ -485,7 +487,7 @@ public class TheseusSwitch: UIControl {
         // Clock: the pressed glass and shadow must live and die with this
         // particular switch, not in a shared page-level overlay container.
         // Other apps retain the original unclipped page-level glass host.
-        if isolatesClockCapture || qqCaptureSourceProvider != nil { return self }
+        if isolatesClockCapture || isolatesCaptureHierarchy || qqCaptureSourceProvider != nil { return self }
         return pageSourceView?.superview
     }
 
@@ -874,7 +876,7 @@ public class TheseusSwitch: UIControl {
         if !glassRevealed {
             // No successful frame (or non-Metal backend): use an opaque, draggable knob.
             // During Clock recovery, follow the same spring until the glass is ready.
-            if clockReplayInFlight { setThumbX(glassMotion.position) }
+            if clockReplayInFlight || qqCaptureSourceProvider != nil { setThumbX(glassMotion.position) }
             thumbLayer.transform = CATransform3DIdentity
             thumbLayer.opacity = 1
         }
@@ -1046,6 +1048,31 @@ public class TheseusSwitch: UIControl {
     // committed value, call onValueChanged, or send UIControl actions.
     func qqBeginNativeTouch(at location: CGPoint) {
         guard qqCaptureSourceProvider != nil, qqOwnerIsCurrent?() == true else { return }
+        // QQ may start the next native tap while this owner is still releasing.
+        // Retarget the existing lens/motion, not the committed-value endpoint:
+        // pressBegan's reuse reset tears down Metal and flashes the white thumb.
+        if isEnabled, isLensVisible || glassLink != nil,
+           let glass = theseusView, glass.superview === theseusContainer,
+           glass.sourceView === theseusSourceView {
+            releaseGeneration += 1
+            isPressing = true
+            latchedDuringPress = false
+            let pendingPress = pressBeginsAt
+            let x = isLensVisible ? glassMotion.position : thumbLayer.frame.origin.x
+            pressStartX = location.x
+            pressStartThumbX = min(max(x, thumbMinX), thumbMaxX)
+            pressTargetX = x
+            pendingThumbX = nil
+            pendingFlight = false
+            thumbLayer.removeAllAnimations()
+            setThumbX(pressStartThumbX)
+            glassMotion.target = x
+            beginPress()
+            // Keep an already scheduled first reveal; repeated quick taps must
+            // not postpone it indefinitely before the display link can fire.
+            if let pendingPress = pendingPress { pressBeginsAt = pendingPress }
+            return
+        }
         pressBegan(at: location)
     }
 

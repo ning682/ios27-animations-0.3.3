@@ -86,13 +86,14 @@ static NSBundle *NGBundleResources(void) { return NSBundle.mainBundle; }
 @property(nonatomic,copy) BOOL (^ownerIsCurrent)(void);
 @property(nonatomic) BOOL displayed;
 @property(nonatomic) NSUInteger begins, moves, ends, cancels;
+@property(nonatomic,copy) void (^onCancel)(void);
 @end
 @implementation NGQQTheseusSwitch
 - (void)setNativeValue:(BOOL)value { self.displayed=value; }
 - (void)beginNativeTouch:(CGPoint)point { (void)point; self.begins++; }
 - (void)moveNativeTouch:(CGPoint)point { (void)point; self.moves++; }
 - (void)endNativeTouch:(BOOL)value cancelled:(BOOL)cancelled { (void)cancelled; self.displayed=value; self.ends++; }
-- (void)cancelNativeVisual { self.cancels++; }
+- (void)cancelNativeVisual { self.cancels++; if (self.onCancel) self.onCancel(); }
 @end
 static NSUInteger checks;
 #define REQUIRE(x) do { checks++; if(!(x)){ NSLog(@"FAIL line %d: %s",__LINE__,#x);abort();} }while(0)
@@ -147,11 +148,37 @@ int main(void) { @autoreleasepool {
     REQUIRE(!binding.touching && ![binding ownerIsCurrent]); last.enabled=YES; NGQQRefreshSwitch(last);
     [binding begin:CGPointZero]; last.alpha=0; NGQQRefreshSwitch(last);
     REQUIRE(!binding.touching && last.alpha==0); last.alpha=1; NGQQRefreshSwitch(last);
-    // A new owner invalidates the previous owner's queued finishing callback.
+    // A different source must not truncate this owner's queued/releasing lens.
     NGQQRefreshSwitch(sources[0]);
     [binding begin:CGPointZero]; [binding finish:NO]; ends=visual(binding).ends;
-    [bindings[0] begin:CGPointZero]; pump(); REQUIRE(visual(binding).ends==ends && !binding.ending);
+    NSUInteger cancels=visual(binding).cancels;
+    [bindings[0] begin:CGPointZero]; pump();
+    REQUIRE(visual(binding).ends==ends+1 && !binding.ending && visual(binding).cancels==cancels);
     [bindings[0] finish:YES]; pump();
+    // A same-source second touch before the dispatch queue drains completes the
+    // old native lift once, then ignores its stale queued block.
+    ends=visual(binding).ends;
+    [binding begin:CGPointZero]; [last simulateNativeValue:YES]; [binding finish:NO];
+    [binding begin:CGPointZero];
+    REQUIRE(visual(binding).ends==ends+1 && binding.touching && !binding.ending);
+    pump(); REQUIRE(binding.touching && visual(binding).ends==ends+1);
+    [last simulateNativeValue:NO]; [binding finish:NO]; pump();
+    REQUIRE(visual(binding).ends==ends+2 && !visual(binding).displayed && last.nativeEvents==103);
+    // Reentrant layout during identity cancellation is guarded, not recursive.
+    __block NSUInteger nested=0;
+    __weak UISwitch *weakLast=last;
+    visual(binding).onCancel=^{ nested++; REQUIRE(nested<3); NGQQRefreshSwitch(weakLast); };
+    table.fixturePath=[NSIndexPath indexPathWithIndex:8]; NGQQRefreshSwitch(last);
+    REQUIRE(nested==1 && [binding ownerIsCurrent] && !binding.refreshing);
+    visual(binding).onCancel=nil;
+    // A native internal layer rebuild must reapply masks without resetting the
+    // binding, dropping a pending lift, or reattaching an extra visual.
+    [binding begin:CGPointZero]; [binding finish:NO];
+    ends=visual(binding).ends; cancels=visual(binding).cancels;
+    CALayer *rebuilt=[CALayer layer]; [last.layer addSublayer:rebuilt];
+    NGQQRefreshSwitch(last); pump();
+    REQUIRE(rebuilt.mask && visual(binding).cancels==cancels && visual(binding).ends==ends+1);
+    [rebuilt removeFromSuperlayer]; NGQQRefreshSwitch(last);
     // Mask only this source's native drawing layers. Never mask the visual itself.
     CALayer *native=[CALayer layer], *oldMask=[CALayer layer]; native.mask=oldMask;
     [last.layer insertSublayer:native atIndex:0]; NGQQRefreshSwitch(last);

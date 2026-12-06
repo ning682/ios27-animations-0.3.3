@@ -41,11 +41,13 @@ BOOL NGIsQQSwitchHost(void) {
 @property(nonatomic) BOOL refreshing;
 @property(nonatomic) BOOL touching;
 @property(nonatomic) BOOL ending;
+@property(nonatomic) BOOL endingCancelled;
 @property(nonatomic) NSUInteger generation;
 - (BOOL)ownerIsCurrent;
 - (void)begin:(CGPoint)point;
 - (void)move:(CGPoint)point;
 - (void)finish:(BOOL)cancelled;
+- (void)completeEnding;
 - (void)valueChanged:(UISwitch *)source;
 @end
 static char kNGQQBinding;
@@ -109,15 +111,10 @@ static void NGQQSuppressNative(NGQQBinding *binding) {
 }
 - (void)begin:(CGPoint)point {
     if (![self ownerIsCurrent]) return;
-    // One finger interaction can animate only its native owner.
-    for (UISwitch *other in NGQQSources().allObjects) {
-        NGQQBinding *binding = objc_getAssociatedObject(other, &kNGQQBinding);
-        if (binding != self) {
-            binding.generation++; binding.touching = NO; binding.ending = NO;
-            [binding.visual cancelNativeVisual];
-            [binding.visual setNativeValue:other.isOn];
-        }
-    }
+    // The previous native lift may still be queued when the next touch arrives.
+    // Finish it with the authoritative value before starting a new visual press.
+    // Other switches own independent release springs; never cancel them here.
+    [self completeEnding];
     self.touching = YES; self.ending = NO; self.generation++;
     [self.visual setNativeValue:self.source.isOn];
     [self.visual beginNativeTouch:[self.source convertPoint:point toView:self.visual]];
@@ -128,17 +125,21 @@ static void NGQQSuppressNative(NGQQBinding *binding) {
 }
 - (void)finish:(BOOL)cancelled {
     if (!self.touching) return;
-    self.touching = NO; self.ending = YES;
+    self.touching = NO; self.ending = YES; self.endingCancelled = cancelled;
     NSUInteger generation = self.generation;
     // Native UISwitch and QQ callbacks finish first. Never invert/set/send a value.
     __weak NGQQBinding *weak = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         NGQQBinding *binding = weak;
-        if (!binding || binding.generation != generation) return;
-        binding.ending = NO;
-        if (![binding ownerIsCurrent]) { [binding.visual cancelNativeVisual]; return; }
-        [binding.visual endNativeTouch:binding.source.isOn cancelled:cancelled];
+        if (!binding || binding.generation != generation || !binding.ending) return;
+        [binding completeEnding];
     });
+}
+- (void)completeEnding {
+    if (!self.ending) return;
+    self.ending = NO;
+    if (![self ownerIsCurrent]) { [self.visual cancelNativeVisual]; return; }
+    [self.visual endNativeTouch:self.source.isOn cancelled:self.endingCancelled];
 }
 - (void)valueChanged:(UISwitch *)source {
     if (source != self.source || ![self ownerIsCurrent]) return;
@@ -213,18 +214,20 @@ void NGQQRefreshSwitch(UISwitch *source) {
         [source addGestureRecognizer:binding.observer];
         [source addTarget:binding action:@selector(valueChanged:) forControlEvents:UIControlEventValueChanged];
     }
-    UIView *cell = nil, *list = nil; NSIndexPath *path = nil;
-    NGQQIdentity(source, &cell, &list, &path);
-    BOOL identityChanged = binding.parent != source.superview || binding.cell != cell || binding.list != list ||
-                          !(path == binding.path || [path isEqual:binding.path]);
-    if (identityChanged) {
-        binding.generation++; binding.touching = NO; binding.ending = NO;
-        [binding.visual cancelNativeVisual];
-        binding.parent = source.superview; binding.cell = cell; binding.list = list; binding.path = path;
-    }
     binding.refreshing = YES;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
+        // Hold the guard across identity cancellation and value synchronization
+        // too: both can remove/reframe glass and re-enter the host's layout hook.
+        UIView *cell = nil, *list = nil; NSIndexPath *path = nil;
+        NGQQIdentity(source, &cell, &list, &path);
+        BOOL identityChanged = binding.parent != source.superview || binding.cell != cell || binding.list != list ||
+                              !(path == binding.path || [path isEqual:binding.path]);
+        if (identityChanged) {
+            binding.generation++; binding.touching = NO; binding.ending = NO;
+            [binding.visual cancelNativeVisual];
+            binding.parent = source.superview; binding.cell = cell; binding.list = list; binding.path = path;
+        }
         if (binding.visual.superview != source) [source addSubview:binding.visual];
         else if (source.subviews.lastObject != binding.visual) [source bringSubviewToFront:binding.visual];
         if (source.clipsToBounds) source.clipsToBounds = NO;
@@ -236,12 +239,12 @@ void NGQQRefreshSwitch(UISwitch *source) {
         BOOL targetHidden = source.hidden || CGRectIsEmpty(source.bounds);
         if (binding.visual.hidden != targetHidden) binding.visual.hidden = targetHidden;
         NGQQSuppressNative(binding);
+        if (!NGQQVisible(source)) {
+            binding.generation++; binding.touching = NO; binding.ending = NO;
+            [binding.visual cancelNativeVisual];
+        }
+        if (!binding.touching && !binding.ending) [binding.visual setNativeValue:source.isOn];
     } @finally { [CATransaction commit]; binding.refreshing = NO; }
-    if (!NGQQVisible(source)) {
-        binding.generation++; binding.touching = NO; binding.ending = NO;
-        [binding.visual cancelNativeVisual];
-    }
-    if (!binding.touching && !binding.ending) [binding.visual setNativeValue:source.isOn];
 }
 void NGQQSyncSwitch(UISwitch *source) {
     if (!NSThread.isMainThread) return;

@@ -802,12 +802,15 @@ def patch_theseus_renderer(s):
     }
 
     private func drainGPUWithoutBlocking() {
-        guard frameCounter > lastCompletedFrame else { return }
+        let drainedThroughFrame = frameCounter
+        guard drainedThroughFrame > lastCompletedFrame else { return }
         guard let flushBuffer = context.commandQueue.makeCommandBuffer() else { return }
-        flushBuffer.commit()
+        // Register before commit; a delayed stop completion must not mark
+        // subsequently restarted rendering as complete.
         flushBuffer.addCompletedHandler { [weak self] _ in
-            self?.markAllFramesCompleted()
+            self?.lastCompletedFrame = drainedThroughFrame
         }
+        flushBuffer.commit()
     }''',
         'TheseusRenderer stopRendering and idle cleanup',
     )

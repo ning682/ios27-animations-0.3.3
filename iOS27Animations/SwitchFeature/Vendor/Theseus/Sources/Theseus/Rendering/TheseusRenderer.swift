@@ -240,12 +240,15 @@ final class TheseusRenderer: NSObject {
     /// window). Blocking there for the GPU freezes the page, so just commit an
     /// empty drain buffer and let its completion handler settle the counters.
     private func drainGPUWithoutBlocking() {
-        guard frameCounter > lastCompletedFrame else { return }
+        let drainedThroughFrame = frameCounter
+        guard drainedThroughFrame > lastCompletedFrame else { return }
         guard let flushBuffer = context.commandQueue.makeCommandBuffer() else { return }
-        flushBuffer.commit()
+        // Metal forbids adding completion handlers after commit. Capture the
+        // drain's watermark, not future frames submitted after stop/start.
         flushBuffer.addCompletedHandler { [weak self] _ in
-            self?.markAllFramesCompleted()
+            self?.lastCompletedFrame = drainedThroughFrame
         }
+        flushBuffer.commit()
     }
 
     private func markAllFramesCompleted() {

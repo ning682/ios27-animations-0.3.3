@@ -273,12 +273,15 @@ final class I27TBTheseusRenderer: NSObject {
     }
 
     private func drainGPUWithoutBlocking() {
-        guard frameCounter > lastCompletedFrame else { return }
+        let drainedThroughFrame = frameCounter
+        guard drainedThroughFrame > lastCompletedFrame else { return }
         guard let flushBuffer = context.commandQueue.makeCommandBuffer() else { return }
-        flushBuffer.commit()
+        // Register before commit; a delayed stop completion must not mark
+        // subsequently restarted rendering as complete.
         flushBuffer.addCompletedHandler { [weak self] _ in
-            self?.markAllFramesCompleted()
+            self?.lastCompletedFrame = drainedThroughFrame
         }
+        flushBuffer.commit()
     }
 
     private func waitForGPUCompletion() {

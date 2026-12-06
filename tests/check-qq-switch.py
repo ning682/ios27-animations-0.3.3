@@ -20,15 +20,24 @@ for rel, sha in baseline['unchanged'].items():
         startup = data[data.index(b'static void NGInitialize(void)'):]
         assert startup.index(scope_guard) < startup.index(b'CFNotificationCenterAddObserver')
         data = data.replace(scope_import, b'').replace(scope_guard, b'')
+    if rel == 'iOS27Animations/SwitchFeature/src/TheseusBridge.swift':
+        hierarchy_opt_in = (b'        // Preferences navigation must not become a synchronous capture source\n'
+                            b'        // or a cross-page glass host while UIKit is moving controller views.\n'
+                            b'        toggle.isolatesCaptureHierarchy = Bundle.main.bundleIdentifier == "com.apple.Preferences"\n')
+        assert data.count(hierarchy_opt_in) == 1
+        data = data.replace(hierarchy_opt_in, b'')
     assert hashlib.sha256(data).hexdigest() == sha, ('baseline changed', rel)
 # Remove ONLY the new early QQ returns. Non-QQ/Clock runtime is then byte-identical.
 core = (f/'src/NGSwitch.m').read_text()
 core, count = re.subn(r'^    if \(NGIsQQSwitchHost\(\)\).*\n', '', core, flags=re.M)
 assert count == 6 and digest(core) == baseline['normalized_core']
 original = sw
+original = original.replace('    // A host may opt into row-scoped capture/lens ownership without Clock input rules.\n    var isolatesCaptureHierarchy = false\n', '')
+original = original.replace('isolatesClockCapture || isolatesCaptureHierarchy', 'isolatesClockCapture')
 original = re.sub(r'    // QQ-only visual adapter:.*?(?=    var clockTouchActive:)', '', original, flags=re.S)
 original = original.replace('        if let provider = qqCaptureSourceProvider { return provider() }\n', '')
 original = original.replace('if isolatesClockCapture || qqCaptureSourceProvider != nil {', 'if isolatesClockCapture {')
+original = original.replace('if clockReplayInFlight || qqCaptureSourceProvider != nil {', 'if clockReplayInFlight {')
 original = re.sub(r'        if qqCaptureSourceProvider != nil \{\n            // A transparent.*?(?=        glass.isHidden = true)', '', original, flags=re.S)
 original = original.replace('        if let owner = qqOwnerIsCurrent, !owner() { return }\n', '')
 original = original.replace('        if let owner = qqOwnerIsCurrent, !owner() {\n            qqCancelNativeVisual()\n            return\n        }\n', '')
@@ -41,7 +50,13 @@ assert 'cancelsTouchesInView = NO' in qq and 'delaysTouchesBegan = NO' in qq and
 assert 'return NO;' in qq.split('canPreventGestureRecognizer:')[1].split('}')[0]
 assert 'return NO;' in qq.split('canBePreventedByGestureRecognizer:')[1].split('}')[0]
 assert 'self.parent != source.superview' in qq and 'path isEqual:self.path' in qq
-assert 'binding.generation != generation' in qq and 'binding.source.isOn cancelled:cancelled' in qq
+assert 'binding.generation != generation' in qq and 'self.source.isOn cancelled:self.endingCancelled' in qq
+begin = qq.split('- (void)begin:(CGPoint)point {', 1)[1].split('- (void)move:', 1)[0]
+assert '[self completeEnding]' in begin and 'NGQQSources()' not in begin and 'cancelNativeVisual' not in begin
+refresh = qq.split('void NGQQRefreshSwitch(UISwitch *source) {', 1)[1].split('void NGQQSyncSwitch', 1)[0]
+assert refresh.index('binding.refreshing = YES') < refresh.index('BOOL identityChanged')
+assert refresh.index('setNativeValue:source.isOn') < refresh.index('@finally')
+assert 'if clockReplayInFlight || qqCaptureSourceProvider != nil { setThumbX(glassMotion.position) }' in sw
 assert 'if (!binding.touching && !binding.ending)' in qq
 assert 'toggle.isUserInteractionEnabled = false' in bridge and 'toggle.removeGestureRecognizer' in bridge
 assert 'return localRow ?? native.window?.rootViewController?.view' in bridge
@@ -51,7 +66,7 @@ assert 'source.layer.insertSublayer(backing, at: 0)' in sw and 'backing.removeFr
 assert 'qqOwnerIsCurrent?() == true' in sw
 mk = (root/'iOS27Animations/Makefile').read_text()
 assert 'src/NGQQSwitch.m' in mk and 'src/NGQQBridge.swift' in mk
-print('PASS QQ-only scope: except the explicit extension/keyboard-app startup exclusion, application/Clock paths normalize byte-for-byte to 1.5.7; renderer/shader/configuration unchanged')
+print('PASS QQ-only scope: explicit startup/hierarchy isolation opt-ins normalized; default/Clock switch paths byte-for-byte 1.5.7; approved renderer baseline, shader/configuration exact')
 # Compile the exact production QQ binding/mask/lifecycle code against native
 # Foundation/QuartzCore with minimal UIKit substitutes. This is not a device test.
 source = qq[qq.index('BOOL NGIsQQSwitchHost(void)'):]
@@ -70,6 +85,10 @@ with tempfile.TemporaryDirectory() as tmp:
         swift = (root/'tests/qq-native-visual.swift').read_text()
         a = sw.index('    func qqBeginNativeTouch('); b = sw.index('\n    @objc private func handlePress', a)
         swift = swift.replace('/* PRODUCTION_QQ_METHODS */', sw[a:b])
+        a = sw.index('    private func pressBegan('); b = sw.index('\n    private func pressMoved', a)
+        swift = swift.replace('/* PRODUCTION_PRESS_BEGAN */', sw[a:b])
+        a = sw.index('    private func beginPress()'); b = sw.index('\n    private func showGlass()', a)
+        swift = swift.replace('/* PRODUCTION_BEGIN_PRESS */', sw[a:b])
         p = d/'qq.swift'; p.write_text(swift)
         subprocess.run(['swift', str(p)], check=True)
     else:
