@@ -5,7 +5,9 @@
 NS_ASSUME_NONNULL_BEGIN
 NSArray<UIView *> * _Nullable I27TBSystemTabControls(UITabBar *bar, NSInteger expectedCount);
 NSString * _Nullable I27TBSystemTabButtonTitle(UIView *control, NSString * _Nullable badgeValue);
+BOOL I27TBSystemTabImageIsVisible(UIImage * _Nullable image);
 UIImage * _Nullable I27TBSystemTabButtonImage(UIView *control);
+UIImage * _Nullable I27TBSystemTabBarIconForTab(UITabBar *bar, UIView *control, NSInteger index, NSInteger count);
 BOOL I27TBSystemTabControlSelected(UIView *control);
 BOOL I27TBSystemTabControlEnabled(UIView *control);
 NSInteger I27TBSystemTabSelectedIndex(UITabBar *bar, NSArray<UIView *> *controls);

@@ -152,7 +152,10 @@ appearance_changed={
     'CG27PageController - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath',
     'CG27RootListController - (void)viewDidLoad',
 }
-added={'CG27PageController - (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath'}
+added={
+    'CG27PageController - (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath',
+    'CG27PageController - (id)readPreferenceValue:(PSSpecifier *)specifier',
+}
 assert set(methods)==(set(baseline['methods'])-removed)|set(baseline['added_methods'])|added
 for key,digest in baseline['methods'].items():
     if key not in set(baseline['changed_methods'])|appearance_changed|removed:

@@ -116,5 +116,7 @@ static inline BOOL CG27LSPublishSavedPreference(NSError **error) {
         if (error) *error = CG27LSError(5, @"saved-value-not-available-yet");
         return NO;
     }
+    BOOL published = NO;
+    if (CG27LSReadSnapshot(CG27LSConfigurationPath, &published, NULL) && published == enabled) return YES;
     return CG27LSPublishValue(enabled, error);
 }

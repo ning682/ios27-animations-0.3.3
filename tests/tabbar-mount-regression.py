@@ -48,6 +48,14 @@ S = S.replace('class TheseusTabBar: UIView {', 'class UIGestureRecognizer { var 
 S = S.replace('enum State { case active, background }', 'enum State { case active, background }\n    var connectedScenes: [UIScene] = []\n    var windows: [UIWindow] = []')
 S = S.replace('func NGSystemTabIsCapturing() -> Bool { false }', 'var testCapturing = false\nvar testEnabled = true\nvar testDeferred = 0\nfunc I27TBIsEnabled() -> Bool { testEnabled }\nfunc I27TBDeferUntilCaptureEnds() { testDeferred += 1 }\nfunc NGSystemTabIsCapturing() -> Bool { testCapturing }')
 S = S.replace('func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) {}', 'var testNotes: [String] = []\nfunc NGSystemTabNote(_ reason: String, _ bar: UITabBar?) { testNotes.append(reason) }')
+S = S.replace('class UIImage: NSObject { enum Mode { case alwaysTemplate }; func withRenderingMode(_ mode: Mode) -> UIImage { self } }', 'class UIImage: NSObject { var isVisiblyEmpty = false; enum Mode { case alwaysTemplate }; func withRenderingMode(_ mode: Mode) -> UIImage { self } }')
+S = S.replace('func NGSystemTabButtonImage(_ control: UIView) -> UIImage? { (control as? UIControl)?.nativeImage }', '''var testBarColumnIcons: [Int: UIImage] = [:]
+func NGSystemTabImageIsVisible(_ image: UIImage?) -> Bool { guard let image else { return false }; return !image.isVisiblyEmpty }
+func NGSystemTabButtonImage(_ control: UIView) -> UIImage? { (control as? UIControl)?.nativeImage }
+func NGSystemTabBarIconForTab(_ bar: UITabBar, _ control: UIView, _ index: Int, _ count: Int) -> UIImage? {
+    if let img = NGSystemTabButtonImage(control), NGSystemTabImageIsVisible(img) { return img }
+    return testBarColumnIcons[index]
+}''')
 S = S.replace('func NGSystemTabControls(_ bar: UITabBar, _ count: Int) -> [UIView]? { bar.controls }', 'func NGSystemTabControls(_ bar: UITabBar, _ count: Int) -> [UIView]? {\n guard let controls = bar.controls, controls.count == count else { return nil }; return controls\n}')
 S += '''
 class UIScene: NSObject { enum Activation { case foregroundActive, foregroundInactive, background }; var activationState = Activation.foregroundActive }

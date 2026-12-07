@@ -4,6 +4,7 @@ final class UIView {}
 final class Glass {
     var superview: UIView?
     var sourceView: UIView?
+    func prefetchDrawableIfNeeded() {}
 }
 final class Layer {
     var frame = CGRect(x: 2, y: 2, width: 37, height: 24)

@@ -164,13 +164,24 @@ static void NGRequestEdges(UIView *host,NGKeyboardEdgeState *state,
         if(CACurrentMediaTime()<state.retryAfter)return;
         state.failures=0;
     }
-    NSUInteger generation=state.generation;
-    state.inFlight=YES;
     static dispatch_queue_t queue;
     static NSCache<NSArray *,NGKeyboardEdgeImages *> *cache;
     static dispatch_once_t once;
     dispatch_once(&once,^{queue=dispatch_queue_create("com.ning.keyboardglass.edges",DISPATCH_QUEUE_SERIAL);
         cache=[NSCache new];cache.countLimit=6;cache.totalCostLimit=24*1024*1024;});
+    // Fast-path: NSCache is thread-safe; install already-rasterized edge bitmaps
+    // synchronously on frame 0 so re-showing the keyboard never flashes blank.
+    NGKeyboardEdgeImages *cached=[cache objectForKey:key];
+    if(cached.shade.CGImage && cached.glow.CGImage){
+        state.shade.contents=(__bridge id)cached.shade.CGImage;
+        state.glow.contents=(__bridge id)cached.glow.CGImage;
+        state.shade.contentsScale=scale;state.glow.contentsScale=scale;
+        state.shade.hidden=NO;state.glow.hidden=NO;
+        state.appliedKey=key;state.failures=0;state.retryAfter=0;
+        return;
+    }
+    NSUInteger generation=state.generation;
+    state.inFlight=YES;
     __weak UIView *weakHost=host;
     __weak NGKeyboardEdgeState *weakState=state;
     dispatch_async(queue,^{ @autoreleasepool {
@@ -250,6 +261,11 @@ static void NGApply(UIView *host) {
     NGRegisterHostTraits(host,state);
     CGFloat scale=host.traitCollection.displayScale;
     if(!isfinite(scale) || scale<=0)scale=host.window.screen.scale;
+    if(isfinite(scale) && scale>0){
+        CGFloat x0=round(rect.origin.x*scale)/scale,y0=round(rect.origin.y*scale)/scale;
+        CGFloat w0=round(rect.size.width*scale)/scale,h0=round(rect.size.height*scale)/scale;
+        if(w0>0 && h0>0)rect=CGRectMake(x0,y0,w0,h0);
+    }
     state.region=rect;
     CGFloat radius=NGNativeRadius(host,rect.size);
     BOOL dark=host.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark;
@@ -389,11 +405,11 @@ static void NGDiscoverHosts(void) {
     for(UIWindow *window in windows){
         if(!NGKeyboardWindow(window))continue;
         NSMutableArray<UIView *> *queue=[NSMutableArray arrayWithObject:window];
-        NSUInteger visited=0;
-        while(queue.count && visited++<256){
-            UIView *view=queue.lastObject;[queue removeLastObject];
+        NSUInteger head=0,visited=0;
+        while(head<queue.count && visited++<1024){
+            UIView *view=queue[head++];
             if(NGInputHostClass && [view isKindOfClass:NGInputHostClass]){NGObserveView(view);continue;}
-            [queue addObjectsFromArray:view.subviews];
+            if(queue.count<1024)[queue addObjectsFromArray:view.subviews];
         }
     }
 }
@@ -406,8 +422,32 @@ __attribute__((constructor)) static void NGInstall(void) {
             UIKeyboardDidShowNotification,UIKeyboardDidChangeFrameNotification,UIWindowDidBecomeKeyNotification])
             [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){
                 if([note.name isEqual:UIKeyboardWillShowNotification] || [note.name isEqual:UIKeyboardDidShowNotification])NGKeyboardHiding=NO;
+                else if([note.name isEqual:UIKeyboardDidChangeFrameNotification] && NGKeyboardHiding){
+                    id endValue=note.userInfo[@"UIKeyboardFrameEndUserInfoKey"];
+                    if([endValue isKindOfClass:NSValue.class]){
+                        CGRect endFrame=CGRectZero;
+                        if(strcmp([endValue objCType],@encode(CGRect))==0)[endValue getValue:&endFrame];
+                        if(!CGRectIsEmpty(endFrame) && endFrame.size.height>=50){
+                            CGFloat maxY=0;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                            for(UIWindow *w in UIApplication.sharedApplication.windows)
+                                if(NGKeyboardWindow(w) && CGRectGetMaxY(w.bounds)>maxY)maxY=CGRectGetMaxY(w.bounds);
+#pragma clang diagnostic pop
+                            if(maxY<=0 || CGRectGetMinY(endFrame)<maxY-10)NGKeyboardHiding=NO;
+                        }
+                    }
+                }
                 if(!NGPrefsLoaded || [note.name isEqual:UIApplicationDidBecomeActiveNotification])NGReadPrefs();
-                NGInstallBackdropHook();NGInstallCandidateHooks();NGDiscoverHosts();NGRefreshHosts();}];
+                NGInstallBackdropHook();NGInstallCandidateHooks();NGDiscoverHosts();NGRefreshHosts();
+                if([note.name isEqual:UIKeyboardDidShowNotification]){
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.12*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                        if(!NGKeyboardHiding){NGDiscoverHosts();NGRefreshHosts();}
+                    });
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.40*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                        if(!NGKeyboardHiding && NGHosts.count==0){NGDiscoverHosts();NGRefreshHosts();}
+                    });
+                }}];
         for(NSNotificationName name in @[UIKeyboardWillHideNotification,UIKeyboardDidHideNotification])
             [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){
                 NGKeyboardHiding=YES;NGRestoreKeyboardHosts();}];
@@ -419,6 +459,12 @@ __attribute__((constructor)) static void NGInstall(void) {
             dispatch_async(dispatch_get_main_queue(),^{
                 NGInputModeChanging=NO;
                 NGInstallBackdropHook();NGInstallCandidateHooks();NGReadPrefs();NGDiscoverHosts();NGRefreshHosts();
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.15*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                    if(!NGInputModeChanging && !NGKeyboardHiding){NGDiscoverHosts();NGRefreshHosts();}
+                });
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.40*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                    if(!NGInputModeChanging && !NGKeyboardHiding && NGHosts.count==0){NGDiscoverHosts();NGRefreshHosts();}
+                });
             });
         }];
         dispatch_async(dispatch_get_main_queue(),^{

@@ -20,6 +20,7 @@ static void CG27NotifyNotificationGlass(void) {
 
 @interface PSListController (CG27)
 - (NSArray *)loadSpecifiersFromPlistName:(NSString *)name target:(id)target bundle:(NSBundle *)bundle;
+- (id)readPreferenceValue:(PSSpecifier *)specifier;
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier;
 - (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath;
 @end
@@ -67,6 +68,19 @@ static void CG27ApplySliderTint(UIView *view) {
     [UISlider appearanceWhenContainedInInstancesOfClasses:@[self.class]].minimumTrackTintColor = UIColor.systemBlueColor;
 }
 
+- (id)readPreferenceValue:(PSSpecifier *)specifier {
+    NSString *key = [specifier propertyForKey:@"key"];
+    if ([key isEqualToString:@"KeyboardGlassEnabled"] &&
+        [[specifier propertyForKey:@"defaults"] isEqualToString:NGDomain]) {
+        CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
+        id saved = NGReadSettingsValue(@"KeyboardGlassEnabled");
+        if ([saved isKindOfClass:NSNumber.class]) return @([saved boolValue]);
+        id fallback = [specifier propertyForKey:@"default"];
+        return [fallback isKindOfClass:NSNumber.class] ? @([fallback boolValue]) : @YES;
+    }
+    return [super readPreferenceValue:specifier];
+}
+
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     [super setPreferenceValue:value specifier:specifier];
     NSString *key=[specifier propertyForKey:@"key"];
@@ -96,8 +110,7 @@ static void CG27ApplySliderTint(UIView *view) {
         return;
     }
     if ([key isEqualToString:@"KeyboardGlassEnabled"]) {
-        CFPreferencesSetAppValue(CFSTR("KeyboardGlassEnabled"), (__bridge CFPropertyListRef)@([value boolValue]), (__bridge CFStringRef)NGDomain);
-        CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
+        NGWriteSettingsValue(@"KeyboardGlassEnabled", @([value boolValue]));
         NSError *error=nil;
         if (!NGPublishGlobalSnapshot(&error)) NSLog(@"[KeyboardGlass Settings] master switch publish failed: %@",error);
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),(__bridge CFStringRef)NGChanged,NULL,NULL,true);
@@ -188,10 +201,9 @@ static void CG27ApplySliderTint(UIView *view) {
                             @"BlurOpacityPercent", @"EdgeBrightnessPercent", @"EdgeThicknessPercent"])
         CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL, (__bridge CFStringRef)kCG27NotificationGlassDomain);
     CG27NotifyNotificationGlass();
-    CFPreferencesSetAppValue(CFSTR("KeyboardGlassEnabled"), kCFBooleanTrue, (__bridge CFStringRef)NGDomain);
-    CFPreferencesSetAppValue(CFSTR("EdgeBrightnessPercent"), NULL, (__bridge CFStringRef)NGDomain);
-    CFPreferencesSetAppValue(CFSTR("EdgeThicknessPercent"), NULL, (__bridge CFStringRef)NGDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
+    NGWriteSettingsValue(@"KeyboardGlassEnabled", @YES);
+    NGWriteSettingsValue(@"EdgeBrightnessPercent", nil);
+    NGWriteSettingsValue(@"EdgeThicknessPercent", nil);
     NSError *keyboardError = nil;
     if (!NGPublishGlobalSnapshot(&keyboardError))
         NSLog(@"[KeyboardGlass Settings] reset publish failed: %@", keyboardError);

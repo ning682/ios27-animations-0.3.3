@@ -54,10 +54,25 @@ static void NGVisitSwitches(UIView *root) {
 
 static void NGRefreshVisibleSwitches(void) {
     UIApplication *app = UIApplication.sharedApplication;
+    NSHashTable<UIWindow *> *seen = [NSHashTable weakObjectsHashTable];
     for (UIScene *scene in app.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
-        for (UIWindow *window in ((UIWindowScene *)scene).windows)
-            if (!window.hidden) NGVisitSwitches(window);
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (!window.hidden && ![seen containsObject:window]) {
+                [seen addObject:window];
+                NGVisitSwitches(window);
+            }
+        }
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    NSArray<UIWindow *> *legacyWindows = app.windows;
+#pragma clang diagnostic pop
+    for (UIWindow *window in legacyWindows) {
+        if (!window.hidden && ![seen containsObject:window]) {
+            [seen addObject:window];
+            NGVisitSwitches(window);
+        }
     }
 }
 
@@ -159,11 +174,18 @@ static UITableViewCell *NGAlarmCellForRow(id controller, SEL sel, UITableView *t
 }
 
 static void NGInstallMethod(Class cls, SEL sel, IMP replacement, IMP *original) {
-    if (!cls || !gNGHook || !replacement || !original || *original) return;
+    if (!cls || !replacement || !original || *original) return;
     Method method = class_getInstanceMethod(cls,sel); if (!method) return;
     // Materialize inherited methods on this class instead of mutating UIView.
     class_addMethod(cls,sel,method_getImplementation(method),method_getTypeEncoding(method));
-    gNGHook(cls,sel,replacement,original);
+    if (gNGHook) {
+        gNGHook(cls,sel,replacement,original);
+    } else {
+        Method own = class_getInstanceMethod(cls,sel);
+        if (!own) return;
+        IMP prev = method_setImplementation(own, replacement);
+        if (prev && prev != replacement) *original = prev;
+    }
 }
 
 static void NGInstallClockReuseHooks(void) {

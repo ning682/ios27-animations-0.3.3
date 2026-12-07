@@ -9,6 +9,11 @@
     if([key isEqual:@"EdgeBrightnessPercent"]) return @(NGNumber(NGCopyPreference(key),100,0,100));
     if([key isEqual:@"EdgeThicknessPercent"]) return @(NGNumber(NGCopyPreference(key),50,0,100));
     if([key isEqual:@"CornerRadius"] || [key isEqual:@"CornerShape"]) return NGEffectiveValues(NGSelectedSkin())[key];
+    if([key isEqual:@"HideCandidateControls"] || [key isEqual:@"HideCandidateHighlight"]) {
+        id saved = NGCopyPreference(key);
+        if([saved isKindOfClass:NSNumber.class]) return @([saved boolValue]);
+        return [specifier propertyForKey:@"default"] ?: @NO;
+    }
     return [specifier propertyForKey:@"default"];
 }
 - (void)viewWillAppear:(BOOL)animated {
@@ -26,10 +31,16 @@
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     NSString *key=[specifier propertyForKey:@"key"];
     if (NGSetSharedOverride(key,value)) { [self changed]; return; }
+    if([key isEqual:@"HideCandidateControls"] || [key isEqual:@"HideCandidateHighlight"]) {
+        BOOL enabled = [value isKindOfClass:NSNumber.class] && [value boolValue];
+        NGWriteSettingsValue(key, @(enabled));
+        [self changed];
+        return;
+    }
     double fallback=[key isEqual:@"EdgeBrightnessPercent"]?100:50;
     if(![key isEqual:@"EdgeBrightnessPercent"] && ![key isEqual:@"EdgeThicknessPercent"]) return;
     double next=NGNumber(value,fallback,0,100);
-    CFPreferencesSetAppValue((__bridge CFStringRef)key,(__bridge CFNumberRef)@(next),(__bridge CFStringRef)NGDomain);
+    NGWriteSettingsValue(key, @(next));
     [self changed];
 }
 @end

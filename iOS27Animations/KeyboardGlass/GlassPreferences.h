@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
 #include <math.h>
+#include <limits.h>
+#include <stdlib.h>
 #import <dlfcn.h>
 
 // Profiles grant access only to the shared configuration file, never App data.
@@ -120,34 +122,97 @@ static inline BOOL NGLoadGlobalSnapshot(void) {
     NGGlobalSnapshot=[config copy];
     return YES;
 }
+// Settings-only RootHide/Rootless image-relative plist path so PreferenceLoader
+// and cfprefsd never split-brain on com.ning.keyboardglass.
+static inline NSString *NGSettingsPlistPath(void) {
+#ifdef NG_TESTING
+    return nil;
+#else
+    Dl_info info={0};
+    if (!dladdr((const void *)&NGSettingsPlistPath,&info) || !info.dli_fname) return nil;
+    char resolved[PATH_MAX]={0};
+    NSString *library=[NSString stringWithUTF8String:realpath(info.dli_fname,resolved) ?: info.dli_fname];
+    for (NSString *suffix in @[@"/Library/PreferenceBundles/", @"/Library/MobileSubstrate/DynamicLibraries/", @"/usr/lib/TweakInject/"]) {
+        NSRange range=[library rangeOfString:suffix options:NSBackwardsSearch];
+        if (range.location!=NSNotFound) {
+            NSString *prefix=[library substringToIndex:range.location];
+            if ([prefix containsString:@".jbroot-"]) {
+                return [prefix stringByAppendingFormat:@"/var/mobile/Library/Preferences/%@.plist", NGDomain];
+            }
+            return [NSString stringWithFormat:@"/var/mobile/Library/Preferences/%@.plist", NGDomain];
+        }
+    }
+    return nil;
+#endif
+}
+static inline NSDictionary *NGReadSavedSettingsDict(void) {
+    NSString *path=NGSettingsPlistPath();
+    if (!path) return nil;
+    NSData *data=[NSData dataWithContentsOfFile:path];
+    if (!data) return nil;
+    id plist=[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL];
+    return [plist isKindOfClass:NSDictionary.class] ? plist : nil;
+}
+static inline id NGReadSnapshotSetting(NSString *key) {
+    NSData *data=[NSData dataWithContentsOfFile:NGSnapshotPath];
+    if (!data) return nil;
+    id envelope=[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL];
+    NSDictionary *config=NGValidateSnapshot(envelope);
+    return config ? config[key] : nil;
+}
+static inline id NGReadSettingsValue(NSString *key) {
+    NSDictionary *disk=NGReadSavedSettingsDict();
+    if (disk && disk[key] != nil) return disk[key];
+    id cfValue=CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)NGDomain));
+    if (cfValue != nil) return cfValue;
+#ifndef NG_TESTING
+    return NGReadSnapshotSetting(key);
+#else
+    return nil;
+#endif
+}
+static inline void NGWriteSettingsValue(NSString *key, id value) {
+    if (!key) return;
+    CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, (__bridge CFStringRef)NGDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
+    NSString *path=NGSettingsPlistPath();
+    if (!path) return;
+    NSMutableDictionary *dict=[NGReadSavedSettingsDict() mutableCopy] ?: [NSMutableDictionary dictionary];
+    if (value != nil) dict[key]=value;
+    else [dict removeObjectForKey:key];
+    NSData *data=[NSPropertyListSerialization dataWithPropertyList:dict format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
+    if (!data) return;
+    [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                            withIntermediateDirectories:YES attributes:nil error:NULL];
+    [data writeToFile:path options:NSDataWritingAtomic error:NULL];
+}
 // Settings-only migration. Keep legacy entries as a backup; '*' takes precedence
 // even when empty, so cleared shared adjustments cannot resurrect old values.
 static inline void NGMigrateSharedOverrides(void) {
     CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
-    id saved=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("Overrides"),(__bridge CFStringRef)NGDomain));
+    id saved=NGReadSettingsValue(@"Overrides");
     if ([saved isKindOfClass:NSDictionary.class] && [saved[@"*"] isKindOfClass:NSDictionary.class]) return;
-    id skin=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("Skin"),(__bridge CFStringRef)NGDomain));
+    id skin=NGReadSettingsValue(@"Skin");
     if (![skin isKindOfClass:NSString.class]) skin=@"default";
     NSMutableDictionary *all=[saved isKindOfClass:NSDictionary.class] ? [saved mutableCopy] : [NSMutableDictionary dictionary];
     id legacy=all[skin];
     all[@"*"]=[legacy isKindOfClass:NSDictionary.class] ? [legacy copy] : @{};
-    CFPreferencesSetAppValue(CFSTR("Overrides"),(__bridge CFDictionaryRef)all,(__bridge CFStringRef)NGDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
+    NGWriteSettingsValue(@"Overrides", all);
 }
 static inline BOOL NGPublishGlobalSnapshot(NSError **error) {
     NGMigrateSharedOverrides();
     CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
-    id skin=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("Skin"),(__bridge CFStringRef)NGDomain));
-    id alpha=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("SystemAlpha"),(__bridge CFStringRef)NGDomain));
-    id overrides=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("Overrides"),(__bridge CFStringRef)NGDomain));
-    id hide=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("HideCandidateControls"),(__bridge CFStringRef)NGDomain));
-    id highlight=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("HideCandidateHighlight"),(__bridge CFStringRef)NGDomain));
-    id blur=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("MaterialBlurEnabled"),(__bridge CFStringRef)NGDomain));
-    id strength=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("MaterialBlurStrength"),(__bridge CFStringRef)NGDomain));
-    id enabled=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("KeyboardGlassEnabled"),(__bridge CFStringRef)NGDomain));
-    id gaussian=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("GaussianBlurStrength"),(__bridge CFStringRef)NGDomain));
-    id edgeBrightness=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("EdgeBrightnessPercent"),(__bridge CFStringRef)NGDomain));
-    id edgeThickness=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("EdgeThicknessPercent"),(__bridge CFStringRef)NGDomain));
+    id skin=NGReadSettingsValue(@"Skin");
+    id alpha=NGReadSettingsValue(@"SystemAlpha");
+    id overrides=NGReadSettingsValue(@"Overrides");
+    id hide=NGReadSettingsValue(@"HideCandidateControls");
+    id highlight=NGReadSettingsValue(@"HideCandidateHighlight");
+    id blur=NGReadSettingsValue(@"MaterialBlurEnabled");
+    id strength=NGReadSettingsValue(@"MaterialBlurStrength");
+    id enabled=NGReadSettingsValue(@"KeyboardGlassEnabled");
+    id gaussian=NGReadSettingsValue(@"GaussianBlurStrength");
+    id edgeBrightness=NGReadSettingsValue(@"EdgeBrightnessPercent");
+    id edgeThickness=NGReadSettingsValue(@"EdgeThicknessPercent");
     NSDictionary *config=@{@"GaussianBlurStrength":@(NGNumber(gaussian,0.5,0,1)),
         @"EdgeBrightnessPercent":@(NGNumber(edgeBrightness,100,0,100)),
         @"EdgeThicknessPercent":@(NGNumber(edgeThickness,50,0,100)),@"KeyboardGlassEnabled":@(![enabled isKindOfClass:NSNumber.class] || [enabled boolValue]),
@@ -164,7 +229,7 @@ static inline BOOL NGPublishGlobalSnapshot(NSError **error) {
 }
 static inline id NGCopyPreference(NSString *key) {
     if (NGGlobalSnapshot) return NGGlobalSnapshot[key];
-    return CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)NGDomain));
+    return NGReadSettingsValue(key);
 }
 static inline NSString *NGSelectedSkin(void) {
     id skin = NGCopyPreference(@"Skin");
@@ -199,13 +264,12 @@ static inline BOOL NGSetSharedOverride(NSString *key, id value) {
     NSNumber *normalized=@(NGNumber(value,fallback,[range[0] doubleValue],[range[1] doubleValue]));
     NGMigrateSharedOverrides();
     CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
-    id saved=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("Overrides"),(__bridge CFStringRef)NGDomain));
+    id saved=NGReadSettingsValue(@"Overrides");
     NSMutableDictionary *all=[saved isKindOfClass:NSDictionary.class]?[saved mutableCopy]:[NSMutableDictionary dictionary];
     NSDictionary *current=NGSharedOverrides(all,skin);
     NSMutableDictionary *shared=[current mutableCopy]?:[NSMutableDictionary dictionary];
     shared[key]=normalized;
     all[@"*"]=shared;
-    CFPreferencesSetAppValue(CFSTR("Overrides"),(__bridge CFDictionaryRef)all,(__bridge CFStringRef)NGDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)NGDomain);
+    NGWriteSettingsValue(@"Overrides", all);
     return YES;
 }

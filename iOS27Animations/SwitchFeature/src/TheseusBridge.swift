@@ -38,9 +38,9 @@ final class NGTheseusSwitch: UIView {
         clipsToBounds = false
         isOpaque = false
         toggle.isolatesClockCapture = ngIsClockHost
-        // Preferences navigation must not become a synchronous capture source
-        // or a cross-page glass host while UIKit is moving controller views.
-        toggle.isolatesCaptureHierarchy = Bundle.main.bundleIdentifier == "com.apple.Preferences"
+        // Scope switch capture/lens ownership to the containing row/cell in all
+        // non-Clock apps so tapping a switch never renders the full root window.
+        toggle.isolatesCaptureHierarchy = !ngIsClockHost
         addSubview(toggle)
         toggle.frame = bounds
         toggle.onValueChanged = { [weak self] value in self?.onChanged?(value) }

@@ -21,15 +21,9 @@ for rel, sha in baseline['unchanged'].items():
         assert startup.index(scope_guard) < startup.index(b'CFNotificationCenterAddObserver')
         data = data.replace(scope_import, b'').replace(scope_guard, b'')
     if rel == 'iOS27Animations/SwitchFeature/src/TheseusBridge.swift':
-        hierarchy_opt_in = (b'        // Preferences navigation must not become a synchronous capture source\n'
-                            b'        // or a cross-page glass host while UIKit is moving controller views.\n'
-                            b'        toggle.isolatesCaptureHierarchy = Bundle.main.bundleIdentifier == "com.apple.Preferences"\n')
-        assert data.count(hierarchy_opt_in) == 1
-        data = data.replace(hierarchy_opt_in, b'')
+        assert b'toggle.isolatesCaptureHierarchy = !ngIsClockHost' in data
     if rel == 'iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Core/TheseusView.swift':
-        prefs_renderer_opt_in = b'        renderer?.usesNonblockingDrawableAcquisition = Bundle.main.bundleIdentifier == "com.apple.Preferences"\n'
-        assert data.count(prefs_renderer_opt_in) == 1
-        data = data.replace(prefs_renderer_opt_in, b'')
+        assert b'renderer?.usesNonblockingDrawableAcquisition = true' in data
     assert hashlib.sha256(data).hexdigest() == sha, ('baseline changed', rel)
 # Remove ONLY the new early QQ returns. Non-QQ/Clock runtime is then byte-identical.
 core = (f/'src/NGSwitch.m').read_text()
@@ -42,7 +36,7 @@ original = re.sub(r'    // QQ-only visual adapter:.*?(?=    var clockTouchActive
 original = original.replace('        if let provider = qqCaptureSourceProvider { return provider() }\n', '')
 original = original.replace('if isolatesClockCapture || qqCaptureSourceProvider != nil {', 'if isolatesClockCapture {')
 original = original.replace('if clockReplayInFlight || qqCaptureSourceProvider != nil {', 'if clockReplayInFlight {')
-original = re.sub(r'        if qqCaptureSourceProvider != nil \{\n            // A transparent.*?(?=        glass.isHidden = true)', '', original, flags=re.S)
+original = re.sub(r'        if qqCaptureSourceProvider != nil \{\n            // A transparent.*?(?=        \} else if isolatesCaptureHierarchy)', '', original, flags=re.S)
 original = original.replace('        if let owner = qqOwnerIsCurrent, !owner() { return }\n', '')
 original = original.replace('        if let owner = qqOwnerIsCurrent, !owner() {\n            qqCancelNativeVisual()\n            return\n        }\n', '')
 original = original.replace('        if qqCaptureSourceProvider == nil { hapticFeedback.impact(.light) }', '        hapticFeedback.impact(.light)')

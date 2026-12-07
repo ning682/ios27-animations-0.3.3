@@ -21,11 +21,14 @@ static BOOL NGVisibleKeyboardRegion(UIView *host,CGRect *result) {
     if(ancestor!=window)return NO;
     // A layer has no hit target. In particular we never create/reparent a view,
     // set a host/window mask, or change userInteractionEnabled here.
+    // Use BFS so shallow UIKBBackdropView containers are always visited before
+    // hundreds of deep keycap/candidate subviews; never discard a verified
+    // backdrop merely because deep key subtrees exceed the visit budget.
     CGRect backgrounds=CGRectNull;
     NSMutableArray<UIView *> *queue=[NSMutableArray arrayWithObject:host];
-    NSUInteger visited=0;
-    while(queue.count && visited++<256){
-        UIView *view=queue.lastObject;[queue removeLastObject];
+    NSUInteger head=0,visited=0;
+    while(head<queue.count && visited++<1024){
+        UIView *view=queue[head++];
         if(view.hidden || !isfinite(view.alpha) || view.alpha<=0.01)continue;
         if(view!=host && NGInputHostClass && [view isKindOfClass:NGInputHostClass])continue;
         if([view isKindOfClass:NGBackdropClass]){
@@ -36,10 +39,10 @@ static BOOL NGVisibleKeyboardRegion(UIView *host,CGRect *result) {
                 backgrounds=CGRectIsNull(backgrounds)?rect:CGRectUnion(backgrounds,rect);
             continue;
         }
-        [queue addObjectsFromArray:view.subviews];
+        if(queue.count<1024)[queue addObjectsFromArray:view.subviews];
     }
-    // Too complex/ambiguous or no visible native background: fail closed.
-    if(queue.count || CGRectIsNull(backgrounds))return NO;
+    // No visible native keyboard background found: fail closed.
+    if(CGRectIsNull(backgrounds))return NO;
     CGRect region=CGRectIntersection(backgrounds,host.bounds);
     if(CGRectIsNull(region) || CGRectIsEmpty(region) || CGRectIsInfinite(region))return NO;
     CGRect screen=[host.layer convertRect:region toLayer:window.layer];

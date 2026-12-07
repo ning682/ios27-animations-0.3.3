@@ -485,7 +485,7 @@ public class I27TBTheseusView: UIView {
 
         if superview != nil {
             updateRenderingMode()
-            if !isUsingFallback {
+            if !isUsingFallback && window != nil && !isRenderPausedByOwner {
                 setupRenderer()
                 startRenderingIfAllowed()
             }
@@ -501,7 +501,10 @@ public class I27TBTheseusView: UIView {
 
         if let window = window {
             metalLayer?.contentsScale = window.screen.scale
-            startRenderingIfAllowed()
+            if !isUsingFallback && !isRenderPausedByOwner {
+                setupRenderer()
+                startRenderingIfAllowed()
+            }
             renderer?.setNeedsRender()
         } else {
             renderer?.stopRendering()
@@ -600,6 +603,9 @@ public class I27TBTheseusView: UIView {
     /// Resumes Metal rendering; a view outside any window stays idle until it enters one.
     public func resumeRendering() {
         isRenderPausedByOwner = false
+        if !isUsingFallback && window != nil {
+            setupRenderer()
+        }
         renderer?.isPausedExternally = false
         startRenderingIfAllowed()
     }

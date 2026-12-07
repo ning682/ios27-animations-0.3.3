@@ -344,7 +344,8 @@ void NGSyncSwitchGeometry(UISwitch *source) {
     // Clock already has transaction-specific layout and replay handling.
     // Leave that proven path unchanged in this targeted fix.
     if (!NSThread.isMainThread || NGIsClock() || !NGSwitchFeatureEnabled()) return;
-    if (!source.window) { NGScheduleRefresh(source); return; }
+    if (!source.window) return;
+    if (!objc_getAssociatedObject(source, &kNGBindingKey)) { NGRefreshSwitch(source); return; }
     NGScheduleRefresh(source);
 }
 
@@ -412,17 +413,34 @@ static void NGPerformRefresh(UISwitch *source) {
     if (!source.superview || !source.window || CGRectIsEmpty(source.bounds) || !binding.overlay) { NGRemoveSwitch(source); return; }
     binding.refreshing = YES;
     UIView *parent = source.superview;
-    @try {
-        NGWithoutAnimation(^{
-            if (binding.overlay.superview != parent) { [binding.overlay removeFromSuperview]; [parent insertSubview:binding.overlay aboveSubview:source]; }
-            NGApplySwitchGeometry(source, binding, parent);
-            if (binding.overlay.userInteractionEnabled != source.userInteractionEnabled) binding.overlay.userInteractionEnabled = source.userInteractionEnabled;
-            binding.modifyingNative = YES;
-            if (source.alpha != 0) source.alpha = 0;
-            if (source.isAccessibilityElement) source.isAccessibilityElement = NO;
-            binding.modifyingNative = NO;
-        });
-    } @finally { binding.refreshing = NO; binding.modifyingNative = NO; }
+    // Do not call NGPerformRefresh transaction if nothing changed.
+    CGSize size = CGSizeMake(63, 28);
+    CGPoint center = [source convertPoint:CGPointMake(CGRectGetMidX(source.bounds), CGRectGetMidY(source.bounds)) toView:parent];
+    center.x -= source.transform.tx;
+    center.y -= source.transform.ty;
+    BOOL hidden = source.hidden || CGRectIsEmpty(source.bounds);
+    BOOL dirty = binding.overlay.superview != parent ||
+                 !CGRectEqualToRect(binding.overlay.bounds, (CGRect){CGPointZero, size}) ||
+                 !CGPointEqualToPoint(binding.overlay.center, center) ||
+                 !CGAffineTransformEqualToTransform(binding.overlay.transform, source.transform) ||
+                 binding.overlay.hidden != hidden ||
+                 binding.overlay.userInteractionEnabled != source.userInteractionEnabled ||
+                 source.alpha != 0 || source.isAccessibilityElement;
+    if (dirty) {
+        @try {
+            NGWithoutAnimation(^{
+                if (binding.overlay.superview != parent) { [binding.overlay removeFromSuperview]; [parent insertSubview:binding.overlay aboveSubview:source]; }
+                NGApplySwitchGeometry(source, binding, parent);
+                if (binding.overlay.userInteractionEnabled != source.userInteractionEnabled) binding.overlay.userInteractionEnabled = source.userInteractionEnabled;
+                binding.modifyingNative = YES;
+                if (source.alpha != 0) source.alpha = 0;
+                if (source.isAccessibilityElement) source.isAccessibilityElement = NO;
+                binding.modifyingNative = NO;
+            });
+        } @finally { binding.refreshing = NO; binding.modifyingNative = NO; }
+    } else {
+        binding.refreshing = NO;
+    }
     NGApplySwitchState(source, binding);
 }
 

@@ -966,7 +966,128 @@ def patch_theseus_renderer(s):
     return s
 
 
+def patch_metal_context(s):
+    s = replace_once(
+        s,
+        '''    static let shared: MetalContext? = {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            print("MetalContext: cannot MTLCreateSystemDefaultDevice")
+            return nil
+        }
+        return MetalContext(device: device)
+    }()''',
+        '''    static let shared: MetalContext? = {
+        if let shared = I27SharedTheseusEngine.metalContext {
+            return MetalContext(shared: shared)
+        }
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            print("MetalContext: cannot MTLCreateSystemDefaultDevice")
+            return nil
+        }
+        return MetalContext(device: device)
+    }()''',
+        'MetalContext shared engine reuse',
+    )
+    s = replace_once(
+        s,
+        '    private let eventNotificationQueue: DispatchQueue\n',
+        '    private let eventNotificationQueue: DispatchQueue?\n',
+        'MetalContext optional eventNotificationQueue',
+    )
+    s = replace_once(
+        s,
+        '    private init?(device: MTLDevice) {',
+        '''    private init(shared: I27SharedTheseusEngine.SharedContext) {
+        self.device = shared.device
+        self.commandQueue = shared.commandQueue
+        self.library = shared.library
+        self.horizontalBlurPipelineState = shared.horizontalBlurPipelineState
+        self.verticalBlurPipelineState = shared.verticalBlurPipelineState
+        self.refractionCompositePipelineState = shared.refractionCompositePipelineState
+        self.quadVertexBuffer = shared.quadVertexBuffer
+        self.recommendedQuality = QualityLevel(rawValue: shared.recommendedQuality.rawValue) ?? .high
+        self.eventListener = shared.eventListener
+        self.eventNotificationQueue = nil
+    }
+
+    private init?(device: MTLDevice) {''',
+        'MetalContext shared init',
+    )
+    s = replace_once(
+        s,
+        '''        self.eventNotificationQueue = DispatchQueue(
+            label: "com.theseus.sync",
+            qos: .userInitiated
+        )
+        self.eventListener = MTLSharedEventListener(
+            dispatchQueue: self.eventNotificationQueue
+        )''',
+        '''        let queue = DispatchQueue(
+            label: "com.theseus.sync",
+            qos: .userInitiated
+        )
+        self.eventNotificationQueue = queue
+        self.eventListener = MTLSharedEventListener(
+            dispatchQueue: queue
+        )''',
+        'MetalContext non-optional eventListener queue',
+    )
+    return s
+
+
 def patch_theseus_view(s):
+    s = replace_once(
+        s,
+        '''        if superview != nil {
+            updateRenderingMode()
+            if !isUsingFallback {
+                setupRenderer()
+                startRenderingIfAllowed()
+            }
+        } else {''',
+        '''        if superview != nil {
+            updateRenderingMode()
+            if !isUsingFallback && window != nil && !isRenderPausedByOwner {
+                setupRenderer()
+                startRenderingIfAllowed()
+            }
+        } else {''',
+        'TheseusView lazy didMoveToSuperview',
+    )
+    s = replace_once(
+        s,
+        '''        if let window = window {
+            metalLayer?.contentsScale = window.screen.scale
+            startRenderingIfAllowed()
+            renderer?.setNeedsRender()
+        } else {''',
+        '''        if let window = window {
+            metalLayer?.contentsScale = window.screen.scale
+            if !isUsingFallback && !isRenderPausedByOwner {
+                setupRenderer()
+                startRenderingIfAllowed()
+            }
+            renderer?.setNeedsRender()
+        } else {''',
+        'TheseusView lazy didMoveToWindow',
+    )
+    s = replace_once(
+        s,
+        '''    public func resumeRendering() {
+        isRenderPausedByOwner = false
+        renderer?.isPausedExternally = false
+        startRenderingIfAllowed()
+    }''',
+        '''    public func resumeRendering() {
+        isRenderPausedByOwner = false
+        if !isUsingFallback && window != nil {
+            setupRenderer()
+        }
+        renderer?.isPausedExternally = false
+        startRenderingIfAllowed()
+    }''',
+        'TheseusView lazy resumeRendering',
+    )
     s = replace_once(
         s,
         '    var ngCaptureScale: CGFloat = 1 { didSet { renderer?.ngCaptureScale = ngCaptureScale } }\n',
@@ -1234,6 +1355,7 @@ def patch_texture_cache(s):
 
 def apply_lens_backdrop_patch(staged):
     patched = dict(staged)
+    patched['MetalContext.swift'] = patch_metal_context(patched['MetalContext.swift'])
     patched['DisplayLinkDriver.swift'] = patch_display_link_driver(patched['DisplayLinkDriver.swift'])
     patched['TheseusTextureCache.swift'] = patch_texture_cache(patched['TheseusTextureCache.swift'])
     patched['CaptureCompensation.swift'] = patch_capture_compensation(patched['CaptureCompensation.swift'])

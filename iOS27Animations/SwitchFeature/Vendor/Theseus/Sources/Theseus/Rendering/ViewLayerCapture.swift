@@ -101,7 +101,8 @@ final class ViewLayerCapture {
         from sourceView: UIView,
         region: CGRect,
         scale: CGFloat = 1.0,
-        excludedViews: [UIView] = []
+        excludedViews: [UIView] = [],
+        backingColor: CGColor? = nil
     ) -> CaptureResult? {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -164,7 +165,13 @@ final class ViewLayerCapture {
             return nil
         }
 
-        ctx.clear(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+        let pixelRect = CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight)
+        if let backingColor = backingColor {
+            ctx.setFillColor(backingColor)
+            ctx.fill(pixelRect)
+        } else {
+            ctx.clear(pixelRect)
+        }
         ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
         ctx.scaleBy(x: renderScale, y: -renderScale)
         ctx.translateBy(x: -region.origin.x, y: -region.origin.y)

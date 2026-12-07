@@ -10,7 +10,9 @@ TABBAR_DIR = TabBarFeature
 iOS2627Anims_FILES = $(wildcard $(TABBAR_DIR)/Generated/I27TB_*.m) Tweak.x $(BANNER_DIR)/NB27Banner.m $(BANNER_DIR)/NB27Compact.m KeyboardGlass/KeyboardBackground.m NotificationGlass/NotificationGlass.m NotificationGlass/NPGGlassPlatterView.m NotificationGlass/NPGActionGlass.m NotificationGlass/NotificationGlassIntegration.m $(SWITCH_DIR)/src/NGSwitch.m $(SWITCH_DIR)/src/NGResources.m $(SWITCH_DIR)/src/NGSwitchPreferences.m $(SWITCH_DIR)/src/NGQQSwitch.m $(SWITCH_DIR)/src/Tweak.m
 iOS2627Anims_SWIFT_FILES = $(wildcard $(TABBAR_DIR)/Generated/I27TB_*.swift) $(shell find $(SWITCH_DIR)/Vendor/Theseus/Sources/Theseus -type f -name '*.swift' -print | sort) $(SWITCH_DIR)/src/TheseusBridge.swift $(SWITCH_DIR)/src/NGQQBridge.swift $(SWITCH_DIR)/src/TheseusBundle.swift
 # Older libobjc runtimes cannot load signed class_ro pointers from new clang.
-iOS2627Anims_CFLAGS = -fobjc-arc -Wall -Wextra -fno-ptrauth-objc-class-ro
+iOS2627Anims_CFLAGS = -Oz -fobjc-arc -Wall -Wextra -fno-ptrauth-objc-class-ro
+iOS2627Anims_SWIFTFLAGS = -Osize
+iOS2627Anims_LDFLAGS = -Wl,-dead_strip
 iOS2627Anims_FRAMEWORKS = UIKit Foundation CoreFoundation QuartzCore CoreGraphics Metal MetalKit CoreVideo IOSurface Accelerate
 iOS2627Anims_SWIFT_VERSION = 5
 iOS2627Anims_SWIFT_BRIDGING_HEADER = iOS2627Anims-Bridging-Header.h

@@ -21,17 +21,24 @@ private struct I27TBTabData: Equatable {
     let badge: String?
     let badgeColor: UIColor?
     let enabled: Bool
+    let isDark: Bool
 
-    @MainActor init(_ item: UITabBarItem, _ control: UIView, selected: Bool, previous: I27TBTabData?) {
+    @MainActor init(_ item: UITabBarItem, _ control: UIView, in bar: UITabBar, index: Int, count: Int, selected: Bool, previous: I27TBTabData?) {
         identity = ObjectIdentifier(item)
+        let dark = bar.traitCollection.userInterfaceStyle == .dark
+        isDark = dark
+        let prev = previous?.isDark == dark ? previous : nil
         // Keep only metadata from this exact item if UIKit is rebuilding its button.
         let native = I27TBTabPresentation.title(item.title) ?? I27TBTabPresentation.title(I27TBSystemTabButtonTitle(control, item.badgeValue))
         title = native ?? previous?.title ?? I27TBTabPresentation.shortLabel(item.accessibilityLabel)
             ?? I27TBTabPresentation.shortLabel((control as? UIControl)?.accessibilityLabel)
-        let rendered = item.image != nil && item.selectedImage != nil ? nil : I27TBSystemTabButtonImage(control)
-        icon = item.image ?? (selected ? nil : rendered) ?? previous?.icon
-            ?? (rendered ?? item.selectedImage)?.withRenderingMode(.alwaysTemplate)
-        selectedIcon = item.selectedImage ?? (selected ? rendered : nil) ?? previous?.selectedIcon
+        let itemImage = I27TBSystemTabImageIsVisible(item.image) ? item.image : nil
+        let itemSelectedImage = I27TBSystemTabImageIsVisible(item.selectedImage) ? item.selectedImage : nil
+        let needsRendered = (selected && itemSelectedImage == nil) || (!selected && itemImage == nil)
+        let rendered = needsRendered ? I27TBSystemTabBarIconForTab(bar, control, index, count) : nil
+        icon = itemImage ?? (selected ? nil : rendered) ?? prev?.icon
+            ?? (rendered ?? itemSelectedImage)?.withRenderingMode(.alwaysTemplate)
+        selectedIcon = itemSelectedImage ?? (selected ? rendered : nil) ?? prev?.selectedIcon
         accessibility = item.accessibilityLabel ?? (control as? UIControl)?.accessibilityLabel
         badge = item.badgeValue
         badgeColor = item.badgeColor
@@ -83,6 +90,7 @@ private struct I27TBTabData: Equatable {
     private var lastPeriodicSelected: ObjectIdentifier?
     private var lastPeriodicTint: UIColor?
     private var lastPeriodicUnselectedTint: UIColor?
+    private var lastPeriodicDark = false
     private var lastPeriodicItemSnapshot: [(id: ObjectIdentifier, title: String?, badge: String?, badgeColor: UIColor?, accessibility: String?, enabled: Bool, image: ObjectIdentifier?, selectedImage: ObjectIdentifier?)] = []
 
     init(_ bar: UITabBar) {
@@ -108,7 +116,7 @@ private struct I27TBTabData: Equatable {
     private func hasActiveAnimation(on bar: UITabBar, upTo win: UIWindow) -> Bool {
         var layer: CALayer? = bar.layer
         var depth = 0
-        while let current = layer, depth < 16 {
+        while let current = layer, depth < 2 {
             if let keys = current.animationKeys(), !keys.isEmpty { return true }
             if current === win.layer { break }
             layer = current.superlayer
@@ -195,7 +203,7 @@ private struct I27TBTabData: Equatable {
             idlePresentationFrames = 0
         } else {
             idlePresentationFrames += 1
-            if idlePresentationFrames >= 12 {
+            if idlePresentationFrames >= 4 {
                 stopPresentationTracking()
             }
         }
@@ -230,13 +238,14 @@ private struct I27TBTabData: Equatable {
         lastPeriodicSelected = bar.selectedItem.map(ObjectIdentifier.init)
         lastPeriodicTint = bar.tintColor
         lastPeriodicUnselectedTint = bar.unselectedItemTintColor
+        lastPeriodicDark = bar.traitCollection.userInterfaceStyle == .dark
         lastPeriodicItemSnapshot = (bar.items ?? []).map {
             (ObjectIdentifier($0), $0.title, $0.badgeValue, $0.badgeColor, $0.accessibilityLabel, $0.isEnabled,
              $0.image.map(ObjectIdentifier.init), $0.selectedImage.map(ObjectIdentifier.init))
         }
     }
 
-    private func needsPeriodicUpdate(for bar: UITabBar) -> Bool {
+    func needsPeriodicUpdate(for bar: UITabBar) -> Bool {
         guard let win = bar.window, let parent = bar.superview, glass.superview === parent else { return true }
         if bar.layer.mask !== nativeMask || nativeMask.frame != bar.bounds { return true }
         if bar.bounds != lastPeriodicBounds || bar.frame != lastPeriodicFrame ||
@@ -249,6 +258,7 @@ private struct I27TBTabData: Equatable {
             startPresentationTracking()
         }
         if bar.tintColor !== lastPeriodicTint || bar.unselectedItemTintColor !== lastPeriodicUnselectedTint { return true }
+        if (bar.traitCollection.userInterfaceStyle == .dark) != lastPeriodicDark { return true }
         if glass.overrideUserInterfaceStyle != bar.overrideUserInterfaceStyle { return true }
         if glass.effectiveUserInterfaceLayoutDirection != bar.effectiveUserInterfaceLayoutDirection { return true }
         if bar.selectedItem.map(ObjectIdentifier.init) != lastPeriodicSelected { return true }
@@ -342,9 +352,14 @@ private struct I27TBTabData: Equatable {
         glass.alpha = presentedAlpha
         CATransaction.commit()
         glass.isUserInteractionEnabled = !glass.isHidden && bar.isUserInteractionEnabled
-        if bar.window != nil && !isBackgrounded && UIApplication.shared.applicationState != .background {
+        if let win = bar.window, !isBackgrounded, UIApplication.shared.applicationState != .background {
             startMetadataTimer(mount: generation)
-            startPresentationTracking()
+            let pres = bar.layer.presentation()
+            let animating = hasActiveAnimation(on: bar, upTo: win)
+                || (pres != nil && (pres!.frame.origin != bar.layer.frame.origin || abs(pres!.opacity - bar.layer.opacity) > 0.001))
+            if animating {
+                startPresentationTracking()
+            }
         } else {
             timer?.invalidate()
             timer = nil
@@ -689,6 +704,12 @@ private struct I27TBTabData: Equatable {
         guard UIApplication.shared.applicationState != .background,
               !bar.isHidden, !bar.isCustomizing,
               bar.isUserInteractionEnabled else { return }
+        if let previous, previous.isPresented,
+           !previous.data.isEmpty,
+           previous.data.allSatisfy({ $0.icon != nil || $0.selectedIcon != nil }),
+           !previous.needsPeriodicUpdate(for: bar) {
+            return
+        }
         guard previous?.isPresented == true || (!UIAccessibility.isVoiceOverRunning && !UIAccessibility.isReduceTransparencyEnabled) else { return }
         guard let frame = layoutFrame(for: bar, in: win, parent: parent) else {
             I27TBSystemTabNote("geometry-update-deferred", bar); return
@@ -704,14 +725,13 @@ private struct I27TBTabData: Equatable {
         if index < 0 || index >= items.count {
             I27TBSystemTabNote("selected-item-update-deferred", bar); return
         }
-        if !I27TBSystemTabControlSelected(buttons[index]) { I27TBSystemTabNote("native-selected-mismatch", bar) }
         guard previous?.isPresented == true || Bundle.I27TBhasTabMetalResources else {
             I27TBSystemTabNote("resources-unavailable", bar); return
         }
         let oldData = previous?.data ?? []
         let tabs = items.indices.map { i in
             let item = items[i]
-            return I27TBTabData(item, buttons[i], selected: i == index,
+            return I27TBTabData(item, buttons[i], in: bar, index: i, count: items.count, selected: i == index,
                            previous: oldData.first { $0.identity == ObjectIdentifier(item) }
                                ?? (oldData.indices.contains(i) ? oldData[i] : nil))
         }

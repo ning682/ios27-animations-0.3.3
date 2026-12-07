@@ -445,15 +445,24 @@ public class TheseusSwitch: UIControl {
         if let provider = qqCaptureSourceProvider { return provider() }
         if isolatesClockCapture || isolatesCaptureHierarchy {
             var ancestor = superview
+            var localRow: UIView?
+            var depth = 0
             while let view = ancestor {
                 if view is UITableViewCell || view is UICollectionViewCell {
                     return view
                 }
+                if localRow == nil && depth < 4 && !(view is UIWindow) && !(view.next is UIViewController) {
+                    let s = view.frame.size
+                    if s.width >= 90 && s.height >= 36 && s.height <= 220 {
+                        localRow = view
+                    }
+                }
                 ancestor = view.superview
+                depth += 1
             }
-            // For non-UIKit-cell implementations, the overlay is the only
-            // guaranteed private subtree. Its track remains in the capture.
-            return superview ?? self
+            // For non-UIKit-cell implementations, prefer a row-sized local container
+            // rather than capturing a tiny wrapper or the full screen.
+            return localRow ?? superview ?? self
         }
         return pageSourceView
     }
@@ -552,13 +561,46 @@ public class TheseusSwitch: UIControl {
                 backing.removeFromSuperlayer()
                 CATransaction.commit()
             }
+        } else if isolatesCaptureHierarchy || isolatesClockCapture {
+            glass.captureBackingColorProvider = { [weak self, weak glass] in
+                guard let self = self, let source = glass?.sourceView else { return nil }
+                return self.resolvedIsolatedBackingColor(for: source)
+            }
+        }
+        let initialFrame = convertToTheseusContainer(glassFrame(forThumbX: _isOn ? thumbOnX : thumbOffX))
+        if initialFrame.width > 0 && initialFrame.height > 0 {
+            glass.frame = initialFrame
         }
         glass.isHidden = true
         glass.alpha = 0
         glass.isUserInteractionEnabled = false
+        glass.pauseRendering()
         glass.setCaptureExcludedViews([shadow])
         container.addSubview(glass)
+        glass.layoutIfNeeded()
         theseusView = glass
+    }
+
+    private func resolvedIsolatedBackingColor(for sourceView: UIView) -> CGColor? {
+        let traits = traitCollection
+        var cursor: UIView? = sourceView
+        var depth = 0
+        while let view = cursor, depth < 12 {
+            if let bg = view.backgroundColor {
+                let resolved = bg.resolvedColor(with: traits)
+                var alpha: CGFloat = 0
+                if resolved.getRed(nil, green: nil, blue: nil, alpha: &alpha), alpha > 0.05 {
+                    return view === sourceView && alpha >= 0.99 ? nil : resolved.cgColor
+                }
+            }
+            if let layerBg = view.layer.backgroundColor, layerBg.alpha > 0.05 {
+                return view === sourceView && layerBg.alpha >= 0.99 ? nil : layerBg
+            }
+            cursor = view.superview
+            depth += 1
+        }
+        let fallback = isDarkAppearance ? UIColor.secondarySystemGroupedBackground : UIColor.systemBackground
+        return fallback.resolvedColor(with: traits).cgColor
     }
 
     private func applyGlassMaterial() {
@@ -697,6 +739,7 @@ public class TheseusSwitch: UIControl {
         } else {
             pressBeginsAt = CACurrentMediaTime() + Self.pressDelay
             setupGlassIfNeeded()
+            theseusView?.prefetchDrawableIfNeeded()
             startGlassLink()
         }
     }
@@ -1147,6 +1190,11 @@ public class TheseusSwitch: UIControl {
         isPressing = true
         latchedDuringPress = false
         releaseGeneration += 1
+        pendingThumbX = nil
+        pendingFlight = false
+        flightAt = nil
+        releaseAt = nil
+        flightStart = nil
         thumbLayer.removeAllAnimations()
         pressStartX = location.x
         pressStartThumbX = thumbLayer.frame.origin.x
@@ -1257,7 +1305,12 @@ public class TheseusSwitch: UIControl {
             flightStart = nil
             updateTrackColor(animated: true)
             setThumbX(finalThumbFrame.origin.x, animated: true)
-            hideGlass(toThumbFrame: finalThumbFrame, animated: true, duration: layout.transitionDuration)
+            if isLensVisible {
+                hideGlass(toThumbFrame: finalThumbFrame, animated: true, duration: layout.transitionDuration)
+            } else {
+                theseusView?.continuousUpdate = false
+                theseusView?.pauseRendering()
+            }
             return
         }
 

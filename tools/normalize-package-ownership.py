@@ -22,8 +22,8 @@ def tar_bytes(name,data):
     raise ValueError('unsupported tar compression: '+name)
 
 def compress(name,data):
-    if name.endswith('.lzma'):return lzma.compress(data,format=lzma.FORMAT_ALONE,preset=9)
-    if name.endswith('.xz'):return lzma.compress(data,format=lzma.FORMAT_XZ,preset=9)
+    if name.endswith('.lzma'):return lzma.compress(data,format=lzma.FORMAT_ALONE,preset=9|lzma.PRESET_EXTREME)
+    if name.endswith('.xz'):return lzma.compress(data,format=lzma.FORMAT_XZ,check=lzma.CHECK_CRC64,filters=[{'id':lzma.FILTER_LZMA2,'preset':9|lzma.PRESET_EXTREME,'dict_size':4*1024*1024}])
     if name.endswith('.gz'):return gzip.compress(data,compresslevel=9,mtime=0)
     raise ValueError('unsupported tar compression: '+name)
 
@@ -44,6 +44,7 @@ def normalize(source,destination):
     raw=source.read_bytes();original=members(raw);out=bytearray(b'!<arch>\n');count=0
     for header,name,data in original:
         body=data
+        out_name=name
         if name.startswith(('data.tar.','control.tar.')):
             before=entries(name,data);buffer=io.BytesIO()
             with tarfile.open(fileobj=buffer,mode='w',format=tarfile.PAX_FORMAT) as tar:
@@ -53,11 +54,15 @@ def normalize(source,destination):
                     # Empty names make both dpkg and tar use numeric 0 on Linux and iOS.
                     fixed.uid=fixed.gid=0;fixed.uname=fixed.gname=''
                     tar.addfile(fixed,io.BytesIO(content) if content is not None else None)
-            body=compress(name,buffer.getvalue());after=entries(name,body)
+            if name.startswith('data.tar.'):
+                out_name='data.tar.xz'
+            body=compress(out_name,buffer.getvalue());after=entries(out_name,body)
             assert signature(before)==signature(after),'payload content/structure changed'
             assert all(m.uid==0 and m.gid==0 for m,_ in after)
             count+=len(after)
-        fixed_header=header[:16]+b'0'.ljust(12)+b'0'.ljust(6)+b'0'.ljust(6)+header[40:48]+str(len(body)).encode().ljust(10)+b'`\n'
+        name_field=out_name.encode().ljust(16)
+        assert len(name_field)==16,out_name
+        fixed_header=name_field+b'0'.ljust(12)+b'0'.ljust(6)+b'0'.ljust(6)+header[40:48]+str(len(body)).encode().ljust(10)+b'`\n'
         out.extend(fixed_header);out.extend(body)
         if len(body)&1:out.extend(b'\n')
     destination.parent.mkdir(parents=True,exist_ok=True)

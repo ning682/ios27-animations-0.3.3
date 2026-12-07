@@ -106,5 +106,25 @@ do {
     require(!CADisplayLink.activeLinks.isEmpty, "foregrounding resumes presentation tracking")
 }
 
+// 7. WeChat MMTabBar pattern: empty/transparent placeholder item.image must NOT block custom column icon extraction.
+resetAll()
+do {
+    testBarColumnIcons.removeAll()
+    let f = BarFixture()
+    let emptyPlaceholder = UIImage(); emptyPlaceholder.isVisiblyEmpty = true
+    let customIcon0 = UIImage(), customIcon1 = UIImage(), customIcon2 = UIImage()
+    testBarColumnIcons = [0: customIcon0, 1: customIcon1, 2: customIcon2]
+    for item in f.items {
+        item.image = emptyPlaceholder
+        item.selectedImage = emptyPlaceholder
+    }
+    SystemTabsBridge.update(f.bar)
+    let glass = f.parent.subviews.compactMap({ $0 as? TheseusTabBar }).first!
+    require(glass.items.count == 3, "custom bar mounted with 3 items")
+    require(glass.items[0].icon === customIcon0 && glass.items[2].icon === customIcon2, "unselected tabs extracted real column icons instead of transparent placeholder")
+    require(glass.items[1].selectedIcon === customIcon1, "selected tab extracted real column icon instead of transparent placeholder")
+    testBarColumnIcons.removeAll()
+}
+
 resetAll()
 print("PASS standalone-0.5 parity Swift checks=\(parityChecks) (Foundation stand-ins, not real UIKit/Metal)")

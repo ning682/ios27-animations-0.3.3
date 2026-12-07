@@ -4,6 +4,9 @@ import UIKit
 final class I27TBMetalContext {
 
     static let shared: I27TBMetalContext? = {
+        if let shared = I27SharedTheseusEngine.metalContext {
+            return I27TBMetalContext(shared: shared)
+        }
         guard let device = MTLCreateSystemDefaultDevice() else {
             print("MetalContext: cannot MTLCreateSystemDefaultDevice")
             return nil
@@ -24,7 +27,7 @@ final class I27TBMetalContext {
     let recommendedQuality: I27TBQualityLevel
 
     let eventListener: MTLSharedEventListener
-    private let eventNotificationQueue: DispatchQueue
+    private let eventNotificationQueue: DispatchQueue?
 
     static func prewarm() {
         _ = prewarmOnce
@@ -35,6 +38,19 @@ final class I27TBMetalContext {
             _ = I27TBMetalContext.shared
         }
     }()
+
+    private init(shared: I27SharedTheseusEngine.SharedContext) {
+        self.device = shared.device
+        self.commandQueue = shared.commandQueue
+        self.library = shared.library
+        self.horizontalBlurPipelineState = shared.horizontalBlurPipelineState
+        self.verticalBlurPipelineState = shared.verticalBlurPipelineState
+        self.refractionCompositePipelineState = shared.refractionCompositePipelineState
+        self.quadVertexBuffer = shared.quadVertexBuffer
+        self.recommendedQuality = I27TBQualityLevel(rawValue: shared.recommendedQuality.rawValue) ?? .high
+        self.eventListener = shared.eventListener
+        self.eventNotificationQueue = nil
+    }
 
     private init?(device: MTLDevice) {
         self.device = device
@@ -52,12 +68,13 @@ final class I27TBMetalContext {
 
         self.recommendedQuality = Self.detectQualityLevel(device: device)
 
-        self.eventNotificationQueue = DispatchQueue(
+        let queue = DispatchQueue(
             label: "com.theseus.sync",
             qos: .userInitiated
         )
+        self.eventNotificationQueue = queue
         self.eventListener = MTLSharedEventListener(
-            dispatchQueue: self.eventNotificationQueue
+            dispatchQueue: queue
         )
 
         do {

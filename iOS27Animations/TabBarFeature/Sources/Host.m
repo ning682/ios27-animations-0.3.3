@@ -23,6 +23,10 @@ static UIView *NGHit(UITabBar *bar, SEL cmd, CGPoint pt, UIEvent *event);
 static BOOL NGInstallHit(Class cls);
 static UIControlEvents NGActivationEvent(UIControl *control);
 static Class NGTabBarButtonClass(void);
+static BOOL NGTabClassNameIgnored(const char *cname);
+static UIImage *NGTabImageFromLayer(CALayer *layer, CGFloat scale);
+static UIImage *NGTabSnapshotIconView(UIView *view, CGFloat scale);
+static UIImage *NGTabExtractImageFromSubtree(UIView *root, CGFloat maxSlotWidth, CGFloat scale, BOOL allowSnapshot);
 static NSArray<UIView *> *NGValidatedControls(UITabBar *bar, NSMutableArray<UIView *> *controls, NSUInteger count);
 static BOOL NGIsBaseBar(UITabBar *bar);
 static void NGLayout(UITabBar *bar, SEL cmd);
@@ -182,25 +186,206 @@ NSString *NGSystemTabButtonTitle(UIView *control, NSString *badgeValue) {
     return title;
 }
 
-UIImage *NGSystemTabButtonImage(UIView *control) {
-    NSMutableArray<UIView *> *queue = [control.subviews mutableCopy];
+static char NGTabImageVisibleKey;
+
+static BOOL NGTabClassNameIgnored(const char *cname) {
+    if (!cname) return NO;
+    return strcasestr(cname, "badge") != NULL ||
+           strcasestr(cname, "reddot") != NULL ||
+           strcasestr(cname, "background") != NULL ||
+           strcasestr(cname, "backdrop") != NULL ||
+           strcasestr(cname, "separator") != NULL ||
+           strcasestr(cname, "divider") != NULL ||
+           strcasestr(cname, "shadow") != NULL ||
+           strcasestr(cname, "theseus") != NULL;
+}
+
+BOOL NGSystemTabImageIsVisible(UIImage *image) {
+    if (!image) return NO;
+    CGSize size = image.size;
+    if (!isfinite(size.width) || !isfinite(size.height) || size.width < 1.0 || size.height < 1.0) return NO;
+    if (@available(iOS 13.0, *)) {
+        if (image.symbolImage) return YES;
+    }
+    NSNumber *cached = objc_getAssociatedObject(image, &NGTabImageVisibleKey);
+    if (cached != nil) return cached.boolValue;
+    uint8_t alpha[16 * 16] = {0};
+    CGContextRef ctx = CGBitmapContextCreate(alpha, 16, 16, 8, 16, NULL, kCGImageAlphaOnly);
+    BOOL visible = YES;
+    if (ctx) {
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+        CGImageRef cg = image.CGImage;
+        if (cg) {
+            CGContextDrawImage(ctx, CGRectMake(0, 0, 16, 16), cg);
+        } else {
+            UIGraphicsPushContext(ctx);
+            CGContextTranslateCTM(ctx, 0, 16);
+            CGContextScaleCTM(ctx, 1, -1);
+            [image drawInRect:CGRectMake(0, 0, 16, 16)];
+            UIGraphicsPopContext();
+        }
+        CGContextRelease(ctx);
+        visible = NO;
+        for (NSUInteger i = 0; i < sizeof(alpha); ++i) {
+            if (alpha[i] > 0) { visible = YES; break; }
+        }
+    }
+    objc_setAssociatedObject(image, &NGTabImageVisibleKey, @(visible), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return visible;
+}
+
+static UIImage *NGTabImageFromLayer(CALayer *layer, CGFloat scale) {
+    id contents = layer.contents;
+    if (!contents || CFGetTypeID((__bridge CFTypeRef)contents) != CGImageGetTypeID()) return nil;
+    CGImageRef cg = (__bridge CGImageRef)contents;
+    CGFloat s = (isfinite(scale) && scale > 0) ? scale : 2.0;
+    CGFloat w = (CGFloat)CGImageGetWidth(cg) / s;
+    CGFloat h = (CGFloat)CGImageGetHeight(cg) / s;
+    if (w < 4.0 || h < 4.0 || w > 128.0 || h > 128.0) return nil;
+    UIImage *img = [UIImage imageWithCGImage:cg scale:s orientation:UIImageOrientationUp];
+    return NGSystemTabImageIsVisible(img) ? img : nil;
+}
+
+static UIImage *NGTabSnapshotIconView(UIView *view, CGFloat scale) {
+    CGRect bounds = view.bounds;
+    if (CGRectIsEmpty(bounds) || bounds.size.width < 10.0 || bounds.size.height < 10.0 ||
+        bounds.size.width > 64.0 || bounds.size.height > 64.0) return nil;
+    NSMutableArray<UIView *> *hiddenSubs = [NSMutableArray array];
+    for (UIView *sub in view.subviews) {
+        if (sub.hidden) continue;
+        const char *cname = class_getName([sub class]);
+        if ([sub isKindOfClass:UILabel.class] || (cname && (strcasestr(cname, "badge") != NULL || strcasestr(cname, "reddot") != NULL))) {
+            sub.hidden = YES;
+            [hiddenSubs addObject:sub];
+        }
+    }
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    fmt.scale = (isfinite(scale) && scale > 0) ? scale : 2.0;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:bounds.size format:fmt];
+    UIImage *snap = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [view.layer renderInContext:ctx.CGContext];
+    }];
+    for (UIView *sub in hiddenSubs) sub.hidden = NO;
+    if (!NGSystemTabImageIsVisible(snap)) return nil;
+    return [snap imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
+static UIImage *NGTabExtractImageFromSubtree(UIView *root, CGFloat maxSlotWidth, CGFloat scale, BOOL allowSnapshot) {
+    if (!root) return nil;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
     UIImage *hiddenImage = nil;
-    for (NSUInteger i = 0; i < queue.count && i < 32; ++i) {
+    UIImage *layerImage = nil;
+    UIView *vectorCandidate = nil;
+    for (NSUInteger i = 0; i < queue.count && i < 64; ++i) {
         UIView *view = queue[i];
         const char *cname = class_getName([view class]);
-        if (cname && (strcasestr(cname, "badge") != NULL || strcasestr(cname, "background") != NULL)) continue;
+        if (view != root && NGTabClassNameIgnored(cname)) continue;
+        BOOL visible = !view.hidden && view.alpha > 0.01;
+        CGRect vb = view.bounds;
+        BOOL reasonableSize = vb.size.width <= maxSlotWidth * 1.45 && vb.size.height <= 96.0;
         if ([view isKindOfClass:UIImageView.class]) {
-            UIImageView *imageView = (UIImageView *)view;
-            UIImage *image = imageView.image;
-            if (image && image.size.width > 0 && image.size.height > 0 &&
-                image.size.width <= 96 && image.size.height <= 96) {
-                if (!view.hidden && view.alpha > 0.01) return image;
+            UIImageView *iv = (UIImageView *)view;
+            UIImage *image = (iv.highlighted && iv.highlightedImage) ? iv.highlightedImage : (iv.image ?: iv.highlightedImage);
+            if (image && image.size.width <= 128.0 && image.size.height <= 128.0 &&
+                NGSystemTabImageIsVisible(image)) {
+                if (visible) return image;
                 if (!hiddenImage) hiddenImage = image;
             }
+        } else if ([view isKindOfClass:UIButton.class]) {
+            UIButton *btn = (UIButton *)view;
+            UIImage *image = btn.currentImage ?: [btn imageForState:UIControlStateSelected] ?: [btn imageForState:UIControlStateNormal];
+            if (image && image.size.width <= 128.0 && image.size.height <= 128.0 &&
+                NGSystemTabImageIsVisible(image)) {
+                if (visible) return image;
+                if (!hiddenImage) hiddenImage = image;
+            }
+        } else if (visible && reasonableSize && ![view isKindOfClass:UILabel.class]) {
+            if (!layerImage) {
+                UIImage *cgImg = NGTabImageFromLayer(view.layer, scale);
+                if (cgImg) layerImage = cgImg;
+            }
+            if (allowSnapshot && !vectorCandidate && view != root &&
+                vb.size.width >= 14.0 && vb.size.height >= 14.0 &&
+                vb.size.width <= 56.0 && vb.size.height <= 56.0 &&
+                vb.size.width <= vb.size.height * 2.0 && vb.size.height <= vb.size.width * 2.0) {
+                if (view.layer.sublayers.count > 0 || [view class] != UIView.class) {
+                    vectorCandidate = view;
+                }
+            }
         }
-        if (queue.count + view.subviews.count <= 32) [queue addObjectsFromArray:view.subviews];
+        if (queue.count + view.subviews.count <= 64) [queue addObjectsFromArray:view.subviews];
     }
-    return hiddenImage;
+    if (layerImage) return layerImage;
+    if (hiddenImage) return hiddenImage;
+    if (allowSnapshot && vectorCandidate) {
+        return NGTabSnapshotIconView(vectorCandidate, scale);
+    }
+    return nil;
+}
+
+UIImage *NGSystemTabButtonImage(UIView *control) {
+    CGFloat scale = control.traitCollection.displayScale;
+    if (!isfinite(scale) || scale <= 0) scale = UIScreen.mainScreen.scale;
+    CGFloat slotW = MAX(control.bounds.size.width, 64.0);
+    return NGTabExtractImageFromSubtree(control, slotW, scale, NO);
+}
+
+UIImage *NGSystemTabBarIconForTab(UITabBar *bar, UIView *control, NSInteger index, NSInteger count) {
+    CGFloat scale = bar.traitCollection.displayScale;
+    if (!isfinite(scale) || scale <= 0) scale = bar.window.screen.scale ?: UIScreen.mainScreen.scale;
+    CGRect slot = control ? [control convertRect:control.bounds toView:bar] : CGRectZero;
+    if (CGRectIsEmpty(slot) && count > 0 && bar.bounds.size.width > 0) {
+        CGFloat w = bar.bounds.size.width / (CGFloat)count;
+        slot = CGRectMake((CGFloat)index * w, 0, w, bar.bounds.size.height);
+    }
+    CGFloat slotW = MAX(slot.size.width, 64.0);
+    // 1. Standard UIKit UITabBarButton image / button / layer contents.
+    UIImage *direct = control ? NGTabExtractImageFromSubtree(control, slotW, scale, NO) : nil;
+    if (direct) return direct;
+    // 2. Custom UITabBar subclasses (e.g. WeChat MMTabBar) place icon views as
+    // siblings of UITabBarButton directly on bar or inside a wrapper subview.
+    Class buttonCls = NGTabBarButtonClass();
+    CGFloat minX = CGRectGetMinX(slot) - 8.0;
+    CGFloat maxX = CGRectGetMaxX(slot) + 8.0;
+    NSMutableArray<UIView *> *candidates = [NSMutableArray array];
+    for (UIView *sub in bar.subviews) {
+        if (sub == control || sub.hidden || sub.alpha <= 0.01) continue;
+        if (buttonCls && [sub isKindOfClass:buttonCls]) continue;
+        const char *cname = class_getName([sub class]);
+        if (NGTabClassNameIgnored(cname)) continue;
+        CGRect f = [sub convertRect:sub.bounds toView:bar];
+        if (CGRectIsEmpty(f)) continue;
+        if (f.size.width <= slotW * 1.45) {
+            CGFloat cx = CGRectGetMidX(f);
+            if (cx >= minX && cx <= maxX) [candidates addObject:sub];
+        } else {
+            // Full-width container inside custom tab bar holding per-tab item views.
+            for (UIView *child in sub.subviews) {
+                if (child == control || child.hidden || child.alpha <= 0.01) continue;
+                if (buttonCls && [child isKindOfClass:buttonCls]) continue;
+                const char *ccname = class_getName([child class]);
+                if (NGTabClassNameIgnored(ccname)) continue;
+                CGRect cf = [child convertRect:child.bounds toView:bar];
+                if (CGRectIsEmpty(cf) || cf.size.width > slotW * 1.45) continue;
+                CGFloat cx = CGRectGetMidX(cf);
+                if (cx >= minX && cx <= maxX) [candidates addObject:child];
+            }
+        }
+    }
+    for (UIView *cand in candidates) {
+        UIImage *img = NGTabExtractImageFromSubtree(cand, slotW, scale, NO);
+        if (img) return img;
+    }
+    for (UIView *cand in candidates) {
+        UIImage *img = NGTabExtractImageFromSubtree(cand, slotW, scale, YES);
+        if (img) return img;
+    }
+    // 3. Fallback vector snapshot inside UITabBarButton itself.
+    if (control) {
+        return NGTabExtractImageFromSubtree(control, slotW, scale, YES);
+    }
+    return nil;
 }
 
 BOOL NGSystemTabControlSelected(UIView *control) {
@@ -305,11 +490,16 @@ static void (*NGOrigHidden)(UITabBar *, SEL, BOOL);
 static void (*NGOrigAlpha)(UITabBar *, SEL, CGFloat);
 static void (*NGOrigTransform)(UITabBar *, SEL, CGAffineTransform);
 
+static BOOL NGInLayout;
+
 static void NGLayout(UITabBar *bar, SEL cmd) {
     NGOrigLayout(bar, cmd);
+    if (NGInLayout) return;
     if (NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) {
+        NGInLayout = YES;
         NGSystemTabNote(@"layout", bar);
         [NGSystemTabsBridge update:bar];
+        NGInLayout = NO;
     }
 }
 
@@ -332,28 +522,38 @@ static void NGSuperview(UITabBar *bar, SEL cmd) {
 }
 
 static void NGCenter(UITabBar *bar, SEL cmd, CGPoint center) {
+    BOOL changed = !CGPointEqualToPoint(bar.center, center);
     NGOrigCenter(bar, cmd, center);
-    if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+    if ((changed || bar.layer.animationKeys.count > 0) && NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar])
+        [NGSystemTabsBridge wakePresentation:bar];
 }
 
 static void NGBounds(UITabBar *bar, SEL cmd, CGRect bounds) {
+    BOOL changed = !CGRectEqualToRect(bar.bounds, bounds);
     NGOrigBounds(bar, cmd, bounds);
-    if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+    if ((changed || bar.layer.animationKeys.count > 0) && NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar])
+        [NGSystemTabsBridge wakePresentation:bar];
 }
 
 static void NGHidden(UITabBar *bar, SEL cmd, BOOL hidden) {
+    BOOL changed = bar.hidden != hidden;
     NGOrigHidden(bar, cmd, hidden);
-    if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+    if ((changed || bar.layer.animationKeys.count > 0) && NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar])
+        [NGSystemTabsBridge wakePresentation:bar];
 }
 
 static void NGAlpha(UITabBar *bar, SEL cmd, CGFloat alpha) {
+    BOOL changed = fabs(bar.alpha - alpha) > 0.001;
     NGOrigAlpha(bar, cmd, alpha);
-    if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+    if ((changed || bar.layer.animationKeys.count > 0) && NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar])
+        [NGSystemTabsBridge wakePresentation:bar];
 }
 
 static void NGTransform(UITabBar *bar, SEL cmd, CGAffineTransform transform) {
+    BOOL changed = !CGAffineTransformEqualToTransform(bar.transform, transform);
     NGOrigTransform(bar, cmd, transform);
-    if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+    if ((changed || bar.layer.animationKeys.count > 0) && NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar])
+        [NGSystemTabsBridge wakePresentation:bar];
 }
 
 static void NGInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs) {

@@ -110,6 +110,7 @@ final class TheseusRenderer: NSObject {
     /// can show the capture something the screen never sees.
     var willCapture: (() -> Void)?
     var didCapture: (() -> Void)?
+    var captureBackingColorProvider: (() -> CGColor?)?
     var drawItemLayer: ((CGContext, UIView) -> Void)?
     private var itemLayerContext: CGContext?
     private var itemLayerTextures: [MTLTexture] = []
@@ -186,6 +187,14 @@ final class TheseusRenderer: NSObject {
         displayLink?.isPaused = false
         isRendering = true
         markAllFramesCompleted()
+        if usesNonblockingDrawableAcquisition, let layer = metalLayer {
+            requestPrefetchedDrawable(for: layer)
+        }
+    }
+
+    func prefetchDrawableIfNeeded() {
+        guard usesNonblockingDrawableAcquisition, let layer = metalLayer else { return }
+        requestPrefetchedDrawable(for: layer, allowWhileIdle: true)
     }
 
     private func invalidatePrefetchedDrawable() {
@@ -195,8 +204,8 @@ final class TheseusRenderer: NSObject {
 
     /// The potentially blocking CAMetalLayer call runs off-main. Completion and
     /// all renderer state remain main-thread-owned; stale layer/epoch results drop.
-    private func requestPrefetchedDrawable(for layer: CAMetalLayer) {
-        guard usesNonblockingDrawableAcquisition, isRendering,
+    private func requestPrefetchedDrawable(for layer: CAMetalLayer, allowWhileIdle: Bool = false) {
+        guard usesNonblockingDrawableAcquisition, (isRendering || allowWhileIdle),
               !drawableAcquisitionPending, prefetchedDrawable == nil,
               layer.drawableSize.width > 0, layer.drawableSize.height > 0 else { return }
         drawableAcquisitionPending = true
@@ -206,7 +215,7 @@ final class TheseusRenderer: NSObject {
             DispatchQueue.main.async { [weak self, weak layer] in
                 guard let self else { return }
                 self.drawableAcquisitionPending = false
-                guard self.drawableAcquisitionEpoch == epoch, self.isRendering,
+                guard self.drawableAcquisitionEpoch == epoch, (self.isRendering || allowWhileIdle),
                       let layer, self.metalLayer === layer else { return }
                 guard let drawable,
                       abs(CGFloat(drawable.texture.width) - layer.drawableSize.width) < 0.5,
@@ -216,6 +225,7 @@ final class TheseusRenderer: NSObject {
                 }
                 self.prefetchedDrawable = drawable
                 self.needsRender = true
+                self.onPrefetchedDrawableReady()
             }
         }
     }
@@ -326,6 +336,12 @@ final class TheseusRenderer: NSObject {
     func renderNow() {
         guard isRendering, !isPausedExternally else { return }
         needsRender = true
+        render()
+    }
+
+    private func onPrefetchedDrawableReady() {
+        guard isRendering, !isPausedExternally, !isShuttingDown,
+              needsRender, hostView?.isHidden == false else { return }
         render()
     }
 
@@ -482,6 +498,7 @@ final class TheseusRenderer: NSObject {
         willCapture?()
         defer { didCapture?() }
 
+        let backingColor = captureBackingColorProvider?()
         switch configuration.captureMethod {
         case .surfaceBased:
             guard let capture = getViewLayerCapture(),
@@ -489,7 +506,8 @@ final class TheseusRenderer: NSObject {
                     from: sourceView,
                     region: captureRegion,
                     scale: renderScale,
-                    excludedViews: excludedViews
+                    excludedViews: excludedViews,
+                    backingColor: backingColor
                   ) else {
                 return false
             }
@@ -503,7 +521,8 @@ final class TheseusRenderer: NSObject {
                     from: sourceView,
                     region: captureRegion,
                     scale: renderScale,
-                    excludedViews: excludedViews
+                    excludedViews: excludedViews,
+                    backingColor: backingColor
                   ) else {
                 return false
             }

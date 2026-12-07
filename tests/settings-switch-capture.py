@@ -6,7 +6,7 @@ r=Path(__file__).resolve().parents[1]
 s=(r/'iOS27Animations/SwitchFeature/Vendor/Theseus/Sources/Theseus/Components/TheseusSwitch.swift').read_text()
 b=(r/'iOS27Animations/SwitchFeature/src/TheseusBridge.swift').read_text()
 assert 'toggle.isolatesClockCapture = ngIsClockHost' in b
-assert 'toggle.isolatesCaptureHierarchy = Bundle.main.bundleIdentifier == "com.apple.Preferences"' in b
+assert 'toggle.isolatesCaptureHierarchy = !ngIsClockHost' in b
 start=s.index('    private var theseusSourceView: UIView? {')
 end=s.index('    private func convertToTheseusContainer',start)
 methods=s[start:end].replace('private var','var')

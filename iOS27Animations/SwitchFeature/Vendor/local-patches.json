@@ -1,28 +1,28 @@
 {
   "Vendor/Theseus/Sources/Theseus/Components/TheseusSwitch.swift": {
     "upstream_sha256": "5349ffd26f8dd122e70d4158f5bd432d07190564a7c5998323d0db1217d48e65",
-    "patched_sha256": "65308e1a7a4a9ed9806f1ed2f3a4a9e0768040d9a30a15d1b3f0b3aab1599c05",
-    "reason": "Retain default/Clock input byte-for-byte; QQ re-press retargets the existing lens/motion and pending reveal instead of teardown; opaque fallback follows the spring. Explicit hierarchy-only isolation opt-in scopes Preferences capture/container without Clock touch rules. Shaders, resolution and motion constants unchanged."
+    "patched_sha256": "0356d00525ab53bbd7549639d22e7affe2ef90ddc9c0d7ce55ca8dbe4cd39be7",
+    "reason": "Retain Clock/QQ contracts; enable global row-scoped capture with non-cell container fallback and opaque backing color resolution; pause hidden glass before insertion; reset pending press/flight state on re-press; warm-prefetch drawable during pressDelay. Shaders and motion constants unchanged."
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/TheseusRenderer.swift": {
     "upstream_sha256": "cba7c8ff8ef15c2db1b2230980f0bd07a7e9eda45cf482765cd7eb23a7a505fa",
-    "reason": "Register Metal drain completion before commit and use a captured stop watermark. Preferences alone asynchronously prefetches one CAMetalDrawable off-main, drops stale layer/epoch results, skips when none is ready, enables drawable timeout, and never transaction-presents or waits for scheduling. UIKit capture, shaders, resolution, parameters and spring curves remain unchanged.",
-    "patched_sha256": "629fcc3192c754693432f55fd6b1f090d9ea3b95308ea21b98ca94893c1815b8"
+    "reason": "Register Metal drain completion before commit; support global nonblocking off-main drawable prefetch with immediate ready-render callback and backingColor forwarding. Shaders, resolution and spring curves unchanged.",
+    "patched_sha256": "57f49ea4f8b9ef61af6aad7c2058afaf6562af878491198560759a25cd154a13"
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/BackgroundCaptureDraw.swift": {
     "upstream_sha256": "adc48d72a6dd63fca5285e19b6d575a540254c3a756e1d9735b885b8f3614465",
-    "reason": "Preserve capture region, pixel resolution and shader inputs; cache exact-size CGContext/three-texture rings with strict count and byte limits; expose internal meanColor helper for ViewLayerCapture.",
-    "patched_sha256": "741c177df0addeefd14071fab0f07138bd0239dcb5282c5bc5a8543399edc076"
+    "reason": "Preserve capture region, pixel resolution and shader inputs; bounded exact-size CGContext/three-texture rings; optional opaque backingColor fill for transparent row containers.",
+    "patched_sha256": "b6ba5802c4882bc70ccf0c3b87360610c799988ae093f6963eb9e1381aff3a46"
   },
   "Vendor/Theseus/Sources/Theseus/Core/TheseusView.swift": {
     "upstream_sha256": "569124416f8adbc03375062573d27d3d11335868d675f8222234efd47129ac24",
-    "reason": "Keep original source/capture and pixels for all hosts; select the new asynchronous drawable acquisition exclusively for com.apple.Preferences.",
-    "patched_sha256": "c4b99ecb45b13cb6c1c296b3d3e48ad1f96d154c512c7eb12b33e35f48e9f2a0"
+    "reason": "Enable nonblocking off-main drawable acquisition globally across all hosts, expose captureBackingColorProvider and prefetchDrawableIfNeeded.",
+    "patched_sha256": "10a7ebdee680a9dbeefd96c935f2fd3fdca2a531b69799be04200fe73662dec9"
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/ViewLayerCapture.swift": {
     "upstream_sha256": "137489e6e8bc6a12779e797a39b70d89f8efc11b6b78b8f7c890ee16c3e4ec38",
-    "patched_sha256": "a360be1ee277dfc256390fc261a051643bbfec016acf27381ac6e2c851e843b6",
-    "reason": "Preserve earlier capture fixes; bound idle IOSurfaces, cache sRGB colorSpace, and compute meanColor directly from locked IOSurface pixels without per-frame CGImage/1x1 context allocation."
+    "patched_sha256": "4af50ea797daf58cc7159476554adf3210c6dc85868e6faef0b4d8212bc85814",
+    "reason": "Bound idle IOSurfaces, cache sRGB colorSpace, compute meanColor directly from locked IOSurface, and support optional opaque backingColor fill for transparent row containers."
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/CaptureCompensation.swift": {
     "upstream_sha256": "d6b79de21e7ef1dce05401ba0417de00f174242c909759b03781e0d07c874eff",
