@@ -334,7 +334,8 @@ static void KGLTestFullscreen(void) {
             case 12:backdrop.frame=CGRectMake(0,600,79,300);break;
             case 13:backdrop.frame=CGRectMake(0,600,400,49);break;
             case 14:complex=[UIView new];[s.host addSubview:complex];
-                for(int j=0;j<257;j++)[complex addSubview:[UIView new]];break;
+                for(int j=0;j<1025;j++)[complex addSubview:[UIView new]];
+                [complex addSubview:backdrop];break;
         }
         native=KGLTreeSnapshot(s.window);NSDictionary *backdropNative=KGLSnapshot(backdrop);
         // Immediate means removal on the next explicit production evaluation;
@@ -348,9 +349,19 @@ static void KGLTestFullscreen(void) {
         s.container.hidden=NO;s.host.hidden=NO;s.window.hidden=NO;
         s.container.alpha=1;s.host.alpha=1;s.window.alpha=1;s.window.bounds=CGRectMake(0,0,400,900);
         backdrop.hidden=NO;backdrop.alpha=1;[complex removeFromSuperview];
-        if(!backdrop.superview)[s.host addSubview:backdrop];
+        if(backdrop.superview!=s.host)[s.host addSubview:backdrop];
         backdrop.frame=CGRectMake(0,600,400,300);[backdrop layoutSubviews];KGLReady(s.host);
         CHECK(CGRectEqualToRect(KGLState(s.host).root.frame,CGRectMake(0,600,400,300)));
+    }
+    // A shallow verified UIKBBackdropView must stay active even when a deep
+    // keycap/candidate subtree exceeds 256 views.
+    {
+        UIView *keytree=[UIView new];[s.host addSubview:keytree];
+        for(int j=0;j<300;j++)[keytree addSubview:[UIView new]];
+        [backdrop layoutSubviews];KGLPumpFor(0.02);
+        CHECK(KGLState(s.host)!=nil && KGLRoots(s.host)==1);
+        CHECK(CGRectEqualToRect(KGLState(s.host).root.frame,CGRectMake(0,600,400,300)));
+        [keytree removeFromSuperview];
     }
     // Both hide notifications must gate layout, discovery and preference refresh
     // while native background geometry is deliberately left visible/stale.

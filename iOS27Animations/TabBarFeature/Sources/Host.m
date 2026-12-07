@@ -210,7 +210,7 @@ BOOL NGSystemTabImageIsVisible(UIImage *image) {
     NSNumber *cached = objc_getAssociatedObject(image, &NGTabImageVisibleKey);
     if (cached != nil) return cached.boolValue;
     uint8_t alpha[16 * 16] = {0};
-    CGContextRef ctx = CGBitmapContextCreate(alpha, 16, 16, 8, 16, NULL, kCGImageAlphaOnly);
+    CGContextRef ctx = CGBitmapContextCreate(alpha, 16, 16, 8, 16, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
     BOOL visible = YES;
     if (ctx) {
         CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
