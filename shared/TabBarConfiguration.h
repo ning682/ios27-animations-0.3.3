@@ -235,7 +235,5 @@ static inline BOOL CG27TBPublishSavedPreference(NSError **error) {
     BOOL enabled = NO;
     if (value && !CG27TBDecodeBoolean(value, &enabled))
         return CG27TBFail(error, 6, @"invalid-saved-tabbar-value");
-    BOOL published = NO;
-    if (CG27TBReadSnapshot(&published) && published == enabled) return YES;
     return CG27TBPublishValue(enabled, error);
 }
