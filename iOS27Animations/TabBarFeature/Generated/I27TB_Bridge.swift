@@ -127,6 +127,48 @@ private struct I27TBTabData: Equatable {
         return false
     }
 
+    private func hasAncestorPresentationOffset(for parent: UIView, upTo win: UIWindow) -> Bool {
+        var view: UIView? = parent
+        var depth = 0
+        while let current = view, depth < 6 {
+            if current === win { break }
+            let model = current.layer
+            if let pres = model.presentation(),
+               pres.frame.origin != model.frame.origin || abs(pres.opacity - model.opacity) > 0.001 {
+                return true
+            }
+            if let keys = model.animationKeys(), !keys.isEmpty { return true }
+            view = current.superview
+            depth += 1
+        }
+        return false
+    }
+
+    private func isOffscreen(_ target: CGRect, parent: UIView, in win: UIWindow) -> Bool {
+        guard !target.isEmpty else { return false }
+        if win.bounds.intersects(parent.convert(target, to: win)) { return false }
+        if hasAncestorPresentationOffset(for: parent, upTo: win) { return false }
+        return true
+    }
+
+    func barRelativeOverlayFrame(for bar: UITabBar) -> CGRect {
+        if let parent = bar.superview, glass.superview === parent, !glass.frame.isEmpty {
+            let f = glass.frame
+            return CGRect(x: f.minX - bar.frame.minX, y: f.minY - bar.frame.minY,
+                          width: f.width, height: f.height)
+        }
+        if hasHostOffset, !glass.ngHostFrame.isEmpty {
+            return CGRect(origin: hostOffset, size: glass.ngHostFrame.size)
+        }
+        if !glass.ngHostFrame.isEmpty {
+            return CGRect(x: glass.ngHostFrame.minX - bar.frame.minX,
+                          y: glass.ngHostFrame.minY - bar.frame.minY,
+                          width: glass.ngHostFrame.width,
+                          height: glass.ngHostFrame.height)
+        }
+        return CGRect(x: 14, y: 0, width: max(bar.bounds.width - 28, 0), height: 63)
+    }
+
     @discardableResult
     private func ensureMountedAbove(_ bar: UITabBar) -> Bool {
         guard let parent = bar.superview else { return false }
@@ -221,7 +263,7 @@ private struct I27TBTabData: Equatable {
             return
         }
         let info = presentationFrame(for: bar)
-        let offscreen = !info.target.isEmpty && !win.bounds.intersects(parent.convert(info.target, to: win))
+        let offscreen = isOffscreen(info.target, parent: parent, in: win)
         let hidden = bar.isHidden || bar.isCustomizing || info.opacity <= 0.005 || offscreen
         if glass.isHidden != hidden { glass.isHidden = hidden; changed = true }
         if !hidden {
@@ -245,6 +287,7 @@ private struct I27TBTabData: Equatable {
         // Match standalone 27TabBar 0.5: reassert nativeMask whenever UIKit resets it.
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask; changed = true }
         if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds; changed = true }
+        I27TBSystemTabWatchBarLayer(bar, nativeMask)
 
         if changed || !info.matchesModel || hasActiveAnimation(on: bar, upTo: win) {
             idlePresentationFrames = 0
@@ -336,7 +379,7 @@ private struct I27TBTabData: Equatable {
            replacementIndex <= originalIndex { return true }
         if bar.layer.mask !== nativeMask || nativeMask.frame != bar.bounds { return true }
         let info = presentationFrame(for: bar)
-        let offscreen = !info.target.isEmpty && !win.bounds.intersects(parent.convert(info.target, to: win))
+        let offscreen = isOffscreen(info.target, parent: parent, in: win)
         let expectedHidden = bar.isHidden || bar.isCustomizing || info.opacity <= 0.005 || offscreen
         let expectedInteractive = !expectedHidden && bar.isUserInteractionEnabled
         if glass.isHidden != expectedHidden || glass.isUserInteractionEnabled != expectedInteractive { return true }
@@ -422,6 +465,7 @@ private struct I27TBTabData: Equatable {
         bar.layer.mask = nativeMask
         glass.alpha = 1
         CATransaction.commit()
+        I27TBSystemTabWatchBarLayer(bar, nativeMask)
         glass.isUserInteractionEnabled = true
         glass.accessibilityElementsHidden = false
     }
@@ -442,8 +486,8 @@ private struct I27TBTabData: Equatable {
         ensureMountedAbove(bar)
         let info = presentationFrame(for: bar)
         let offscreen: Bool
-        if let win = bar.window, let parent = bar.superview, !info.target.isEmpty {
-            offscreen = !win.bounds.intersects(parent.convert(info.target, to: win))
+        if let win = bar.window, let parent = bar.superview {
+            offscreen = isOffscreen(info.target, parent: parent, in: win)
         } else {
             offscreen = false
         }
@@ -460,13 +504,14 @@ private struct I27TBTabData: Equatable {
             lastSyncFrame = info.target
         }
         CATransaction.commit()
+        I27TBSystemTabWatchBarLayer(bar, nativeMask)
         if hidden && glass.ngHostIsInteracting {
             glass.ngCancelInteractionIfNeeded()
         }
         glass.isUserInteractionEnabled = !hidden && bar.isUserInteractionEnabled
         if let win = bar.window, !isBackgrounded, UIApplication.shared.applicationState != .background {
             startMetadataTimer(mount: generation)
-            let animating = hasActiveAnimation(on: bar, upTo: win) || !info.matchesModel
+            let animating = hasActiveAnimation(on: bar, upTo: win) || !info.matchesModel || offscreen
             if animating {
                 startPresentationTracking()
             }
@@ -559,11 +604,14 @@ private struct I27TBTabData: Equatable {
         glass.accessibilityElementsHidden = true
         glass.isHidden = true
         stopOwnedRendering()
-        if let bar = native, bar.layer.mask === nativeMask {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            bar.layer.mask = nil
-            CATransaction.commit()
+        if let bar = native {
+            I27TBSystemTabUnwatchBarLayer(bar)
+            if bar.layer.mask === nativeMask {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                bar.layer.mask = nil
+                CATransaction.commit()
+            }
         }
         glass.removeFromSuperview()
         glass.ngExcludedBar = nil
@@ -875,6 +923,24 @@ private struct I27TBTabData: Equatable {
         guard Thread.isMainThread, I27TBIsEnabled(), !I27TBSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return false }
         return state.glass.superview != nil && bar.layer.mask === state.nativeMask
+    }
+
+    @objc(hasPresentedOverlay:) static func hasPresentedOverlay(_ bar: UITabBar) -> Bool {
+        guard Thread.isMainThread, I27TBIsEnabled(), !I27TBSystemTabIsCapturing(),
+              let state = states.object(forKey: bar), state.isPresented else { return false }
+        return true
+    }
+
+    @objc(overlayViewForBar:) static func overlayViewForBar(_ bar: UITabBar) -> UIView? {
+        guard Thread.isMainThread, I27TBIsEnabled(), !I27TBSystemTabIsCapturing(),
+              let state = states.object(forKey: bar), state.isPresented else { return nil }
+        return state.glass
+    }
+
+    @objc(overlayFrameInBar:) static func overlayFrameInBar(_ bar: UITabBar) -> CGRect {
+        guard Thread.isMainThread, I27TBIsEnabled(), !I27TBSystemTabIsCapturing(),
+              let state = states.object(forKey: bar), state.isPresented else { return .zero }
+        return state.barRelativeOverlayFrame(for: bar)
     }
 
     @objc(overlayForHitTest:) static func overlayForHitTest(_ bar: UITabBar) -> UIView? {

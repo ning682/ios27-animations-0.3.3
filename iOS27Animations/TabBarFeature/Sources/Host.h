@@ -17,4 +17,6 @@ void NGSystemTabCaptureEnd(void);
 BOOL NGSystemTabIsCapturing(void);
 void NGSystemTabNote(NSString *reason, UITabBar * _Nullable bar);
 NSString * _Nullable NGTabResourceBundlePath(void);
+void NGSystemTabWatchBarLayer(UITabBar *bar, CALayer *mask);
+void NGSystemTabUnwatchBarLayer(UITabBar *bar);
 NS_ASSUME_NONNULL_END

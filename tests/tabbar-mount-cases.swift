@@ -177,5 +177,41 @@ do {
             "returning bar immediately restores on-screen position and interaction")
 }
 
+// 10. Transition snapshot & mask-protection parity (WeChat / hidesBottomBarWhenPushed pop):
+//     Watched layer is registered on reveal, unregistered before unmasking on detach,
+//     hasPresentedOverlay/overlayViewForBar/overlayFrameInBar remain valid during suspend
+//     or mask tamper, and ancestor presentation animation keeps glass visible during pop.
+resetAll()
+do {
+    let f = BarFixture()
+    SystemTabsBridge.update(f.bar)
+    let glass = f.parent.subviews.compactMap({ $0 as? TheseusTabBar }).first!
+    let expectedMask = f.bar.layer.mask
+    require(testWatchedBarLayers[ObjectIdentifier(f.bar.layer)] === expectedMask,
+            "reveal registers bar.layer with nativeMask guard")
+    // Even if native mask is tampered externally, hasPresentedOverlay remains true and wake restores mask.
+    f.bar.layer.mask = nil
+    require(SystemTabsBridge.hasPresentedOverlay(f.bar), "hasPresentedOverlay stays true on mask reset")
+    SystemTabsBridge.wakePresentation(f.bar)
+    require(f.bar.layer.mask === expectedMask, "wakePresentation immediately restores nativeMask")
+    // Suspended bar still exposes overlay + exact bar-relative frame for snapshot hooks.
+    SystemTabsBridge.suspend(f.bar)
+    require(SystemTabsBridge.overlayViewForBar(f.bar) === glass, "overlayViewForBar returns glass even while suspended")
+    let rel = SystemTabsBridge.overlayFrameInBar(f.bar)
+    require(abs(rel.minX - 14) < 0.5 && abs(rel.width - 402) < 0.5 && abs(rel.height - 63) < 0.5,
+            "overlayFrameInBar preserves exact capsule offset relative to bar")
+    // Ancestor animation on parent prevents false offscreen hiding during interactive pop.
+    f.bar.frame = CGRect(x: -430, y: 849, width: 430, height: 83)
+    f.bar.layer.frame = f.bar.frame
+    f.parent.layer.testAnimationKeys = ["position"]
+    SystemTabsBridge.wakePresentation(f.bar)
+    require(!glass.isHidden, "ancestor pop animation keeps glass visible instead of falsely hiding as offscreen")
+    f.parent.layer.testAnimationKeys = nil
+    // Detach unregisters watched layer before clearing bar.layer.mask.
+    SystemTabsBridge.detach(f.bar)
+    require(testWatchedBarLayers[ObjectIdentifier(f.bar.layer)] == nil && f.bar.layer.mask == nil,
+            "detach unregisters bar.layer guard and cleanly restores mask")
+}
+
 resetAll()
 print("PASS standalone-0.5 parity Swift checks=\(parityChecks) (Foundation stand-ins, not real UIKit/Metal)")

@@ -16,6 +16,9 @@
 + (void)suspend:(UITabBar *)bar;
 + (void)wakePresentation:(UITabBar *)bar;
 + (BOOL)usesOverlay:(UITabBar *)bar;
++ (BOOL)hasPresentedOverlay:(UITabBar *)bar;
++ (UIView * _Nullable)overlayViewForBar:(UITabBar *)bar;
++ (CGRect)overlayFrameInBar:(UITabBar *)bar;
 + (UIView * _Nullable)overlayForHitTest:(UITabBar *)bar;
 @end
 
@@ -30,6 +33,15 @@ static UIImage *I27TBTabSnapshotIconView(UIView *view, CGFloat scale);
 static UIImage *I27TBTabExtractImageFromSubtree(UIView *root, CGFloat maxSlotWidth, CGFloat scale, BOOL allowSnapshot);
 static NSArray<UIView *> *I27TBValidatedControls(UITabBar *bar, NSMutableArray<UIView *> *controls, NSUInteger count);
 static BOOL I27TBIsBaseBar(UITabBar *bar);
+static NSInteger I27TBFindWatchedLayerIndex(CALayer *layer);
+static void I27TBRemoveWatchedSlot(NSUInteger idx);
+static void I27TBRenderOverlayInContext(UIView *overlay, CGRect frameInBar, CGContextRef ctx);
+static UIImage *I27TBRenderOverlayImage(UIView *overlay, CGRect frameInBar, CGFloat pad, CGFloat scale);
+static UIView *I27TBSnapshotView(UITabBar *bar, SEL cmd, BOOL afterUpdates);
+static UIView *I27TBResizableSnapshotView(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets);
+static BOOL I27TBDrawHierarchy(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates);
+static void I27TBSetMask(CALayer *layer, SEL cmd, CALayer *mask);
+static void I27TBRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx);
 static void I27TB_NGLayout(UITabBar *bar, SEL cmd);
 static void I27TBWindow(UITabBar *bar, SEL cmd);
 static void I27TBSelected(UITabBar *bar, SEL cmd, UITabBarItem *item);
@@ -42,6 +54,8 @@ static void I27TBTransform(UITabBar *bar, SEL cmd, CGAffineTransform transform);
 static void I27TBUserInteraction(UITabBar *bar, SEL cmd, BOOL enabled);
 static void I27TBInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs);
 static void I27TBInstallArg(Class cls, SEL sel, IMP replacement, IMP *original, const char *argEncoding);
+static void I27TBInstallSnapshotHooks(Class cls);
+static void I27TBInstallLayerHooks(void);
 static void I27TBInstallAll(void);
 
 static char I27TBResourceAnchor;
@@ -495,6 +509,288 @@ static BOOL I27TBIsBaseBar(UITabBar *bar) {
            [bar isKindOfClass:UITabBar.class];
 }
 
+#define I27TB_MAX_WATCHED_BARS 16
+static void *I27TBWatchedLayerPtrs[I27TB_MAX_WATCHED_BARS];
+static __weak UITabBar *I27TBWatchedBars[I27TB_MAX_WATCHED_BARS];
+static __weak CALayer *I27TBWatchedMasks[I27TB_MAX_WATCHED_BARS];
+static NSUInteger I27TBWatchedCount;
+
+static BOOL I27TBInOverlayRender;
+static BOOL I27TBInOverlaySnapshot;
+
+static NSInteger I27TBFindWatchedLayerIndex(CALayer *layer) {
+    if (!layer || I27TBWatchedCount == 0) return -1;
+    void *ptr = (__bridge void *)layer;
+    for (NSUInteger i = 0; i < I27TBWatchedCount; ++i) {
+        if (I27TBWatchedLayerPtrs[i] == ptr) return (NSInteger)i;
+    }
+    return -1;
+}
+
+static void I27TBRemoveWatchedSlot(NSUInteger idx) {
+    if (idx >= I27TBWatchedCount) return;
+    NSUInteger last = I27TBWatchedCount - 1;
+    if (idx != last) {
+        I27TBWatchedLayerPtrs[idx] = I27TBWatchedLayerPtrs[last];
+        I27TBWatchedBars[idx] = I27TBWatchedBars[last];
+        I27TBWatchedMasks[idx] = I27TBWatchedMasks[last];
+    }
+    I27TBWatchedLayerPtrs[last] = NULL;
+    I27TBWatchedBars[last] = nil;
+    I27TBWatchedMasks[last] = nil;
+    I27TBWatchedCount = last;
+}
+
+void I27TBSystemTabWatchBarLayer(UITabBar *bar, CALayer *mask) {
+    if (!NSThread.isMainThread || !bar || !mask) return;
+    CALayer *layer = bar.layer;
+    if (!layer) return;
+    void *ptr = (__bridge void *)layer;
+    for (NSUInteger i = 0; i < I27TBWatchedCount; ) {
+        UITabBar *existingBar = I27TBWatchedBars[i];
+        CALayer *existingMask = I27TBWatchedMasks[i];
+        if (!existingBar || !existingMask) {
+            I27TBRemoveWatchedSlot(i);
+            continue;
+        }
+        if (existingBar == bar || I27TBWatchedLayerPtrs[i] == ptr) {
+            I27TBWatchedLayerPtrs[i] = ptr;
+            I27TBWatchedBars[i] = bar;
+            I27TBWatchedMasks[i] = mask;
+            return;
+        }
+        ++i;
+    }
+    if (I27TBWatchedCount < I27TB_MAX_WATCHED_BARS) {
+        I27TBWatchedLayerPtrs[I27TBWatchedCount] = ptr;
+        I27TBWatchedBars[I27TBWatchedCount] = bar;
+        I27TBWatchedMasks[I27TBWatchedCount] = mask;
+        I27TBWatchedCount++;
+    }
+}
+
+void I27TBSystemTabUnwatchBarLayer(UITabBar *bar) {
+    if (!NSThread.isMainThread || !bar || I27TBWatchedCount == 0) return;
+    void *ptr = (__bridge void *)bar.layer;
+    for (NSUInteger i = 0; i < I27TBWatchedCount; ) {
+        UITabBar *existingBar = I27TBWatchedBars[i];
+        if (!existingBar || existingBar == bar || (ptr && I27TBWatchedLayerPtrs[i] == ptr)) {
+            I27TBRemoveWatchedSlot(i);
+            continue;
+        }
+        ++i;
+    }
+}
+
+static void I27TBRenderOverlayInContext(UIView *overlay, CGRect frameInBar, CGContextRef ctx) {
+    if (!overlay || !ctx || I27TBInOverlayRender || CGRectIsEmpty(frameInBar)) return;
+    I27TBInOverlayRender = YES;
+    BOOL wasHidden = overlay.hidden;
+    CGFloat oldAlpha = overlay.alpha;
+    BOOL needRestore = wasHidden || oldAlpha <= 0.01;
+    if (needRestore) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        overlay.hidden = NO;
+        overlay.alpha = 1.0;
+        [CATransaction commit];
+    }
+    CGContextSaveGState(ctx);
+    CGContextTranslateCTM(ctx, frameInBar.origin.x, frameInBar.origin.y);
+    CGRect bounds = overlay.bounds;
+    if (!CGRectIsEmpty(bounds) && bounds.size.width > 0 && bounds.size.height > 0) {
+        CGFloat sx = frameInBar.size.width / bounds.size.width;
+        CGFloat sy = frameInBar.size.height / bounds.size.height;
+        if (isfinite(sx) && isfinite(sy) && (fabs(sx - 1.0) > 0.001 || fabs(sy - 1.0) > 0.001)) {
+            CGContextScaleCTM(ctx, sx, sy);
+        }
+        BOOL dark = (overlay.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+        BOOL reduce = UIAccessibilityIsReduceTransparencyEnabled();
+        CGFloat radius = MIN(bounds.size.width, bounds.size.height) * 0.5;
+        CGPathRef pill = CGPathCreateWithRoundedRect(bounds, radius, radius, NULL);
+        if (pill) {
+            CGContextAddPath(ctx, pill);
+            CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:(dark ? 0.16 : 0.98)
+                                                                  alpha:(reduce ? 1.0 : 0.94)].CGColor);
+            CGContextFillPath(ctx);
+            CGPathRelease(pill);
+        }
+        [overlay.layer renderInContext:ctx];
+    }
+    CGContextRestoreGState(ctx);
+    if (needRestore) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        overlay.hidden = wasHidden;
+        overlay.alpha = oldAlpha;
+        [CATransaction commit];
+    }
+    I27TBInOverlayRender = NO;
+}
+
+static UIImage *I27TBRenderOverlayImage(UIView *overlay, CGRect frameInBar, CGFloat pad, CGFloat scale) {
+    if (!overlay || CGRectIsEmpty(frameInBar)) return nil;
+    CGSize canvas = CGSizeMake(frameInBar.size.width + pad * 2.0, frameInBar.size.height + pad * 2.0);
+    if (canvas.width <= 0 || canvas.height <= 0) return nil;
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    fmt.scale = (isfinite(scale) && scale > 0) ? scale : UIScreen.mainScreen.scale;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:canvas format:fmt];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGRect target = CGRectMake(pad, pad, frameInBar.size.width, frameInBar.size.height);
+        I27TBRenderOverlayInContext(overlay, target, ctx.CGContext);
+    }];
+}
+
+static UIView *(*I27TBOrigSnapshotView)(UITabBar *, SEL, BOOL);
+static UIView *(*I27TBOrigResizableSnapshotView)(UITabBar *, SEL, CGRect, BOOL, UIEdgeInsets);
+static BOOL (*I27TBOrigDrawHierarchy)(UITabBar *, SEL, CGRect, BOOL);
+static void (*I27TBOrigSetMask)(CALayer *, SEL, CALayer *);
+static void (*I27TBOrigRenderInContext)(CALayer *, SEL, CGContextRef);
+
+static UIView *I27TBSnapshotView(UITabBar *bar, SEL cmd, BOOL afterUpdates) {
+    if (!I27TBInOverlaySnapshot && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+        UIView *overlay = [I27TBSystemTabsBridge overlayViewForBar:bar];
+        CGRect frameInBar = [I27TBSystemTabsBridge overlayFrameInBar:bar];
+        if (overlay && !CGRectIsEmpty(frameInBar) && !CGRectIsEmpty(bar.bounds)) {
+            I27TBInOverlaySnapshot = YES;
+            UIView *wrap = [[UIView alloc] initWithFrame:bar.bounds];
+            wrap.backgroundColor = UIColor.clearColor;
+            wrap.opaque = NO;
+            wrap.clipsToBounds = NO;
+            wrap.userInteractionEnabled = NO;
+            UIView *snap = nil;
+            if (!overlay.hidden && overlay.window != nil && overlay.alpha > 0.01 && !CGRectIsEmpty(overlay.bounds)) {
+                snap = [overlay snapshotViewAfterScreenUpdates:afterUpdates];
+            }
+            if (snap) {
+                snap.frame = frameInBar;
+                [wrap addSubview:snap];
+            } else {
+                CGFloat pad = 12.0;
+                CGFloat scale = bar.traitCollection.displayScale;
+                if (!isfinite(scale) || scale <= 0) scale = bar.window.screen.scale ?: UIScreen.mainScreen.scale;
+                UIImage *img = I27TBRenderOverlayImage(overlay, frameInBar, pad, scale);
+                if (img) {
+                    UIImageView *iv = [[UIImageView alloc] initWithImage:img];
+                    iv.frame = CGRectInset(frameInBar, -pad, -pad);
+                    [wrap addSubview:iv];
+                }
+            }
+            I27TBInOverlaySnapshot = NO;
+            return wrap;
+        }
+    }
+    return I27TBOrigSnapshotView(bar, cmd, afterUpdates);
+}
+
+static UIView *I27TBResizableSnapshotView(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets) {
+    if (!I27TBInOverlaySnapshot && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+        UIView *overlay = [I27TBSystemTabsBridge overlayViewForBar:bar];
+        CGRect frameInBar = [I27TBSystemTabsBridge overlayFrameInBar:bar];
+        if (overlay && !CGRectIsEmpty(frameInBar) && !CGRectIsEmpty(rect)) {
+            I27TBInOverlaySnapshot = YES;
+            CGRect shifted = CGRectOffset(frameInBar, -rect.origin.x, -rect.origin.y);
+            UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, rect.size.width, rect.size.height)];
+            wrap.backgroundColor = UIColor.clearColor;
+            wrap.opaque = NO;
+            wrap.clipsToBounds = NO;
+            wrap.userInteractionEnabled = NO;
+            UIView *snap = nil;
+            if (!overlay.hidden && overlay.window != nil && overlay.alpha > 0.01 && !CGRectIsEmpty(overlay.bounds)) {
+                snap = [overlay snapshotViewAfterScreenUpdates:afterUpdates];
+            }
+            if (snap) {
+                snap.frame = shifted;
+                [wrap addSubview:snap];
+            } else {
+                CGFloat pad = 12.0;
+                CGFloat scale = bar.traitCollection.displayScale;
+                if (!isfinite(scale) || scale <= 0) scale = bar.window.screen.scale ?: UIScreen.mainScreen.scale;
+                UIImage *img = I27TBRenderOverlayImage(overlay, shifted, pad, scale);
+                if (img) {
+                    UIImageView *iv = [[UIImageView alloc] initWithImage:img];
+                    iv.frame = CGRectInset(shifted, -pad, -pad);
+                    [wrap addSubview:iv];
+                }
+            }
+            I27TBInOverlaySnapshot = NO;
+            return wrap;
+        }
+    }
+    return I27TBOrigResizableSnapshotView(bar, cmd, rect, afterUpdates, capInsets);
+}
+
+static BOOL I27TBDrawHierarchy(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates) {
+    if (!I27TBInOverlaySnapshot && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+        UIView *overlay = [I27TBSystemTabsBridge overlayViewForBar:bar];
+        CGRect frameInBar = [I27TBSystemTabsBridge overlayFrameInBar:bar];
+        CGRect bounds = bar.bounds;
+        if (overlay && !CGRectIsEmpty(frameInBar) && !CGRectIsEmpty(bounds) &&
+            bounds.size.width > 0 && bounds.size.height > 0) {
+            I27TBInOverlaySnapshot = YES;
+            CGFloat sx = rect.size.width / bounds.size.width;
+            CGFloat sy = rect.size.height / bounds.size.height;
+            CGRect mapped = CGRectMake(rect.origin.x + frameInBar.origin.x * sx,
+                                       rect.origin.y + frameInBar.origin.y * sy,
+                                       frameInBar.size.width * sx,
+                                       frameInBar.size.height * sy);
+            BOOL ok = NO;
+            if (!overlay.hidden && overlay.window != nil && overlay.alpha > 0.01 && !CGRectIsEmpty(overlay.bounds)) {
+                ok = [overlay drawViewHierarchyInRect:mapped afterScreenUpdates:afterUpdates];
+            } else {
+                CGContextRef ctx = UIGraphicsGetCurrentContext();
+                if (ctx) {
+                    I27TBRenderOverlayInContext(overlay, mapped, ctx);
+                    ok = YES;
+                }
+            }
+            I27TBInOverlaySnapshot = NO;
+            if (ok) return YES;
+        }
+    }
+    return I27TBOrigDrawHierarchy(bar, cmd, rect, afterUpdates);
+}
+
+static void I27TBSetMask(CALayer *layer, SEL cmd, CALayer *mask) {
+    if (NSThread.isMainThread && I27TBWatchedCount > 0 && I27TBIsEnabled()) {
+        NSInteger idx = I27TBFindWatchedLayerIndex(layer);
+        if (idx >= 0) {
+            UITabBar *bar = I27TBWatchedBars[idx];
+            CALayer *expected = I27TBWatchedMasks[idx];
+            if (!bar || !expected || bar.layer != layer) {
+                I27TBRemoveWatchedSlot((NSUInteger)idx);
+            } else if (mask != expected) {
+                I27TBOrigSetMask(layer, cmd, expected);
+                return;
+            }
+        }
+    }
+    I27TBOrigSetMask(layer, cmd, mask);
+}
+
+static void I27TBRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx) {
+    if (NSThread.isMainThread && I27TBWatchedCount > 0 && !I27TBInOverlayRender &&
+        !I27TBSystemTabIsCapturing() && I27TBIsEnabled()) {
+        NSInteger idx = I27TBFindWatchedLayerIndex(layer);
+        if (idx >= 0) {
+            UITabBar *bar = I27TBWatchedBars[idx];
+            CALayer *expected = I27TBWatchedMasks[idx];
+            if (!bar || !expected || bar.layer != layer) {
+                I27TBRemoveWatchedSlot((NSUInteger)idx);
+            } else if ([I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+                UIView *overlay = [I27TBSystemTabsBridge overlayViewForBar:bar];
+                CGRect frameInBar = [I27TBSystemTabsBridge overlayFrameInBar:bar];
+                if (overlay && !CGRectIsEmpty(frameInBar)) {
+                    I27TBRenderOverlayInContext(overlay, frameInBar, ctx);
+                    return;
+                }
+            }
+        }
+    }
+    I27TBOrigRenderInContext(layer, cmd, ctx);
+}
+
 static void (*I27TBOrigLayout)(UITabBar *, SEL);
 static void (*I27TBOrigWindow)(UITabBar *, SEL);
 static void (*I27TBOrigSelected)(UITabBar *, SEL, UITabBarItem *);
@@ -523,7 +819,10 @@ static void I27TBWindow(UITabBar *bar, SEL cmd) {
     I27TBOrigWindow(bar, cmd);
     if (I27TBIsBaseBar(bar)) {
         if (!bar.window) [I27TBSystemTabsBridge suspend:bar];
-        else [I27TBSystemTabsBridge update:bar];
+        else {
+            [I27TBSystemTabsBridge update:bar];
+            if ([I27TBSystemTabsBridge hasPresentedOverlay:bar]) [I27TBSystemTabsBridge wakePresentation:bar];
+        }
     }
 }
 
@@ -536,48 +835,51 @@ static void I27TBSuperview(UITabBar *bar, SEL cmd) {
     I27TBOrigSuperview(bar, cmd);
     if (!I27TBIsBaseBar(bar)) return;
     if (!bar.superview || !bar.window) [I27TBSystemTabsBridge suspend:bar];
-    else [I27TBSystemTabsBridge update:bar];
+    else {
+        [I27TBSystemTabsBridge update:bar];
+        if ([I27TBSystemTabsBridge hasPresentedOverlay:bar]) [I27TBSystemTabsBridge wakePresentation:bar];
+    }
 }
 
 static void I27TBCenter(UITabBar *bar, SEL cmd, CGPoint center) {
     BOOL changed = !CGPointEqualToPoint(bar.center, center);
     I27TBOrigCenter(bar, cmd, center);
-    if ((changed || bar.layer.animationKeys.count > 0) && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar])
+    if ((changed || bar.layer.animationKeys.count > 0) && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge hasPresentedOverlay:bar])
         [I27TBSystemTabsBridge wakePresentation:bar];
 }
 
 static void I27TBBounds(UITabBar *bar, SEL cmd, CGRect bounds) {
     BOOL changed = !CGRectEqualToRect(bar.bounds, bounds);
     I27TBOrigBounds(bar, cmd, bounds);
-    if ((changed || bar.layer.animationKeys.count > 0) && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar])
+    if ((changed || bar.layer.animationKeys.count > 0) && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge hasPresentedOverlay:bar])
         [I27TBSystemTabsBridge wakePresentation:bar];
 }
 
 static void I27TBHidden(UITabBar *bar, SEL cmd, BOOL hidden) {
     BOOL changed = bar.hidden != hidden;
     I27TBOrigHidden(bar, cmd, hidden);
-    if ((changed || bar.layer.animationKeys.count > 0) && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar])
+    if ((changed || bar.layer.animationKeys.count > 0) && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge hasPresentedOverlay:bar])
         [I27TBSystemTabsBridge wakePresentation:bar];
 }
 
 static void I27TBAlpha(UITabBar *bar, SEL cmd, CGFloat alpha) {
     BOOL changed = fabs(bar.alpha - alpha) > 0.001;
     I27TBOrigAlpha(bar, cmd, alpha);
-    if ((changed || bar.layer.animationKeys.count > 0) && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar])
+    if ((changed || bar.layer.animationKeys.count > 0) && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge hasPresentedOverlay:bar])
         [I27TBSystemTabsBridge wakePresentation:bar];
 }
 
 static void I27TBTransform(UITabBar *bar, SEL cmd, CGAffineTransform transform) {
     BOOL changed = !CGAffineTransformEqualToTransform(bar.transform, transform);
     I27TBOrigTransform(bar, cmd, transform);
-    if ((changed || bar.layer.animationKeys.count > 0) && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar])
+    if ((changed || bar.layer.animationKeys.count > 0) && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge hasPresentedOverlay:bar])
         [I27TBSystemTabsBridge wakePresentation:bar];
 }
 
 static void I27TBUserInteraction(UITabBar *bar, SEL cmd, BOOL enabled) {
     BOOL changed = bar.userInteractionEnabled != enabled;
     I27TBOrigUserInteraction(bar, cmd, enabled);
-    if (changed && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar])
+    if (changed && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge hasPresentedOverlay:bar])
         [I27TBSystemTabsBridge wakePresentation:bar];
 }
 
@@ -616,6 +918,91 @@ static void I27TBInstallArg(Class cls, SEL sel, IMP replacement, IMP *original, 
     }
 }
 
+static void I27TBInstallSnapshotHooks(Class cls) {
+    if (!I27TBOrigSnapshotView) {
+        SEL sel = @selector(snapshotViewAfterScreenUpdates:);
+        Method m = class_getInstanceMethod(cls, sel);
+        if (m && method_getNumberOfArguments(m) == 3) {
+            char ret[8] = {0}, arg[16] = {0};
+            method_getReturnType(m, ret, sizeof(ret));
+            method_getArgumentType(m, 2, arg, sizeof(arg));
+            if (ret[0] == '@' && strcmp(arg, @encode(BOOL)) == 0) {
+                IMP orig = method_getImplementation(m);
+                if (orig && orig != (IMP)I27TBSnapshotView) {
+                    I27TBOrigSnapshotView = (UIView *(*)(UITabBar *, SEL, BOOL))orig;
+                    if (!class_addMethod(cls, sel, (IMP)I27TBSnapshotView, method_getTypeEncoding(m))) {
+                        I27TBOrigSnapshotView = (UIView *(*)(UITabBar *, SEL, BOOL))method_setImplementation(m, (IMP)I27TBSnapshotView);
+                    }
+                }
+            }
+        }
+    }
+    if (!I27TBOrigResizableSnapshotView) {
+        SEL sel = @selector(resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:);
+        Method m = class_getInstanceMethod(cls, sel);
+        if (m && method_getNumberOfArguments(m) == 5) {
+            char ret[8] = {0}, a0[64] = {0}, a1[16] = {0}, a2[64] = {0};
+            method_getReturnType(m, ret, sizeof(ret));
+            method_getArgumentType(m, 2, a0, sizeof(a0));
+            method_getArgumentType(m, 3, a1, sizeof(a1));
+            method_getArgumentType(m, 4, a2, sizeof(a2));
+            if (ret[0] == '@' && strcmp(a0, @encode(CGRect)) == 0 &&
+                strcmp(a1, @encode(BOOL)) == 0 && strcmp(a2, @encode(UIEdgeInsets)) == 0) {
+                IMP orig = method_getImplementation(m);
+                if (orig && orig != (IMP)I27TBResizableSnapshotView) {
+                    I27TBOrigResizableSnapshotView = (UIView *(*)(UITabBar *, SEL, CGRect, BOOL, UIEdgeInsets))orig;
+                    if (!class_addMethod(cls, sel, (IMP)I27TBResizableSnapshotView, method_getTypeEncoding(m))) {
+                        I27TBOrigResizableSnapshotView = (UIView *(*)(UITabBar *, SEL, CGRect, BOOL, UIEdgeInsets))method_setImplementation(m, (IMP)I27TBResizableSnapshotView);
+                    }
+                }
+            }
+        }
+    }
+    if (!I27TBOrigDrawHierarchy) {
+        SEL sel = @selector(drawViewHierarchyInRect:afterScreenUpdates:);
+        Method m = class_getInstanceMethod(cls, sel);
+        if (m && method_getNumberOfArguments(m) == 4) {
+            char ret[16] = {0}, a0[64] = {0}, a1[16] = {0};
+            method_getReturnType(m, ret, sizeof(ret));
+            method_getArgumentType(m, 2, a0, sizeof(a0));
+            method_getArgumentType(m, 3, a1, sizeof(a1));
+            if (strcmp(ret, @encode(BOOL)) == 0 && strcmp(a0, @encode(CGRect)) == 0 &&
+                strcmp(a1, @encode(BOOL)) == 0) {
+                IMP orig = method_getImplementation(m);
+                if (orig && orig != (IMP)I27TBDrawHierarchy) {
+                    I27TBOrigDrawHierarchy = (BOOL (*)(UITabBar *, SEL, CGRect, BOOL))orig;
+                    if (!class_addMethod(cls, sel, (IMP)I27TBDrawHierarchy, method_getTypeEncoding(m))) {
+                        I27TBOrigDrawHierarchy = (BOOL (*)(UITabBar *, SEL, CGRect, BOOL))method_setImplementation(m, (IMP)I27TBDrawHierarchy);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void I27TBInstallLayerHooks(void) {
+    Class layerCls = CALayer.class;
+    I27TBInstall(layerCls, @selector(setMask:), (IMP)I27TBSetMask, (IMP *)&I27TBOrigSetMask, 3);
+    if (!I27TBOrigRenderInContext) {
+        SEL sel = @selector(renderInContext:);
+        Method m = class_getInstanceMethod(layerCls, sel);
+        if (m && method_getNumberOfArguments(m) == 3) {
+            char ret[8] = {0}, arg[64] = {0};
+            method_getReturnType(m, ret, sizeof(ret));
+            method_getArgumentType(m, 2, arg, sizeof(arg));
+            if (ret[0] == 'v' && arg[0] == '^') {
+                IMP orig = method_getImplementation(m);
+                if (orig && orig != (IMP)I27TBRenderInContext) {
+                    I27TBOrigRenderInContext = (void (*)(CALayer *, SEL, CGContextRef))orig;
+                    if (!class_addMethod(layerCls, sel, (IMP)I27TBRenderInContext, method_getTypeEncoding(m))) {
+                        I27TBOrigRenderInContext = (void (*)(CALayer *, SEL, CGContextRef))method_setImplementation(m, (IMP)I27TBRenderInContext);
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void I27TBInstallAll(void) {
     I27TBSystemTabNote(@"loaded-own-replacement", nil);
     Class cls = UITabBar.class;
@@ -630,6 +1017,8 @@ static void I27TBInstallAll(void) {
     I27TBInstallArg(cls, @selector(setAlpha:), (IMP)I27TBAlpha, (IMP *)&I27TBOrigAlpha, @encode(CGFloat));
     I27TBInstallArg(cls, @selector(setTransform:), (IMP)I27TBTransform, (IMP *)&I27TBOrigTransform, @encode(CGAffineTransform));
     I27TBInstallArg(cls, @selector(setUserInteractionEnabled:), (IMP)I27TBUserInteraction, (IMP *)&I27TBOrigUserInteraction, @encode(BOOL));
+    I27TBInstallSnapshotHooks(cls);
+    I27TBInstallLayerHooks();
     I27TBSystemTabNote(I27TBOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }
 

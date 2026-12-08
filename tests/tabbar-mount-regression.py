@@ -19,6 +19,9 @@ assert 'if (NSThread.isMainThread) I27TBInstallHostHooks();' in INTG
 assert 'UIWindowDidBecomeVisibleNotification' not in INTG
 assert 'UISceneDidActivateNotification' not in INTG
 assert 'I27TBCanInstallHooks()' in HOST.split('void I27TBInstallHostHooks', 1)[1]
+assert 'NGInstallSnapshotHooks(cls);' in HOST and 'NGInstallLayerHooks();' in HOST
+assert 'NGSetMask' in HOST and 'NGRenderInContext' in HOST
+assert 'NGSystemTabWatchBarLayer' in HOST and 'NGSystemTabUnwatchBarLayer' in HOST
 for path in ['.github/workflows/build-roothide.yml', '.github/workflows/build-arm64-rootless.yml']:
     assert 'tests/tabbar-mount-regression.py' in (ROOT / path).read_text()
 print('PASS standalone-0.5 parity source gates (sync constructor hooks, mask reassert, no relinquish/noisy reloads)', flush=True)
@@ -47,7 +50,11 @@ S = S.replace('var layer = CALayer()', 'var layer = CALayer()\n    var gestureRe
 S = S.replace('class TheseusTabBar: UIView {', 'class UIGestureRecognizer { var isEnabled = true }\nclass TheseusView: UIView { var continuousUpdate = false; var pauseCount = 0; func pauseRendering() { pauseCount += 1 } }\nclass TheseusTabBar: TheseusView {\n    var cancelInteractionCount = 0\n    var healInteractionCount = 0\n    func ngCancelInteractionIfNeeded() { cancelInteractionCount += 1; ngHostIsInteracting = false }\n    func ngHealStuckInteraction() { healInteractionCount += 1 }')
 S = S.replace('enum State { case active, background }', 'enum State { case active, background }\n    var connectedScenes: [UIScene] = []\n    var windows: [UIWindow] = []')
 S = S.replace('func NGSystemTabIsCapturing() -> Bool { false }', 'var testCapturing = false\nvar testEnabled = true\nvar testDeferred = 0\nfunc I27TBIsEnabled() -> Bool { testEnabled }\nfunc I27TBDeferUntilCaptureEnds() { testDeferred += 1 }\nfunc NGSystemTabIsCapturing() -> Bool { testCapturing }')
-S = S.replace('func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) {}', 'var testNotes: [String] = []\nfunc NGSystemTabNote(_ reason: String, _ bar: UITabBar?) { testNotes.append(reason) }')
+S = S.replace('func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) {}', '''var testNotes: [String] = []
+var testWatchedBarLayers: [ObjectIdentifier: CALayer] = [:]
+func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) { testNotes.append(reason) }
+func NGSystemTabWatchBarLayer(_ bar: UITabBar, _ mask: CALayer) { testWatchedBarLayers[ObjectIdentifier(bar.layer)] = mask }
+func NGSystemTabUnwatchBarLayer(_ bar: UITabBar) { testWatchedBarLayers.removeValue(forKey: ObjectIdentifier(bar.layer)) }''')
 S = S.replace('class UIImage: NSObject { enum Mode { case alwaysTemplate }; func withRenderingMode(_ mode: Mode) -> UIImage { self } }', 'class UIImage: NSObject { var isVisiblyEmpty = false; enum Mode { case alwaysTemplate }; func withRenderingMode(_ mode: Mode) -> UIImage { self } }')
 S = S.replace('func NGSystemTabButtonImage(_ control: UIView) -> UIImage? { (control as? UIControl)?.nativeImage }', '''var testBarColumnIcons: [Int: UIImage] = [:]
 func NGSystemTabImageIsVisible(_ image: UIImage?) -> Bool { guard let image else { return false }; return !image.isVisiblyEmpty }

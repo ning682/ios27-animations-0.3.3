@@ -1669,30 +1669,6 @@ def patch_theseus_tabbar(s):
     )
     s = replace_once(
         s,
-        '''    private func apply(_ material: TheseusLensMaterial, activity: CGFloat, to config: inout TheseusConfiguration) {
-        material.apply(to: &config, isDark: isDarkAppearance, activity: activity)
-        if ngUseHostPosition { config.refraction.interiorSharpness = min(config.refraction.interiorSharpness, 0.82) }
-        config.lensChain = usesIOS26Look ? .tabLens26 : (config.lensChain == .tabLens26 ? TheseusConfiguration.LensChain() : config.lensChain)
-        config.nativeLens = usesIOS26Look
-            ? .tabLens(height: Self.iOS26LensSize.height, traits: UITraitCollection(userInterfaceStyle: isDarkAppearance ? .dark : .light))
-            : nil
-    }''',
-        '''    private func apply(_ material: TheseusLensMaterial, activity: CGFloat, to config: inout TheseusConfiguration) {
-        material.apply(to: &config, isDark: isDarkAppearance, activity: activity)
-        if ngUseHostPosition { config.refraction.interiorSharpness = min(config.refraction.interiorSharpness, 0.82) }
-        config.lensChain = usesIOS26Look ? .tabLens26 : (config.lensChain == .tabLens26 ? TheseusConfiguration.LensChain() : config.lensChain)
-        if ngUseHostPosition {
-            config.lensChain?.itemWarp = 0
-            config.lensChain?.itemLensing = 0
-        }
-        config.nativeLens = usesIOS26Look
-            ? .tabLens(height: Self.iOS26LensSize.height, traits: UITraitCollection(userInterfaceStyle: isDarkAppearance ? .dark : .light))
-            : nil
-    }''',
-        'TheseusTabBar zero hosted itemWarp/itemLensing',
-    )
-    s = replace_once(
-        s,
         '        lensActivityLink = DisplayLinkDriver.shared.add(framesPerSecond: .fps(60)) { [weak self] timestamp in',
         '        lensActivityLink = DisplayLinkDriver.shared.add(framesPerSecond: .max) { [weak self] timestamp in',
         'TheseusTabBar lensActivityLink max FPS',
@@ -1703,12 +1679,6 @@ def patch_theseus_tabbar(s):
         '        if ngUseHostPosition { theseusView?.setCaptureExcludedViews(exclusions) }\n'
         '        else if let bar = ngExcludedBar { theseusView?.setCaptureExcludedViews([bar]) }\n',
         'TheseusTabBar layoutSubviews exclusions',
-    )
-    s = replace_once(
-        s,
-        '                showsSelectedIcon: isSelected && !(ngUseHostPosition && isDragging),\n',
-        '                showsSelectedIcon: isSelected,\n',
-        'TheseusTabBar keep crisp selected icon on top',
     )
     s = replace_once(
         s,
@@ -1734,80 +1704,14 @@ def patch_theseus_tabbar(s):
     )
     s = replace_once(
         s,
-        '''        if ngUseHostPosition {
-            contentView.insertSubview(glassView, aboveSubview: selectionView)
-            contentView.bringSubviewToFront(glassView)
-        } else { container.addSubview(glassView) }
-        theseusView = glassView
-        applyAdaptiveOverride()
-        glassView.captureWillBegin = { [weak self] in
-            self?.showCaptureTint(true)
-        }
-        glassView.captureDidEnd = { [weak self] in
-            self?.showCaptureTint(false)
-        }
-        glassView.captureItemLayer = { [weak self] context, sourceView in
-            self?.drawLensItems(in: context, from: sourceView)
-        }''',
-        '''        if ngUseHostPosition {
-            if let itemsContainer = itemsContainerView, itemsContainer.superview === contentView {
-                contentView.insertSubview(glassView, belowSubview: itemsContainer)
-            } else {
-                contentView.insertSubview(glassView, aboveSubview: selectionView)
-            }
-        } else { container.addSubview(glassView) }
-        theseusView = glassView
-        applyAdaptiveOverride()
-        if !ngUseHostPosition {
-            glassView.captureWillBegin = { [weak self] in
-                self?.showCaptureTint(true)
-            }
-            glassView.captureDidEnd = { [weak self] in
-                self?.showCaptureTint(false)
-            }
-            glassView.captureItemLayer = { [weak self] context, sourceView in
-                self?.drawLensItems(in: context, from: sourceView)
-            }
-        }''',
-        'TheseusTabBar mount hosted lens below itemsContainerView and skip item capture',
-    )
-    s = replace_once(
-        s,
-        '''        if glassView.superview !== container {
-            glassView.removeFromSuperview()
-            if ngUseHostPosition {
-                contentView.insertSubview(glassView, aboveSubview: selectionView)
-                contentView.bringSubviewToFront(glassView)
-            } else { container.addSubview(glassView) }
-        }
-        if let sourceView = theseusSourceView, sourceView.bounds.width > 0, glassView.sourceView !== sourceView {
-            glassView.sourceView = sourceView
-        }
-        if ngUseHostPosition { contentView.bringSubviewToFront(glassView) }
+        '''        if ngUseHostPosition { contentView.bringSubviewToFront(glassView) }
         glassView.resumeRendering()''',
-        '''        if glassView.superview !== container {
-            glassView.removeFromSuperview()
-            if ngUseHostPosition {
-                if let itemsContainer = itemsContainerView, itemsContainer.superview === contentView {
-                    contentView.insertSubview(glassView, belowSubview: itemsContainer)
-                } else {
-                    contentView.insertSubview(glassView, aboveSubview: selectionView)
-                }
-            } else { container.addSubview(glassView) }
-        }
-        if let sourceView = theseusSourceView, sourceView.bounds.width > 0, glassView.sourceView !== sourceView {
-            glassView.sourceView = sourceView
-        }
-        if ngUseHostPosition {
-            if let itemsContainer = itemsContainerView, itemsContainer.superview === contentView {
-                contentView.insertSubview(glassView, belowSubview: itemsContainer)
-            } else {
-                contentView.insertSubview(glassView, aboveSubview: selectionView)
-            }
+        '''        if ngUseHostPosition {
+            contentView.bringSubviewToFront(glassView)
             glassView.ngInvalidateBackdropStrip()
         }
         glassView.resumeRendering()''',
-        'TheseusTabBar showTheseus z-order and fresh strip capture',
+        'TheseusTabBar showTheseus fresh strip capture',
     )
     s = replace_once(
         s,
@@ -1875,31 +1779,12 @@ def patch_theseus_tabbar(s):
     )
     s = replace_once(
         s,
-        '''    private func updateHoveredItem(lensCenterX: CGFloat) {
-        guard !ngUseHostPosition, isDragging, !itemViews.isEmpty else { return }
-        let hovered = findClosestItemIndex(to: CGPoint(x: lensCenterX, y: 0))
-        guard hovered != hoveredIndex else { return }
-        let isFirst = hoveredIndex < 0
-        hoveredIndex = hovered
-        if isFirst {
-            applyItemTints(selectedAt: -1, animated: true)
-        }
-    }''',
-        '''    private func updateHoveredItem(lensCenterX: CGFloat) {
-        guard isDragging, !itemViews.isEmpty else { return }
-        let hovered = findClosestItemIndex(to: CGPoint(x: lensCenterX, y: 0))
-        guard hovered != hoveredIndex else { return }
-        let isFirst = hoveredIndex < 0
-        hoveredIndex = hovered
-        if ngUseHostPosition {
-            applyItemTints(selectedAt: hovered, animated: false)
-            return
-        }
-        if isFirst {
-            applyItemTints(selectedAt: -1, animated: true)
-        }
-    }''',
-        'TheseusTabBar hosted hover tint without icon wobble',
+        '''    private func startLensStretch() {
+        let table = pressStretchTable''',
+        '''    private func startLensStretch() {
+        guard !ngUseHostPosition else { return }
+        let table = pressStretchTable''',
+        'TheseusTabBar disable hosted vertical stretch wobble',
     )
     s = replace_once(
         s,
@@ -1977,6 +1862,10 @@ def patch_theseus_tabbar(s):
         hasher.combine(UIAccessibility.isReduceTransparencyEnabled)
         hasher.combine(barShadowLayer.isHidden)
         hasher.combine(q(CGFloat(barShadowLayer.opacity), 100))
+        hasher.combine(selectedIndex)
+        hasher.combine(hoveredIndex)
+        hasher.combine(tintedSelection)
+        hasher.combine(items.count)
         hasher.combine(selectionView.isHidden)
         if !selectionView.isHidden {
             hasher.combine(q(selectionView.alpha, 100))

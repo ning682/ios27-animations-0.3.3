@@ -17,4 +17,6 @@ void I27TBSystemTabCaptureEnd(void);
 BOOL I27TBSystemTabIsCapturing(void);
 void I27TBSystemTabNote(NSString *reason, UITabBar * _Nullable bar);
 NSString * _Nullable I27TBTabResourceBundlePath(void);
+void I27TBSystemTabWatchBarLayer(UITabBar *bar, CALayer *mask);
+void I27TBSystemTabUnwatchBarLayer(UITabBar *bar);
 NS_ASSUME_NONNULL_END

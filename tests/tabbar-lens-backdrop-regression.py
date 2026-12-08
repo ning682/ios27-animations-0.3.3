@@ -57,12 +57,15 @@ assert 'if ngUseHostPosition { theseusView?.setCaptureExcludedViews(exclusions) 
 assert 'UIColor(white: dark ? 0.16 : 0.98, alpha: reduce ? 1.0 : 0.94)' in tabbar
 assert 'context.setBlendMode(.plusLighter)' in tabbar
 assert 'selectionView.layer.render(in: context)' in tabbar
-# Hosted anti-wobble gates: lens sits below itemsContainerView, zero hosted item warp/lensing, no hosted item capture.
-assert 'contentView.insertSubview(glassView, belowSubview: itemsContainer)' in tabbar
-assert 'contentView.bringSubviewToFront(glassView)' not in tabbar
-assert 'if !ngUseHostPosition {\n            glassView.captureWillBegin =' in tabbar
-assert 'config.lensChain?.itemWarp = 0' in tabbar
-assert 'config.lensChain?.itemLensing = 0' in tabbar
+# Hosted refraction + anti-wobble gates: lens sits above itemsContainerView with full item refraction,
+# while disabling hosted item-twin scaling, bar lift, and vertical press stretch wobble.
+assert 'contentView.bringSubviewToFront(glassView)' in tabbar
+assert 'glassView.captureItemLayer = { [weak self] context, sourceView in' in tabbar
+assert 'config.lensChain?.itemWarp = 0' not in tabbar
+assert 'config.lensChain?.itemLensing = 0' not in tabbar
+assert 'private func setLensItemProgress(_ progress: CGFloat) {\n        lensItemProgress = progress\n        guard !ngUseHostPosition else { return }' in tabbar
+assert 'private func startLensStretch() {\n        guard !ngUseHostPosition else { return }' in tabbar
+assert 'private func setBarLifted(_ lifted: Bool) {\n        guard !ngUseHostPosition else { return }' in tabbar
 # 120Hz ProMotion frame-rate gates
 assert 'UIScreen.main.maximumFramesPerSecond' in driver
 assert 'framesPerSecond: .max' in morph
