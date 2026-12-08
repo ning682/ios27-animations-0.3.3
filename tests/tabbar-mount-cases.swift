@@ -194,12 +194,15 @@ do {
     require(SystemTabsBridge.hasPresentedOverlay(f.bar), "hasPresentedOverlay stays true on mask reset")
     SystemTabsBridge.wakePresentation(f.bar)
     require(f.bar.layer.mask === expectedMask, "wakePresentation immediately restores nativeMask")
-    // Suspended bar still exposes overlay + exact bar-relative frame for snapshot hooks.
+    // Suspended bar still exposes overlay + exact bar-relative frame for snapshot/portal hooks,
+    // even if bar has already slid offscreen (-430) while glass stayed at its last on-screen x=14.
     SystemTabsBridge.suspend(f.bar)
+    f.bar.frame = CGRect(x: -430, y: 849, width: 430, height: 83)
+    f.bar.layer.frame = f.bar.frame
     require(SystemTabsBridge.overlayViewForBar(f.bar) === glass, "overlayViewForBar returns glass even while suspended")
     let rel = SystemTabsBridge.overlayFrameInBar(f.bar)
     require(abs(rel.minX - 14) < 0.5 && abs(rel.width - 402) < 0.5 && abs(rel.height - 63) < 0.5,
-            "overlayFrameInBar preserves exact capsule offset relative to bar")
+            "overlayFrameInBar preserves exact capsule offset relative to bar even when bar is offscreen")
     // Ancestor animation on parent prevents false offscreen hiding during interactive pop.
     f.bar.frame = CGRect(x: -430, y: 849, width: 430, height: 83)
     f.bar.layer.frame = f.bar.frame

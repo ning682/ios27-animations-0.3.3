@@ -35,13 +35,28 @@ static NSArray<UIView *> *NGValidatedControls(UITabBar *bar, NSMutableArray<UIVi
 static BOOL NGIsBaseBar(UITabBar *bar);
 static NSInteger NGFindWatchedLayerIndex(CALayer *layer);
 static void NGRemoveWatchedSlot(NSUInteger idx);
+static UITabBar *NGFindWatchedBarForLayer(CALayer *layer, BOOL *outIsExact);
+static UITabBar *NGFindWatchedBarForView(UIView *view, BOOL *outIsExact);
+static void NGRenderOverlayInContextUnlocked(UIView *overlay, CGRect frameInBar, CGContextRef ctx);
 static void NGRenderOverlayInContext(UIView *overlay, CGRect frameInBar, CGContextRef ctx);
 static UIImage *NGRenderOverlayImage(UIView *overlay, CGRect frameInBar, CGFloat pad, CGFloat scale);
+static UIView *NGMakeOverlaySnapshotView(UITabBar *bar, CGRect rect, BOOL afterUpdates);
+static void NGClearPortalOverlay(CALayer *portalLayer);
+static void NGApplyPortalOverlay(CALayer *portalLayer, UITabBar *bar);
+static void NGPortalSetSourceLayer(CALayer *portalLayer, SEL cmd, CALayer *sourceLayer);
+static void NGPortalViewSetSourceView(UIView *portalView, SEL cmd, UIView *sourceView);
+static id NGPortalViewInitWithSourceView(UIView *portalView, SEL cmd, UIView *sourceView);
 static UIView *NGSnapshotView(UITabBar *bar, SEL cmd, BOOL afterUpdates);
+static UIView *NGSnapshotViewZeroArg(UITabBar *bar, SEL cmd);
+static UIView *NGPrivateSnapshotView(UITabBar *bar, SEL cmd, BOOL afterUpdates);
 static UIView *NGResizableSnapshotView(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets);
+static UIView *NGPrivateResizableSnapshotView(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets);
+static UIView *NGLegacyResizableSnapshotView(UITabBar *bar, SEL cmd, CGRect rect, UIEdgeInsets capInsets);
 static BOOL NGDrawHierarchy(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates);
 static void NGSetMask(CALayer *layer, SEL cmd, CALayer *mask);
 static void NGRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx);
+static IMP NGFindSubclassOrigIMP(Class cls, SEL sel, IMP fallback);
+static void NGEnsureSubclassSnapshotHooks(Class cls);
 static void NGLayout(UITabBar *bar, SEL cmd);
 static void NGWindow(UITabBar *bar, SEL cmd);
 static void NGSelected(UITabBar *bar, SEL cmd, UITabBarItem *item);
@@ -56,6 +71,7 @@ static void NGInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsign
 static void NGInstallArg(Class cls, SEL sel, IMP replacement, IMP *original, const char *argEncoding);
 static void NGInstallSnapshotHooks(Class cls);
 static void NGInstallLayerHooks(void);
+static void NGInstallPortalHooks(void);
 static void NGInstallAll(void);
 
 static char I27TBResourceAnchor;
@@ -541,10 +557,61 @@ static void NGRemoveWatchedSlot(NSUInteger idx) {
     NGWatchedCount = last;
 }
 
+static char NGPortalOverlayLayerKey;
+static Class NGPortalLayerClass;
+
+static UITabBar *NGFindWatchedBarForLayer(CALayer *layer, BOOL *outIsExact) {
+    if (outIsExact) *outIsExact = NO;
+    if (!layer || NGWatchedCount == 0) return nil;
+    CALayer *cur = layer;
+    for (int hop = 0; cur && hop < 8; ++hop) {
+        NSInteger idx = NGFindWatchedLayerIndex(cur);
+        if (idx >= 0) {
+            UITabBar *bar = NGWatchedBars[idx];
+            CALayer *expected = NGWatchedMasks[idx];
+            if (!bar || !expected || bar.layer != cur) {
+                NGRemoveWatchedSlot((NSUInteger)idx);
+                return nil;
+            }
+            if (outIsExact) *outIsExact = (hop == 0);
+            return bar;
+        }
+        cur = cur.superlayer;
+    }
+    return nil;
+}
+
+static UITabBar *NGFindWatchedBarForView(UIView *view, BOOL *outIsExact) {
+    if (outIsExact) *outIsExact = NO;
+    if (!view || NGWatchedCount == 0) return nil;
+    UIView *cur = view;
+    for (int hop = 0; cur && hop < 8; ++hop) {
+        if ([cur isKindOfClass:UITabBar.class]) {
+            NSInteger idx = NGFindWatchedLayerIndex(cur.layer);
+            if (idx >= 0) {
+                UITabBar *bar = NGWatchedBars[idx];
+                CALayer *expected = NGWatchedMasks[idx];
+                if (!bar || !expected || bar != cur) {
+                    NGRemoveWatchedSlot((NSUInteger)idx);
+                    return nil;
+                }
+                if (outIsExact) *outIsExact = (hop == 0);
+                return bar;
+            }
+        }
+        cur = cur.superview;
+    }
+    return nil;
+}
+
 void NGSystemTabWatchBarLayer(UITabBar *bar, CALayer *mask) {
     if (!NSThread.isMainThread || !bar || !mask) return;
     CALayer *layer = bar.layer;
     if (!layer) return;
+    Class barCls = object_getClass(bar);
+    if (barCls && barCls != UITabBar.class) {
+        NGEnsureSubclassSnapshotHooks(barCls);
+    }
     void *ptr = (__bridge void *)layer;
     for (NSUInteger i = 0; i < NGWatchedCount; ) {
         UITabBar *existingBar = NGWatchedBars[i];
@@ -582,9 +649,8 @@ void NGSystemTabUnwatchBarLayer(UITabBar *bar) {
     }
 }
 
-static void NGRenderOverlayInContext(UIView *overlay, CGRect frameInBar, CGContextRef ctx) {
-    if (!overlay || !ctx || NGInOverlayRender || CGRectIsEmpty(frameInBar)) return;
-    NGInOverlayRender = YES;
+static void NGRenderOverlayInContextUnlocked(UIView *overlay, CGRect frameInBar, CGContextRef ctx) {
+    if (!overlay || !ctx || CGRectIsEmpty(frameInBar)) return;
     BOOL wasHidden = overlay.hidden;
     CGFloat oldAlpha = overlay.alpha;
     BOOL needRestore = wasHidden || oldAlpha <= 0.01;
@@ -609,10 +675,24 @@ static void NGRenderOverlayInContext(UIView *overlay, CGRect frameInBar, CGConte
         CGFloat radius = MIN(bounds.size.width, bounds.size.height) * 0.5;
         CGPathRef pill = CGPathCreateWithRoundedRect(bounds, radius, radius, NULL);
         if (pill) {
+            CGContextSaveGState(ctx);
+            CGContextSetShadowWithColor(
+                ctx,
+                CGSizeMake(0.0, 4.0),
+                dark ? 12.0 : 10.0,
+                [UIColor colorWithWhite:0.0 alpha:(dark ? 0.30 : 0.09)].CGColor
+            );
             CGContextAddPath(ctx, pill);
-            CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:(dark ? 0.16 : 0.98)
-                                                                  alpha:(reduce ? 1.0 : 0.94)].CGColor);
+            CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:(dark ? 0.14 : 0.98)
+                                                                  alpha:(reduce ? 1.0 : (dark ? 0.92 : 0.94))].CGColor);
             CGContextFillPath(ctx);
+            CGContextRestoreGState(ctx);
+
+            CGContextAddPath(ctx, pill);
+            CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:(dark ? 1.0 : 0.0)
+                                                                    alpha:(dark ? 0.14 : 0.06)].CGColor);
+            CGContextSetLineWidth(ctx, 0.5);
+            CGContextStrokePath(ctx);
             CGPathRelease(pill);
         }
         [overlay.layer renderInContext:ctx];
@@ -625,6 +705,12 @@ static void NGRenderOverlayInContext(UIView *overlay, CGRect frameInBar, CGConte
         overlay.alpha = oldAlpha;
         [CATransaction commit];
     }
+}
+
+static void NGRenderOverlayInContext(UIView *overlay, CGRect frameInBar, CGContextRef ctx) {
+    if (!overlay || !ctx || NGInOverlayRender || CGRectIsEmpty(frameInBar)) return;
+    NGInOverlayRender = YES;
+    NGRenderOverlayInContextUnlocked(overlay, frameInBar, ctx);
     NGInOverlayRender = NO;
 }
 
@@ -642,83 +728,259 @@ static UIImage *NGRenderOverlayImage(UIView *overlay, CGRect frameInBar, CGFloat
     }];
 }
 
+static UIView *NGMakeOverlaySnapshotView(UITabBar *bar, CGRect rect, BOOL afterUpdates) {
+    UIView *overlay = [NGSystemTabsBridge overlayViewForBar:bar];
+    CGRect frameInBar = [NGSystemTabsBridge overlayFrameInBar:bar];
+    if (!overlay || CGRectIsEmpty(frameInBar) || CGRectIsEmpty(rect)) return nil;
+    NGInOverlaySnapshot = YES;
+    CGRect shifted = CGRectOffset(frameInBar, -rect.origin.x, -rect.origin.y);
+    UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, rect.size.width, rect.size.height)];
+    wrap.backgroundColor = UIColor.clearColor;
+    wrap.opaque = NO;
+    wrap.clipsToBounds = NO;
+    wrap.userInteractionEnabled = NO;
+    UIView *snap = nil;
+    if (afterUpdates && !overlay.hidden && overlay.window != nil && overlay.alpha > 0.01 && !CGRectIsEmpty(overlay.bounds)) {
+        snap = [overlay snapshotViewAfterScreenUpdates:YES];
+    }
+    if (snap) {
+        snap.frame = shifted;
+        [wrap addSubview:snap];
+    } else {
+        CGFloat pad = 12.0;
+        CGFloat scale = bar.traitCollection.displayScale;
+        if (!isfinite(scale) || scale <= 0) scale = bar.window.screen.scale ?: UIScreen.mainScreen.scale;
+        UIImage *img = NGRenderOverlayImage(overlay, shifted, pad, scale);
+        if (img) {
+            UIImageView *iv = [[UIImageView alloc] initWithImage:img];
+            iv.frame = CGRectInset(shifted, -pad, -pad);
+            [wrap addSubview:iv];
+        }
+    }
+    NGInOverlaySnapshot = NO;
+    NGSystemTabNote(@"snapshot-bar-intercepted", bar);
+    return wrap;
+}
+
+static void NGClearPortalOverlay(CALayer *portalLayer) {
+    if (!portalLayer) return;
+    CALayer *existing = objc_getAssociatedObject(portalLayer, &NGPortalOverlayLayerKey);
+    if (existing) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [existing removeFromSuperlayer];
+        [CATransaction commit];
+        objc_setAssociatedObject(portalLayer, &NGPortalOverlayLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void NGApplyPortalOverlay(CALayer *portalLayer, UITabBar *bar) {
+    if (!portalLayer || !bar) return;
+    UIView *overlay = [NGSystemTabsBridge overlayViewForBar:bar];
+    CGRect frameInBar = [NGSystemTabsBridge overlayFrameInBar:bar];
+    if (!overlay || CGRectIsEmpty(frameInBar)) {
+        NGClearPortalOverlay(portalLayer);
+        return;
+    }
+    CGFloat pad = 12.0;
+    CGFloat scale = bar.traitCollection.displayScale;
+    if (!isfinite(scale) || scale <= 0) scale = bar.window.screen.scale ?: UIScreen.mainScreen.scale;
+    UIImage *img = NGRenderOverlayImage(overlay, frameInBar, pad, scale);
+    if (!img || !img.CGImage) {
+        NGClearPortalOverlay(portalLayer);
+        return;
+    }
+    CALayer *layer = objc_getAssociatedObject(portalLayer, &NGPortalOverlayLayerKey);
+    if (!layer) {
+        layer = [CALayer layer];
+        layer.contentsGravity = kCAGravityResize;
+        objc_setAssociatedObject(portalLayer, &NGPortalOverlayLayerKey, layer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.contents = (__bridge id)img.CGImage;
+    layer.contentsScale = img.scale > 0 ? img.scale : scale;
+    layer.frame = CGRectInset(frameInBar, -pad, -pad);
+    layer.hidden = NO;
+    layer.opacity = 1.0;
+    if (layer.superlayer != portalLayer) {
+        [layer removeFromSuperlayer];
+        [portalLayer addSublayer:layer];
+    }
+    [CATransaction commit];
+}
+
 static UIView *(*NGOrigSnapshotView)(UITabBar *, SEL, BOOL);
+static UIView *(*NGOrigSnapshotViewZeroArg)(UITabBar *, SEL);
+static UIView *(*NGOrigPrivateSnapshotView)(UITabBar *, SEL, BOOL);
 static UIView *(*NGOrigResizableSnapshotView)(UITabBar *, SEL, CGRect, BOOL, UIEdgeInsets);
+static UIView *(*NGOrigPrivateResizableSnapshotView)(UITabBar *, SEL, CGRect, BOOL, UIEdgeInsets);
+static UIView *(*NGOrigLegacyResizableSnapshotView)(UITabBar *, SEL, CGRect, UIEdgeInsets);
 static BOOL (*NGOrigDrawHierarchy)(UITabBar *, SEL, CGRect, BOOL);
 static void (*NGOrigSetMask)(CALayer *, SEL, CALayer *);
 static void (*NGOrigRenderInContext)(CALayer *, SEL, CGContextRef);
+static void (*NGOrigPortalSetSourceLayer)(CALayer *, SEL, CALayer *);
+static void (*NGOrigPortalViewSetSourceView)(UIView *, SEL, UIView *);
+static id (*NGOrigPortalViewInitWithSourceView)(UIView *, SEL, UIView *);
+
+#define NG_MAX_SUBCLASS_SNAP_HOOKS 32
+typedef struct {
+    Class cls;
+    SEL sel;
+    IMP orig;
+} NGSubclassSnapEntry;
+static NGSubclassSnapEntry NGSubclassSnapHooks[NG_MAX_SUBCLASS_SNAP_HOOKS];
+static NSUInteger NGSubclassSnapHookCount;
+static Class NGCheckedSubclasses[8];
+static NSUInteger NGCheckedSubclassCount;
+static BOOL NGInSnapshotFallback;
+
+static IMP NGFindSubclassOrigIMP(Class cls, SEL sel, IMP fallback) {
+    if (NGInSnapshotFallback) return fallback;
+    for (NSUInteger i = 0; i < NGSubclassSnapHookCount; ++i) {
+        if (NGSubclassSnapHooks[i].cls == cls && NGSubclassSnapHooks[i].sel == sel) {
+            return NGSubclassSnapHooks[i].orig;
+        }
+    }
+    return fallback;
+}
+
+static void NGPortalSetSourceLayer(CALayer *portalLayer, SEL cmd, CALayer *sourceLayer) {
+    if (NSThread.isMainThread && NGWatchedCount > 0 && I27TBIsEnabled() && !NGSystemTabIsCapturing() && sourceLayer) {
+        BOOL exact = NO;
+        UITabBar *bar = NGFindWatchedBarForLayer(sourceLayer, &exact);
+        if (bar && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+            NGOrigPortalSetSourceLayer(portalLayer, cmd, nil);
+            if (exact) NGApplyPortalOverlay(portalLayer, bar);
+            else NGClearPortalOverlay(portalLayer);
+            NGSystemTabNote(@"portal-layer-intercepted", bar);
+            return;
+        }
+    }
+    if (NSThread.isMainThread) NGClearPortalOverlay(portalLayer);
+    NGOrigPortalSetSourceLayer(portalLayer, cmd, sourceLayer);
+}
+
+static void NGPortalViewSetSourceView(UIView *portalView, SEL cmd, UIView *sourceView) {
+    NGOrigPortalViewSetSourceView(portalView, cmd, sourceView);
+    if (!NSThread.isMainThread || NGWatchedCount == 0 || !I27TBIsEnabled() || NGSystemTabIsCapturing()) return;
+    if (!sourceView) {
+        NGClearPortalOverlay(portalView.layer);
+        return;
+    }
+    BOOL exact = NO;
+    UITabBar *bar = NGFindWatchedBarForView(sourceView, &exact);
+    if (bar && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+        CALayer *layer = portalView.layer;
+        if (NGOrigPortalSetSourceLayer && NGPortalLayerClass && [layer isKindOfClass:NGPortalLayerClass]) {
+            NGOrigPortalSetSourceLayer(layer, @selector(setSourceLayer:), nil);
+        }
+        if (exact) NGApplyPortalOverlay(layer, bar);
+        else NGClearPortalOverlay(layer);
+        NGSystemTabNote(@"portal-view-intercepted", bar);
+    }
+}
+
+static id NGPortalViewInitWithSourceView(UIView *portalView, SEL cmd, UIView *sourceView) {
+    UIView *res = NGOrigPortalViewInitWithSourceView(portalView, cmd, sourceView);
+    if (res && NSThread.isMainThread && NGWatchedCount > 0 && I27TBIsEnabled() && !NGSystemTabIsCapturing() && sourceView) {
+        BOOL exact = NO;
+        UITabBar *bar = NGFindWatchedBarForView(sourceView, &exact);
+        if (bar && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+            CALayer *layer = res.layer;
+            if (NGOrigPortalSetSourceLayer && NGPortalLayerClass && [layer isKindOfClass:NGPortalLayerClass]) {
+                NGOrigPortalSetSourceLayer(layer, @selector(setSourceLayer:), nil);
+            }
+            if (exact) NGApplyPortalOverlay(layer, bar);
+            else NGClearPortalOverlay(layer);
+            NGSystemTabNote(@"portal-view-intercepted", bar);
+        }
+    }
+    return res;
+}
 
 static UIView *NGSnapshotView(UITabBar *bar, SEL cmd, BOOL afterUpdates) {
     if (!NGInOverlaySnapshot && NGIsBaseBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
-        UIView *overlay = [NGSystemTabsBridge overlayViewForBar:bar];
-        CGRect frameInBar = [NGSystemTabsBridge overlayFrameInBar:bar];
-        if (overlay && !CGRectIsEmpty(frameInBar) && !CGRectIsEmpty(bar.bounds)) {
-            NGInOverlaySnapshot = YES;
-            UIView *wrap = [[UIView alloc] initWithFrame:bar.bounds];
-            wrap.backgroundColor = UIColor.clearColor;
-            wrap.opaque = NO;
-            wrap.clipsToBounds = NO;
-            wrap.userInteractionEnabled = NO;
-            UIView *snap = nil;
-            if (!overlay.hidden && overlay.window != nil && overlay.alpha > 0.01 && !CGRectIsEmpty(overlay.bounds)) {
-                snap = [overlay snapshotViewAfterScreenUpdates:afterUpdates];
-            }
-            if (snap) {
-                snap.frame = frameInBar;
-                [wrap addSubview:snap];
-            } else {
-                CGFloat pad = 12.0;
-                CGFloat scale = bar.traitCollection.displayScale;
-                if (!isfinite(scale) || scale <= 0) scale = bar.window.screen.scale ?: UIScreen.mainScreen.scale;
-                UIImage *img = NGRenderOverlayImage(overlay, frameInBar, pad, scale);
-                if (img) {
-                    UIImageView *iv = [[UIImageView alloc] initWithImage:img];
-                    iv.frame = CGRectInset(frameInBar, -pad, -pad);
-                    [wrap addSubview:iv];
-                }
-            }
-            NGInOverlaySnapshot = NO;
-            return wrap;
-        }
+        UIView *wrap = NGMakeOverlaySnapshotView(bar, bar.bounds, afterUpdates);
+        if (wrap) return wrap;
     }
-    return NGOrigSnapshotView(bar, cmd, afterUpdates);
+    UIView *(*orig)(UITabBar *, SEL, BOOL) =
+        (UIView *(*)(UITabBar *, SEL, BOOL))NGFindSubclassOrigIMP(object_getClass(bar), cmd, (IMP)NGOrigSnapshotView);
+    BOOL prev = NGInSnapshotFallback;
+    NGInSnapshotFallback = YES;
+    UIView *res = orig(bar, cmd, afterUpdates);
+    NGInSnapshotFallback = prev;
+    return res;
+}
+
+static UIView *NGSnapshotViewZeroArg(UITabBar *bar, SEL cmd) {
+    if (!NGInOverlaySnapshot && NGIsBaseBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+        UIView *wrap = NGMakeOverlaySnapshotView(bar, bar.bounds, NO);
+        if (wrap) return wrap;
+    }
+    UIView *(*orig)(UITabBar *, SEL) =
+        (UIView *(*)(UITabBar *, SEL))NGFindSubclassOrigIMP(object_getClass(bar), cmd, (IMP)NGOrigSnapshotViewZeroArg);
+    BOOL prev = NGInSnapshotFallback;
+    NGInSnapshotFallback = YES;
+    UIView *res = orig(bar, cmd);
+    NGInSnapshotFallback = prev;
+    return res;
+}
+
+static UIView *NGPrivateSnapshotView(UITabBar *bar, SEL cmd, BOOL afterUpdates) {
+    if (!NGInOverlaySnapshot && NGIsBaseBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+        UIView *wrap = NGMakeOverlaySnapshotView(bar, bar.bounds, afterUpdates);
+        if (wrap) return wrap;
+    }
+    UIView *(*orig)(UITabBar *, SEL, BOOL) =
+        (UIView *(*)(UITabBar *, SEL, BOOL))NGFindSubclassOrigIMP(object_getClass(bar), cmd, (IMP)NGOrigPrivateSnapshotView);
+    BOOL prev = NGInSnapshotFallback;
+    NGInSnapshotFallback = YES;
+    UIView *res = orig(bar, cmd, afterUpdates);
+    NGInSnapshotFallback = prev;
+    return res;
 }
 
 static UIView *NGResizableSnapshotView(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets) {
     if (!NGInOverlaySnapshot && NGIsBaseBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
-        UIView *overlay = [NGSystemTabsBridge overlayViewForBar:bar];
-        CGRect frameInBar = [NGSystemTabsBridge overlayFrameInBar:bar];
-        if (overlay && !CGRectIsEmpty(frameInBar) && !CGRectIsEmpty(rect)) {
-            NGInOverlaySnapshot = YES;
-            CGRect shifted = CGRectOffset(frameInBar, -rect.origin.x, -rect.origin.y);
-            UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, rect.size.width, rect.size.height)];
-            wrap.backgroundColor = UIColor.clearColor;
-            wrap.opaque = NO;
-            wrap.clipsToBounds = NO;
-            wrap.userInteractionEnabled = NO;
-            UIView *snap = nil;
-            if (!overlay.hidden && overlay.window != nil && overlay.alpha > 0.01 && !CGRectIsEmpty(overlay.bounds)) {
-                snap = [overlay snapshotViewAfterScreenUpdates:afterUpdates];
-            }
-            if (snap) {
-                snap.frame = shifted;
-                [wrap addSubview:snap];
-            } else {
-                CGFloat pad = 12.0;
-                CGFloat scale = bar.traitCollection.displayScale;
-                if (!isfinite(scale) || scale <= 0) scale = bar.window.screen.scale ?: UIScreen.mainScreen.scale;
-                UIImage *img = NGRenderOverlayImage(overlay, shifted, pad, scale);
-                if (img) {
-                    UIImageView *iv = [[UIImageView alloc] initWithImage:img];
-                    iv.frame = CGRectInset(shifted, -pad, -pad);
-                    [wrap addSubview:iv];
-                }
-            }
-            NGInOverlaySnapshot = NO;
-            return wrap;
-        }
+        UIView *wrap = NGMakeOverlaySnapshotView(bar, rect, afterUpdates);
+        if (wrap) return wrap;
     }
-    return NGOrigResizableSnapshotView(bar, cmd, rect, afterUpdates, capInsets);
+    UIView *(*orig)(UITabBar *, SEL, CGRect, BOOL, UIEdgeInsets) =
+        (UIView *(*)(UITabBar *, SEL, CGRect, BOOL, UIEdgeInsets))NGFindSubclassOrigIMP(object_getClass(bar), cmd, (IMP)NGOrigResizableSnapshotView);
+    BOOL prev = NGInSnapshotFallback;
+    NGInSnapshotFallback = YES;
+    UIView *res = orig(bar, cmd, rect, afterUpdates, capInsets);
+    NGInSnapshotFallback = prev;
+    return res;
+}
+
+static UIView *NGPrivateResizableSnapshotView(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets) {
+    if (!NGInOverlaySnapshot && NGIsBaseBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+        UIView *wrap = NGMakeOverlaySnapshotView(bar, rect, afterUpdates);
+        if (wrap) return wrap;
+    }
+    UIView *(*orig)(UITabBar *, SEL, CGRect, BOOL, UIEdgeInsets) =
+        (UIView *(*)(UITabBar *, SEL, CGRect, BOOL, UIEdgeInsets))NGFindSubclassOrigIMP(object_getClass(bar), cmd, (IMP)NGOrigPrivateResizableSnapshotView);
+    BOOL prev = NGInSnapshotFallback;
+    NGInSnapshotFallback = YES;
+    UIView *res = orig(bar, cmd, rect, afterUpdates, capInsets);
+    NGInSnapshotFallback = prev;
+    return res;
+}
+
+static UIView *NGLegacyResizableSnapshotView(UITabBar *bar, SEL cmd, CGRect rect, UIEdgeInsets capInsets) {
+    if (!NGInOverlaySnapshot && NGIsBaseBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+        UIView *wrap = NGMakeOverlaySnapshotView(bar, rect, NO);
+        if (wrap) return wrap;
+    }
+    UIView *(*orig)(UITabBar *, SEL, CGRect, UIEdgeInsets) =
+        (UIView *(*)(UITabBar *, SEL, CGRect, UIEdgeInsets))NGFindSubclassOrigIMP(object_getClass(bar), cmd, (IMP)NGOrigLegacyResizableSnapshotView);
+    BOOL prev = NGInSnapshotFallback;
+    NGInSnapshotFallback = YES;
+    UIView *res = orig(bar, cmd, rect, capInsets);
+    NGInSnapshotFallback = prev;
+    return res;
 }
 
 static BOOL NGDrawHierarchy(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates) {
@@ -736,8 +998,8 @@ static BOOL NGDrawHierarchy(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdat
                                        frameInBar.size.width * sx,
                                        frameInBar.size.height * sy);
             BOOL ok = NO;
-            if (!overlay.hidden && overlay.window != nil && overlay.alpha > 0.01 && !CGRectIsEmpty(overlay.bounds)) {
-                ok = [overlay drawViewHierarchyInRect:mapped afterScreenUpdates:afterUpdates];
+            if (afterUpdates && !overlay.hidden && overlay.window != nil && overlay.alpha > 0.01 && !CGRectIsEmpty(overlay.bounds)) {
+                ok = [overlay drawViewHierarchyInRect:mapped afterScreenUpdates:YES];
             } else {
                 CGContextRef ctx = UIGraphicsGetCurrentContext();
                 if (ctx) {
@@ -746,10 +1008,19 @@ static BOOL NGDrawHierarchy(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdat
                 }
             }
             NGInOverlaySnapshot = NO;
-            if (ok) return YES;
+            if (ok) {
+                NGSystemTabNote(@"snapshot-bar-intercepted", bar);
+                return YES;
+            }
         }
     }
-    return NGOrigDrawHierarchy(bar, cmd, rect, afterUpdates);
+    BOOL (*orig)(UITabBar *, SEL, CGRect, BOOL) =
+        (BOOL (*)(UITabBar *, SEL, CGRect, BOOL))NGFindSubclassOrigIMP(object_getClass(bar), cmd, (IMP)NGOrigDrawHierarchy);
+    BOOL prev = NGInSnapshotFallback;
+    NGInSnapshotFallback = YES;
+    BOOL res = orig(bar, cmd, rect, afterUpdates);
+    NGInSnapshotFallback = prev;
+    return res;
 }
 
 static void NGSetMask(CALayer *layer, SEL cmd, CALayer *mask) {
@@ -762,6 +1033,7 @@ static void NGSetMask(CALayer *layer, SEL cmd, CALayer *mask) {
                 NGRemoveWatchedSlot((NSUInteger)idx);
             } else if (mask != expected) {
                 NGOrigSetMask(layer, cmd, expected);
+                NGSystemTabNote(@"mask-reset-blocked", bar);
                 return;
             }
         }
@@ -772,23 +1044,131 @@ static void NGSetMask(CALayer *layer, SEL cmd, CALayer *mask) {
 static void NGRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx) {
     if (NSThread.isMainThread && NGWatchedCount > 0 && !NGInOverlayRender &&
         !NGSystemTabIsCapturing() && I27TBIsEnabled()) {
-        NSInteger idx = NGFindWatchedLayerIndex(layer);
-        if (idx >= 0) {
-            UITabBar *bar = NGWatchedBars[idx];
-            CALayer *expected = NGWatchedMasks[idx];
-            if (!bar || !expected || bar.layer != layer) {
-                NGRemoveWatchedSlot((NSUInteger)idx);
-            } else if ([NGSystemTabsBridge hasPresentedOverlay:bar]) {
-                UIView *overlay = [NGSystemTabsBridge overlayViewForBar:bar];
+        BOOL exact = NO;
+        UITabBar *directBar = NGFindWatchedBarForLayer(layer, &exact);
+        if (directBar && [NGSystemTabsBridge hasPresentedOverlay:directBar]) {
+            if (!exact) return;
+            UIView *overlay = [NGSystemTabsBridge overlayViewForBar:directBar];
+            CGRect frameInBar = [NGSystemTabsBridge overlayFrameInBar:directBar];
+            if (overlay && !CGRectIsEmpty(frameInBar)) {
+                NGRenderOverlayInContext(overlay, frameInBar, ctx);
+                NGSystemTabNote(@"render-bar-intercepted", directBar);
+                return;
+            }
+        }
+
+        UITabBar *matchedBars[NG_MAX_WATCHED_BARS];
+        UIView *matchedOverlays[NG_MAX_WATCHED_BARS];
+        BOOL savedBarHidden[NG_MAX_WATCHED_BARS];
+        BOOL savedOverlayHidden[NG_MAX_WATCHED_BARS];
+        NSUInteger matchCount = 0;
+
+        for (NSUInteger i = 0; i < NGWatchedCount; ) {
+            UITabBar *bar = NGWatchedBars[i];
+            CALayer *expected = NGWatchedMasks[i];
+            if (!bar || !expected || (__bridge void *)bar.layer != NGWatchedLayerPtrs[i]) {
+                NGRemoveWatchedSlot(i);
+                continue;
+            }
+            if ([NGSystemTabsBridge hasPresentedOverlay:bar]) {
+                CALayer *ancestor = bar.layer.superlayer;
+                BOOL isAncestor = NO;
+                for (int hop = 0; ancestor && hop < 10; ++hop) {
+                    if (ancestor == layer) {
+                        isAncestor = YES;
+                        break;
+                    }
+                    ancestor = ancestor.superlayer;
+                }
+                if (isAncestor && matchCount < NG_MAX_WATCHED_BARS) {
+                    matchedBars[matchCount] = bar;
+                    matchedOverlays[matchCount] = [NGSystemTabsBridge overlayViewForBar:bar];
+                    savedBarHidden[matchCount] = bar.layer.hidden;
+                    savedOverlayHidden[matchCount] = matchedOverlays[matchCount] ? matchedOverlays[matchCount].layer.hidden : YES;
+                    matchCount++;
+                }
+            }
+            ++i;
+        }
+
+        if (matchCount > 0) {
+            NGInOverlayRender = YES;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            for (NSUInteger k = 0; k < matchCount; ++k) {
+                matchedBars[k].layer.hidden = YES;
+                if (matchedOverlays[k]) matchedOverlays[k].layer.hidden = YES;
+            }
+            [CATransaction commit];
+
+            NGOrigRenderInContext(layer, cmd, ctx);
+
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            for (NSUInteger k = 0; k < matchCount; ++k) {
+                matchedBars[k].layer.hidden = savedBarHidden[k];
+                if (matchedOverlays[k]) matchedOverlays[k].layer.hidden = savedOverlayHidden[k];
+            }
+            [CATransaction commit];
+
+            for (NSUInteger k = 0; k < matchCount; ++k) {
+                UITabBar *bar = matchedBars[k];
+                UIView *overlay = matchedOverlays[k];
+                if (!overlay || savedBarHidden[k] || bar.alpha <= 0.01) continue;
                 CGRect frameInBar = [NGSystemTabsBridge overlayFrameInBar:bar];
-                if (overlay && !CGRectIsEmpty(frameInBar)) {
-                    NGRenderOverlayInContext(overlay, frameInBar, ctx);
-                    return;
+                if (CGRectIsEmpty(frameInBar)) continue;
+                CGRect rectInLayer = [layer convertRect:frameInBar fromLayer:bar.layer];
+                if (!CGRectIsEmpty(rectInLayer)) {
+                    NGRenderOverlayInContextUnlocked(overlay, rectInLayer, ctx);
+                    NGSystemTabNote(@"render-ancestor-intercepted", bar);
+                }
+            }
+            NGInOverlayRender = NO;
+            return;
+        }
+    }
+    NGOrigRenderInContext(layer, cmd, ctx);
+}
+
+static void NGEnsureSubclassSnapshotHooks(Class cls) {
+    if (!cls || cls == UITabBar.class) return;
+    for (NSUInteger i = 0; i < NGCheckedSubclassCount; ++i) {
+        if (NGCheckedSubclasses[i] == cls) return;
+    }
+    if (NGCheckedSubclassCount < 8) {
+        NGCheckedSubclasses[NGCheckedSubclassCount++] = cls;
+    }
+    struct {
+        SEL sel;
+        IMP repl;
+        IMP baseOrig;
+    } specs[] = {
+        { @selector(snapshotViewAfterScreenUpdates:), (IMP)NGSnapshotView, (IMP)NGOrigSnapshotView },
+        { NSSelectorFromString(@"snapshotView"), (IMP)NGSnapshotViewZeroArg, (IMP)NGOrigSnapshotViewZeroArg },
+        { NSSelectorFromString(@"_snapshotViewAfterScreenUpdates:"), (IMP)NGPrivateSnapshotView, (IMP)NGOrigPrivateSnapshotView },
+        { @selector(resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:), (IMP)NGResizableSnapshotView, (IMP)NGOrigResizableSnapshotView },
+        { NSSelectorFromString(@"_resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:"), (IMP)NGPrivateResizableSnapshotView, (IMP)NGOrigPrivateResizableSnapshotView },
+        { NSSelectorFromString(@"resizableSnapshotFromRect:withCapInsets:"), (IMP)NGLegacyResizableSnapshotView, (IMP)NGOrigLegacyResizableSnapshotView },
+        { @selector(drawViewHierarchyInRect:afterScreenUpdates:), (IMP)NGDrawHierarchy, (IMP)NGOrigDrawHierarchy },
+    };
+    unsigned int count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    if (!methods) return;
+    for (unsigned int mIdx = 0; mIdx < count; ++mIdx) {
+        SEL mSel = method_getName(methods[mIdx]);
+        for (size_t sIdx = 0; sIdx < sizeof(specs) / sizeof(specs[0]); ++sIdx) {
+            if (specs[sIdx].sel && specs[sIdx].baseOrig && mSel == specs[sIdx].sel) {
+                IMP cur = method_getImplementation(methods[mIdx]);
+                if (cur && cur != specs[sIdx].repl && NGSubclassSnapHookCount < NG_MAX_SUBCLASS_SNAP_HOOKS) {
+                    NGSubclassSnapHooks[NGSubclassSnapHookCount].cls = cls;
+                    NGSubclassSnapHooks[NGSubclassSnapHookCount].sel = mSel;
+                    NGSubclassSnapHooks[NGSubclassSnapHookCount].orig = method_setImplementation(methods[mIdx], specs[sIdx].repl);
+                    NGSubclassSnapHookCount++;
                 }
             }
         }
     }
-    NGOrigRenderInContext(layer, cmd, ctx);
+    free(methods);
 }
 
 static void (*NGOrigLayout)(UITabBar *, SEL);
@@ -958,6 +1338,81 @@ static void NGInstallSnapshotHooks(Class cls) {
             }
         }
     }
+    if (!NGOrigSnapshotViewZeroArg) {
+        SEL sel = NSSelectorFromString(@"snapshotView");
+        Method m = sel ? class_getInstanceMethod(cls, sel) : NULL;
+        if (m && method_getNumberOfArguments(m) == 2) {
+            char ret[8] = {0};
+            method_getReturnType(m, ret, sizeof(ret));
+            if (ret[0] == '@') {
+                IMP orig = method_getImplementation(m);
+                if (orig && orig != (IMP)NGSnapshotViewZeroArg) {
+                    NGOrigSnapshotViewZeroArg = (UIView *(*)(UITabBar *, SEL))orig;
+                    if (!class_addMethod(cls, sel, (IMP)NGSnapshotViewZeroArg, method_getTypeEncoding(m))) {
+                        NGOrigSnapshotViewZeroArg = (UIView *(*)(UITabBar *, SEL))method_setImplementation(m, (IMP)NGSnapshotViewZeroArg);
+                    }
+                }
+            }
+        }
+    }
+    if (!NGOrigPrivateSnapshotView) {
+        SEL sel = NSSelectorFromString(@"_snapshotViewAfterScreenUpdates:");
+        Method m = sel ? class_getInstanceMethod(cls, sel) : NULL;
+        if (m && method_getNumberOfArguments(m) == 3) {
+            char ret[8] = {0}, arg[16] = {0};
+            method_getReturnType(m, ret, sizeof(ret));
+            method_getArgumentType(m, 2, arg, sizeof(arg));
+            if (ret[0] == '@' && strcmp(arg, @encode(BOOL)) == 0) {
+                IMP orig = method_getImplementation(m);
+                if (orig && orig != (IMP)NGPrivateSnapshotView) {
+                    NGOrigPrivateSnapshotView = (UIView *(*)(UITabBar *, SEL, BOOL))orig;
+                    if (!class_addMethod(cls, sel, (IMP)NGPrivateSnapshotView, method_getTypeEncoding(m))) {
+                        NGOrigPrivateSnapshotView = (UIView *(*)(UITabBar *, SEL, BOOL))method_setImplementation(m, (IMP)NGPrivateSnapshotView);
+                    }
+                }
+            }
+        }
+    }
+    if (!NGOrigPrivateResizableSnapshotView) {
+        SEL sel = NSSelectorFromString(@"_resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:");
+        Method m = sel ? class_getInstanceMethod(cls, sel) : NULL;
+        if (m && method_getNumberOfArguments(m) == 5) {
+            char ret[8] = {0}, a0[64] = {0}, a1[16] = {0}, a2[64] = {0};
+            method_getReturnType(m, ret, sizeof(ret));
+            method_getArgumentType(m, 2, a0, sizeof(a0));
+            method_getArgumentType(m, 3, a1, sizeof(a1));
+            method_getArgumentType(m, 4, a2, sizeof(a2));
+            if (ret[0] == '@' && strcmp(a0, @encode(CGRect)) == 0 &&
+                strcmp(a1, @encode(BOOL)) == 0 && strcmp(a2, @encode(UIEdgeInsets)) == 0) {
+                IMP orig = method_getImplementation(m);
+                if (orig && orig != (IMP)NGPrivateResizableSnapshotView) {
+                    NGOrigPrivateResizableSnapshotView = (UIView *(*)(UITabBar *, SEL, CGRect, BOOL, UIEdgeInsets))orig;
+                    if (!class_addMethod(cls, sel, (IMP)NGPrivateResizableSnapshotView, method_getTypeEncoding(m))) {
+                        NGOrigPrivateResizableSnapshotView = (UIView *(*)(UITabBar *, SEL, CGRect, BOOL, UIEdgeInsets))method_setImplementation(m, (IMP)NGPrivateResizableSnapshotView);
+                    }
+                }
+            }
+        }
+    }
+    if (!NGOrigLegacyResizableSnapshotView) {
+        SEL sel = NSSelectorFromString(@"resizableSnapshotFromRect:withCapInsets:");
+        Method m = sel ? class_getInstanceMethod(cls, sel) : NULL;
+        if (m && method_getNumberOfArguments(m) == 4) {
+            char ret[8] = {0}, a0[64] = {0}, a1[64] = {0};
+            method_getReturnType(m, ret, sizeof(ret));
+            method_getArgumentType(m, 2, a0, sizeof(a0));
+            method_getArgumentType(m, 3, a1, sizeof(a1));
+            if (ret[0] == '@' && strcmp(a0, @encode(CGRect)) == 0 && strcmp(a1, @encode(UIEdgeInsets)) == 0) {
+                IMP orig = method_getImplementation(m);
+                if (orig && orig != (IMP)NGLegacyResizableSnapshotView) {
+                    NGOrigLegacyResizableSnapshotView = (UIView *(*)(UITabBar *, SEL, CGRect, UIEdgeInsets))orig;
+                    if (!class_addMethod(cls, sel, (IMP)NGLegacyResizableSnapshotView, method_getTypeEncoding(m))) {
+                        NGOrigLegacyResizableSnapshotView = (UIView *(*)(UITabBar *, SEL, CGRect, UIEdgeInsets))method_setImplementation(m, (IMP)NGLegacyResizableSnapshotView);
+                    }
+                }
+            }
+        }
+    }
     if (!NGOrigDrawHierarchy) {
         SEL sel = @selector(drawViewHierarchyInRect:afterScreenUpdates:);
         Method m = class_getInstanceMethod(cls, sel);
@@ -1003,6 +1458,42 @@ static void NGInstallLayerHooks(void) {
     }
 }
 
+static void NGInstallPortalHooks(void) {
+    Class portalLayerCls = NSClassFromString(@"CAPortalLayer");
+    if (portalLayerCls) {
+        NGPortalLayerClass = portalLayerCls;
+        SEL sel = NSSelectorFromString(@"setSourceLayer:");
+        if (sel) {
+            NGInstall(portalLayerCls, sel, (IMP)NGPortalSetSourceLayer, (IMP *)&NGOrigPortalSetSourceLayer, 3);
+        }
+    }
+    Class portalViewCls = NSClassFromString(@"_UIPortalView");
+    if (portalViewCls) {
+        SEL setSel = NSSelectorFromString(@"setSourceView:");
+        if (setSel) {
+            NGInstall(portalViewCls, setSel, (IMP)NGPortalViewSetSourceView, (IMP *)&NGOrigPortalViewSetSourceView, 3);
+        }
+        if (!NGOrigPortalViewInitWithSourceView) {
+            SEL initSel = NSSelectorFromString(@"initWithSourceView:");
+            Method m = initSel ? class_getInstanceMethod(portalViewCls, initSel) : NULL;
+            if (m && method_getNumberOfArguments(m) == 3) {
+                char ret[8] = {0}, arg[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, arg, sizeof(arg));
+                if (ret[0] == '@' && arg[0] == '@') {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)NGPortalViewInitWithSourceView) {
+                        NGOrigPortalViewInitWithSourceView = (id (*)(UIView *, SEL, UIView *))orig;
+                        if (!class_addMethod(portalViewCls, initSel, (IMP)NGPortalViewInitWithSourceView, method_getTypeEncoding(m))) {
+                            NGOrigPortalViewInitWithSourceView = (id (*)(UIView *, SEL, UIView *))method_setImplementation(m, (IMP)NGPortalViewInitWithSourceView);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void NGInstallAll(void) {
     NGSystemTabNote(@"loaded-own-replacement", nil);
     Class cls = UITabBar.class;
@@ -1019,6 +1510,7 @@ static void NGInstallAll(void) {
     NGInstallArg(cls, @selector(setUserInteractionEnabled:), (IMP)NGUserInteraction, (IMP *)&NGOrigUserInteraction, @encode(BOOL));
     NGInstallSnapshotHooks(cls);
     NGInstallLayerHooks();
+    NGInstallPortalHooks();
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }
 

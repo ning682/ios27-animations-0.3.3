@@ -152,19 +152,23 @@ private struct TabData: Equatable {
     }
 
     func barRelativeOverlayFrame(for bar: UITabBar) -> CGRect {
-        if let parent = bar.superview, glass.superview === parent, !glass.frame.isEmpty {
-            let f = glass.frame
-            return CGRect(x: f.minX - bar.frame.minX, y: f.minY - bar.frame.minY,
-                          width: f.width, height: f.height)
-        }
         if hasHostOffset, !glass.ngHostFrame.isEmpty {
             return CGRect(origin: hostOffset, size: glass.ngHostFrame.size)
         }
+        if let parent = bar.superview, glass.superview === parent, !glass.frame.isEmpty {
+            let f = glass.frame
+            let dx = f.minX - bar.frame.minX
+            let dy = f.minY - bar.frame.minY
+            if abs(dx) <= max(bar.bounds.width, 1) {
+                return CGRect(x: dx, y: dy, width: f.width, height: f.height)
+            }
+        }
         if !glass.ngHostFrame.isEmpty {
-            return CGRect(x: glass.ngHostFrame.minX - bar.frame.minX,
-                          y: glass.ngHostFrame.minY - bar.frame.minY,
-                          width: glass.ngHostFrame.width,
-                          height: glass.ngHostFrame.height)
+            let dx = glass.ngHostFrame.minX - bar.frame.minX
+            let dy = glass.ngHostFrame.minY - bar.frame.minY
+            if abs(dx) <= max(bar.bounds.width, 1) {
+                return CGRect(x: dx, y: dy, width: glass.ngHostFrame.width, height: glass.ngHostFrame.height)
+            }
         }
         return CGRect(x: 14, y: 0, width: max(bar.bounds.width - 28, 0), height: 63)
     }
