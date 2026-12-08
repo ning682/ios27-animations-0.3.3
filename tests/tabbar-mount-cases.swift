@@ -126,5 +126,56 @@ do {
     testBarColumnIcons.removeAll()
 }
 
+// 8. Push/pop transition interaction recovery (Sileo & all apps):
+//    If bar becomes non-interactive/hidden/suspended during a push transition and
+//    returns without firing layoutSubviews, wakePresentation / needsPeriodicUpdate /
+//    overlayForHitTest MUST immediately restore glass.isUserInteractionEnabled = true.
+resetAll()
+do {
+    let f = BarFixture()
+    SystemTabsBridge.update(f.bar)
+    let glass = f.parent.subviews.compactMap({ $0 as? TheseusTabBar }).first!
+    require(glass.isUserInteractionEnabled && !glass.isHidden, "mounted bar starts interactive")
+    // Case A: UIKit disables bar.isUserInteractionEnabled during push, then re-enables on completion.
+    f.bar.isUserInteractionEnabled = false
+    SystemTabsBridge.update(f.bar)
+    require(!glass.isUserInteractionEnabled, "glass mirrors disabled bar during push")
+    f.bar.isUserInteractionEnabled = true
+    SystemTabsBridge.wakePresentation(f.bar)
+    require(glass.isUserInteractionEnabled && !glass.isHidden, "wakePresentation restores glass.isUserInteractionEnabled immediately")
+    // Case B: suspend() disables interaction and kills timer; returning to window + wake must recover.
+    SystemTabsBridge.suspend(f.bar)
+    require(glass.isHidden && !glass.isUserInteractionEnabled, "suspend hides and disables glass")
+    SystemTabsBridge.wakePresentation(f.bar)
+    require(!glass.isHidden && glass.isUserInteractionEnabled, "wakePresentation restores both visibility and interaction after suspend")
+    // Case C: Z-order inversion (UIKit brings bar above glass): overlayForHitTest repairs z-order & interaction.
+    f.parent.subviews = [glass, f.bar]
+    glass.isUserInteractionEnabled = false
+    let hit = SystemTabsBridge.overlayForHitTest(f.bar)
+    require(hit === glass && glass.isUserInteractionEnabled, "overlayForHitTest heals interaction and returns glass")
+    let barIdx = f.parent.subviews.firstIndex(where: { $0 === f.bar })!
+    let glassIdx = f.parent.subviews.firstIndex(where: { $0 === glass })!
+    require(glassIdx > barIdx, "overlayForHitTest restores glass above native bar")
+}
+
+// 9. hidesBottomBarWhenPushed off-screen slide: glass follows bar off-screen instead of teleporting back,
+//    hides cleanly, and recovers visibility + interaction when bar slides back on-screen.
+resetAll()
+do {
+    let f = BarFixture()
+    SystemTabsBridge.update(f.bar)
+    let glass = f.parent.subviews.compactMap({ $0 as? TheseusTabBar }).first!
+    f.bar.frame = CGRect(x: -430, y: 849, width: 430, height: 83)
+    f.bar.layer.frame = f.bar.frame
+    SystemTabsBridge.wakePresentation(f.bar)
+    require(glass.isHidden && !glass.isUserInteractionEnabled, "offscreen bar hides glass instead of teleporting back")
+    // Slide back on-screen (pop back).
+    f.bar.frame = CGRect(x: 0, y: 849, width: 430, height: 83)
+    f.bar.layer.frame = f.bar.frame
+    SystemTabsBridge.wakePresentation(f.bar)
+    require(!glass.isHidden && glass.isUserInteractionEnabled && abs(glass.frame.minX - 14) < 0.5,
+            "returning bar immediately restores on-screen position and interaction")
+}
+
 resetAll()
 print("PASS standalone-0.5 parity Swift checks=\(parityChecks) (Foundation stand-ins, not real UIKit/Metal)")

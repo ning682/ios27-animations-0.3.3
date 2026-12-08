@@ -25,6 +25,8 @@ vl_cap = (GEN / 'I27TB_ViewLayerCapture.swift').read_text()
 renderer = (GEN / 'I27TB_TheseusRenderer.swift').read_text()
 view = (GEN / 'I27TB_TheseusView.swift').read_text()
 tabbar = (GEN / 'I27TB_TheseusTabBar.swift').read_text()
+driver = (GEN / 'I27TB_DisplayLinkDriver.swift').read_text()
+morph = (GEN / 'I27TB_LensMorph.swift').read_text()
 
 # 1. Source gates
 assert 'import Accelerate' in bg_draw
@@ -32,19 +34,39 @@ assert 'vImageBoxConvolve_ARGB8888' in bg_draw
 assert 'vImage_Flags(kvImageEdgeExtend)' in bg_draw
 assert 'backdropBlurRadius: CGFloat = 0' in bg_draw
 assert 'backdropOverlay: ((CGContext, UIView) -> Void)? = nil' in bg_draw
+assert 'backdropStripRegion: CGRect? = nil' in bg_draw
+assert 'static func buildBackdropStrip(' in bg_draw
+assert 'static func blitBackdropStrip(' in bg_draw
 assert 'Self.blurPremultipliedBGRA(' in bg_draw
 assert 'I27TBBackgroundCaptureDraw.blurPremultipliedBGRA(' in vl_cap
+assert 'I27TBBackgroundCaptureDraw.blitBackdropStrip(' in vl_cap
 assert 'backdropBlurRadius: ngBackdropBlurRadius' in renderer
 assert 'backdropOverlay: ngBackdropOverlay' in renderer
+assert 'backdropStripRegion: ngBackdropStripRegion?()' in renderer
+assert 'computeHostedFrameSignature(' in renderer
+assert 'ngDrawableStarved' in renderer
 assert 'var ngBackdropBlurRadius: CGFloat = 0' in view
 assert 'var ngBackdropOverlay: ((CGContext, UIView) -> Void)?' in view
+assert 'var ngBackdropStripRegion: (() -> CGRect?)?' in view
+assert 'func ngInvalidateBackdropStrip()' in view
 assert 'glassView.ngBackdropBlurRadius = 16.0' in tabbar
 assert 'self?.ngDrawHostedLensBackdrop(in: context, from: sourceView)' in tabbar
+assert 'self?.ngHostedStripRegion()' in tabbar
 assert 'glassView.setCaptureExcludedViews([self, ngExcludedBar].compactMap { $0 })' in tabbar
 assert 'if ngUseHostPosition { theseusView?.setCaptureExcludedViews(exclusions) }' in tabbar
 assert 'UIColor(white: dark ? 0.16 : 0.98, alpha: reduce ? 1.0 : 0.94)' in tabbar
 assert 'context.setBlendMode(.plusLighter)' in tabbar
 assert 'selectionView.layer.render(in: context)' in tabbar
+# Hosted anti-wobble gates: lens sits below itemsContainerView, zero hosted item warp/lensing, no hosted item capture.
+assert 'contentView.insertSubview(glassView, belowSubview: itemsContainer)' in tabbar
+assert 'contentView.bringSubviewToFront(glassView)' not in tabbar
+assert 'if !ngUseHostPosition {\n            glassView.captureWillBegin =' in tabbar
+assert 'config.lensChain?.itemWarp = 0' in tabbar
+assert 'config.lensChain?.itemLensing = 0' in tabbar
+# 120Hz ProMotion frame-rate gates
+assert 'UIScreen.main.maximumFramesPerSecond' in driver
+assert 'framesPerSecond: .max' in morph
+assert 'framesPerSecond: continuousUpdate ? .max' in renderer
 
 # 2. Original Metal shader must remain byte-identical to upstream 0.5
 manifest = json.loads((FEATURE / 'source-manifest.json').read_text())
@@ -62,17 +84,42 @@ if not shutil.which('xcrun'):
     print('SKIP macOS Accelerate/CoreGraphics production pixel regression: requires macOS xcrun; NOT executed locally')
     sys.exit(0)
 
-# Extract exact production blurPremultipliedBGRA method body from Generated/I27TB_BackgroundCaptureDraw.swift
+# Extract exact production blurPremultipliedBGRA, alignedStripRect, and blitBackdropStrip from Generated/I27TB_BackgroundCaptureDraw.swift
 start = bg_draw.index('static func blurPremultipliedBGRA(')
 end = bg_draw.index('\n    func invalidate()', start)
 prod_blur = bg_draw[start:end]
+
+align_start = bg_draw.index('static func alignedStripRect(')
+align_end = bg_draw.index('\n    static func buildBackdropStrip(', align_start)
+prod_align = bg_draw[align_start:align_end]
+
+blit_start = bg_draw.index('static func blitBackdropStrip(')
+blit_end = bg_draw.rindex('\n}')
+prod_blit = bg_draw[blit_start:blit_end]
 
 swift_harness = f'''import Accelerate
 import CoreGraphics
 import Foundation
 
+final class I27TBCachedBackdropStrip {{
+    let region: CGRect
+    let width: Int
+    let height: Int
+    let bytesPerRow: Int
+    let pixels: [UInt8]
+    init(region: CGRect, width: Int, height: Int, bytesPerRow: Int, pixels: [UInt8]) {{
+        self.region = region
+        self.width = width
+        self.height = height
+        self.bytesPerRow = bytesPerRow
+        self.pixels = pixels
+    }}
+}}
+
 enum ProductionBlurHarness {{
     {prod_blur}
+    {prod_align}
+    {prod_blit}
 }}
 
 func makeBGRA(width: Int, height: Int) -> (CGContext, UnsafeMutableRawPointer, Int) {{
@@ -217,6 +264,44 @@ do {{
         precondition(buf[0] >= 198 && buf[0] <= 202, "Uniform buffer drifted at scale \\(scale): \\(buf[0])")
     }}
     print("PASS edge-case & multi-scale Accelerate vImage blur safety")
+}}
+
+// Production cached backdrop strip alignment & fast-blit crop/clamp verification
+do {{
+    let aligned = ProductionBlurHarness.alignedStripRect(CGRect(x: 10.3, y: 800.2, width: 400.1, height: 100.4), scale: 1.5)
+    precondition(aligned.minX <= 10.3 && aligned.maxX >= 410.4, "alignedStripRect must cover source X bounds")
+    precondition(aligned.minY <= 800.2 && aligned.maxY >= 900.6, "alignedStripRect must cover source Y bounds")
+
+    let sw = 60, sh = 40, sbpr = sw * 4
+    var spix = [UInt8](repeating: 0, count: sh * sbpr)
+    for y in 0..<sh {{
+        for x in 0..<sw {{
+            let o = y * sbpr + x * 4
+            spix[o] = UInt8((x * 3) & 255)
+            spix[o + 1] = UInt8((y * 5) & 255)
+            spix[o + 2] = UInt8((x + y) & 255)
+            spix[o + 3] = 255
+        }}
+    }}
+    let strip = I27TBCachedBackdropStrip(region: CGRect(x: 0, y: 100, width: 40, height: 40.0 / 1.5),
+                                         width: sw, height: sh, bytesPerRow: sbpr, pixels: spix)
+    // Interior crop at offset (x=10pt -> 15px, y=104pt -> 6px)
+    let dw = 20, dh = 12, dbpr = dw * 4
+    var dst = [UInt8](repeating: 0, count: dh * dbpr)
+    dst.withUnsafeMutableBytes {{ raw in
+        ProductionBlurHarness.blitBackdropStrip(strip, region: CGRect(x: 10, y: 104, width: 20.0/1.5, height: 12.0/1.5),
+                                                effectiveScale: 1.5, into: raw.baseAddress!, width: dw, height: dh, bytesPerRow: dbpr)
+    }}
+    precondition(dst[0] == UInt8((15 * 3) & 255) && dst[1] == UInt8((6 * 5) & 255), "interior blit pixel mismatch")
+    // Left/right/out-of-bounds clamping must never crash and must repeat edge texels cleanly
+    for ox in [CGFloat(-20), CGFloat(-200), CGFloat(35), CGFloat(200)] {{
+        dst.withUnsafeMutableBytes {{ raw in
+            ProductionBlurHarness.blitBackdropStrip(strip, region: CGRect(x: ox, y: 90, width: 20.0/1.5, height: 12.0/1.5),
+                                                    effectiveScale: 1.5, into: raw.baseAddress!, width: dw, height: dh, bytesPerRow: dbpr)
+        }}
+        precondition(dst[3] == 255, "clamped edge alpha must remain 255")
+    }}
+    print("PASS production cached backdrop strip align + fast-blit edge-clamping")
 }}
 '''
 

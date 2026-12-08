@@ -16,6 +16,7 @@
 + (void)suspend:(UITabBar *)bar;
 + (void)wakePresentation:(UITabBar *)bar;
 + (BOOL)usesOverlay:(UITabBar *)bar;
++ (UIView * _Nullable)overlayForHitTest:(UITabBar *)bar;
 @end
 
 // Keep declarations before every static function (including upstream helpers).
@@ -38,6 +39,7 @@ static void I27TBBounds(UITabBar *bar, SEL cmd, CGRect bounds);
 static void I27TBHidden(UITabBar *bar, SEL cmd, BOOL hidden);
 static void I27TBAlpha(UITabBar *bar, SEL cmd, CGFloat alpha);
 static void I27TBTransform(UITabBar *bar, SEL cmd, CGAffineTransform transform);
+static void I27TBUserInteraction(UITabBar *bar, SEL cmd, BOOL enabled);
 static void I27TBInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs);
 static void I27TBInstallArg(Class cls, SEL sel, IMP replacement, IMP *original, const char *argEncoding);
 static void I27TBInstallAll(void);
@@ -50,7 +52,20 @@ static I27TBHitIMP I27TBOrigHit;
 static UIView *I27TBHit(UITabBar *bar, SEL cmd, CGPoint pt, UIEvent *event) {
     if (NSThread.isMainThread && I27TBIsEnabled() && !I27TBSystemTabIsCapturing() &&
         [bar isKindOfClass:UITabBar.class] &&
-        [I27TBSystemTabsBridge usesOverlay:bar]) return nil;
+        [I27TBSystemTabsBridge usesOverlay:bar]) {
+        if (!bar.hidden && bar.alpha > 0.01 && bar.userInteractionEnabled &&
+            CGRectContainsPoint(CGRectInset(bar.bounds, -4.0, -16.0), pt)) {
+            UIView *overlay = [I27TBSystemTabsBridge overlayForHitTest:bar];
+            if (overlay && overlay.window == bar.window) {
+                CGPoint mapped = [bar convertPoint:pt toView:overlay];
+                if ([overlay pointInside:mapped withEvent:event]) {
+                    UIView *hit = [overlay hitTest:mapped withEvent:event];
+                    if (hit) return hit;
+                }
+            }
+        }
+        return nil;
+    }
     return I27TBOrigHit(bar, cmd, pt, event);
 }
 
@@ -489,6 +504,7 @@ static void (*I27TBOrigBounds)(UITabBar *, SEL, CGRect);
 static void (*I27TBOrigHidden)(UITabBar *, SEL, BOOL);
 static void (*I27TBOrigAlpha)(UITabBar *, SEL, CGFloat);
 static void (*I27TBOrigTransform)(UITabBar *, SEL, CGAffineTransform);
+static void (*I27TBOrigUserInteraction)(UITabBar *, SEL, BOOL);
 
 static BOOL I27TBInLayout;
 
@@ -518,7 +534,9 @@ static void I27TBSelected(UITabBar *bar, SEL cmd, UITabBarItem *item) {
 
 static void I27TBSuperview(UITabBar *bar, SEL cmd) {
     I27TBOrigSuperview(bar, cmd);
-    if (I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar]) [I27TBSystemTabsBridge wakePresentation:bar];
+    if (!I27TBIsBaseBar(bar)) return;
+    if (!bar.superview || !bar.window) [I27TBSystemTabsBridge suspend:bar];
+    else [I27TBSystemTabsBridge update:bar];
 }
 
 static void I27TBCenter(UITabBar *bar, SEL cmd, CGPoint center) {
@@ -553,6 +571,13 @@ static void I27TBTransform(UITabBar *bar, SEL cmd, CGAffineTransform transform) 
     BOOL changed = !CGAffineTransformEqualToTransform(bar.transform, transform);
     I27TBOrigTransform(bar, cmd, transform);
     if ((changed || bar.layer.animationKeys.count > 0) && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar])
+        [I27TBSystemTabsBridge wakePresentation:bar];
+}
+
+static void I27TBUserInteraction(UITabBar *bar, SEL cmd, BOOL enabled) {
+    BOOL changed = bar.userInteractionEnabled != enabled;
+    I27TBOrigUserInteraction(bar, cmd, enabled);
+    if (changed && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge usesOverlay:bar])
         [I27TBSystemTabsBridge wakePresentation:bar];
 }
 
@@ -604,6 +629,7 @@ static void I27TBInstallAll(void) {
     I27TBInstallArg(cls, @selector(setHidden:), (IMP)I27TBHidden, (IMP *)&I27TBOrigHidden, @encode(BOOL));
     I27TBInstallArg(cls, @selector(setAlpha:), (IMP)I27TBAlpha, (IMP *)&I27TBOrigAlpha, @encode(CGFloat));
     I27TBInstallArg(cls, @selector(setTransform:), (IMP)I27TBTransform, (IMP *)&I27TBOrigTransform, @encode(CGAffineTransform));
+    I27TBInstallArg(cls, @selector(setUserInteractionEnabled:), (IMP)I27TBUserInteraction, (IMP *)&I27TBOrigUserInteraction, @encode(BOOL));
     I27TBSystemTabNote(I27TBOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }
 

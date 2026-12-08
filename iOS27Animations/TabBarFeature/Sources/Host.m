@@ -16,6 +16,7 @@
 + (void)suspend:(UITabBar *)bar;
 + (void)wakePresentation:(UITabBar *)bar;
 + (BOOL)usesOverlay:(UITabBar *)bar;
++ (UIView * _Nullable)overlayForHitTest:(UITabBar *)bar;
 @end
 
 // Keep declarations before every static function (including upstream helpers).
@@ -38,6 +39,7 @@ static void NGBounds(UITabBar *bar, SEL cmd, CGRect bounds);
 static void NGHidden(UITabBar *bar, SEL cmd, BOOL hidden);
 static void NGAlpha(UITabBar *bar, SEL cmd, CGFloat alpha);
 static void NGTransform(UITabBar *bar, SEL cmd, CGAffineTransform transform);
+static void NGUserInteraction(UITabBar *bar, SEL cmd, BOOL enabled);
 static void NGInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs);
 static void NGInstallArg(Class cls, SEL sel, IMP replacement, IMP *original, const char *argEncoding);
 static void NGInstallAll(void);
@@ -50,7 +52,20 @@ static NGHitIMP NGOrigHit;
 static UIView *NGHit(UITabBar *bar, SEL cmd, CGPoint pt, UIEvent *event) {
     if (NSThread.isMainThread && I27TBIsEnabled() && !NGSystemTabIsCapturing() &&
         [bar isKindOfClass:UITabBar.class] &&
-        [NGSystemTabsBridge usesOverlay:bar]) return nil;
+        [NGSystemTabsBridge usesOverlay:bar]) {
+        if (!bar.hidden && bar.alpha > 0.01 && bar.userInteractionEnabled &&
+            CGRectContainsPoint(CGRectInset(bar.bounds, -4.0, -16.0), pt)) {
+            UIView *overlay = [NGSystemTabsBridge overlayForHitTest:bar];
+            if (overlay && overlay.window == bar.window) {
+                CGPoint mapped = [bar convertPoint:pt toView:overlay];
+                if ([overlay pointInside:mapped withEvent:event]) {
+                    UIView *hit = [overlay hitTest:mapped withEvent:event];
+                    if (hit) return hit;
+                }
+            }
+        }
+        return nil;
+    }
     return NGOrigHit(bar, cmd, pt, event);
 }
 
@@ -489,6 +504,7 @@ static void (*NGOrigBounds)(UITabBar *, SEL, CGRect);
 static void (*NGOrigHidden)(UITabBar *, SEL, BOOL);
 static void (*NGOrigAlpha)(UITabBar *, SEL, CGFloat);
 static void (*NGOrigTransform)(UITabBar *, SEL, CGAffineTransform);
+static void (*NGOrigUserInteraction)(UITabBar *, SEL, BOOL);
 
 static BOOL NGInLayout;
 
@@ -518,7 +534,9 @@ static void NGSelected(UITabBar *bar, SEL cmd, UITabBarItem *item) {
 
 static void NGSuperview(UITabBar *bar, SEL cmd) {
     NGOrigSuperview(bar, cmd);
-    if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+    if (!NGIsBaseBar(bar)) return;
+    if (!bar.superview || !bar.window) [NGSystemTabsBridge suspend:bar];
+    else [NGSystemTabsBridge update:bar];
 }
 
 static void NGCenter(UITabBar *bar, SEL cmd, CGPoint center) {
@@ -553,6 +571,13 @@ static void NGTransform(UITabBar *bar, SEL cmd, CGAffineTransform transform) {
     BOOL changed = !CGAffineTransformEqualToTransform(bar.transform, transform);
     NGOrigTransform(bar, cmd, transform);
     if ((changed || bar.layer.animationKeys.count > 0) && NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar])
+        [NGSystemTabsBridge wakePresentation:bar];
+}
+
+static void NGUserInteraction(UITabBar *bar, SEL cmd, BOOL enabled) {
+    BOOL changed = bar.userInteractionEnabled != enabled;
+    NGOrigUserInteraction(bar, cmd, enabled);
+    if (changed && NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar])
         [NGSystemTabsBridge wakePresentation:bar];
 }
 
@@ -604,6 +629,7 @@ static void NGInstallAll(void) {
     NGInstallArg(cls, @selector(setHidden:), (IMP)NGHidden, (IMP *)&NGOrigHidden, @encode(BOOL));
     NGInstallArg(cls, @selector(setAlpha:), (IMP)NGAlpha, (IMP *)&NGOrigAlpha, @encode(CGFloat));
     NGInstallArg(cls, @selector(setTransform:), (IMP)NGTransform, (IMP *)&NGOrigTransform, @encode(CGAffineTransform));
+    NGInstallArg(cls, @selector(setUserInteractionEnabled:), (IMP)NGUserInteraction, (IMP *)&NGOrigUserInteraction, @encode(BOOL));
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }
 

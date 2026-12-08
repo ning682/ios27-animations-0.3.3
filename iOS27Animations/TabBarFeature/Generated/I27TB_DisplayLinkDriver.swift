@@ -16,7 +16,7 @@ public final class I27TBDisplayLinkDriver {
             case .fps(let fps):
                 return fps
             case .max:
-                return 60
+                return max(60, min(UIScreen.main.maximumFramesPerSecond, 120))
             }
         }
     }
@@ -169,7 +169,7 @@ public final class I27TBDisplayLinkDriver {
             currentFrameRate = maxFPS
             if #available(iOS 15.0, *) {
                 let fps = Float(maxFPS)
-                displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: fps, maximum: fps, preferred: fps)
+                displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: min(fps, 60), maximum: fps, preferred: fps)
             } else {
                 displayLink.preferredFramesPerSecond = maxFPS
             }

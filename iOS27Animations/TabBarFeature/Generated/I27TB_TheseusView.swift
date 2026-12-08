@@ -126,6 +126,9 @@ public class I27TBTheseusView: UIView {
     var ngCaptureScale: CGFloat = 1 { didSet { renderer?.ngCaptureScale = ngCaptureScale } }
     var ngBackdropBlurRadius: CGFloat = 0 { didSet { renderer?.ngBackdropBlurRadius = ngBackdropBlurRadius } }
     var ngBackdropOverlay: ((CGContext, UIView) -> Void)? { didSet { renderer?.ngBackdropOverlay = ngBackdropOverlay } }
+    var ngBackdropStripRegion: (() -> CGRect?)? { didSet { renderer?.ngBackdropStripRegion = ngBackdropStripRegion } }
+    var ngBackdropOverlaySignature: (() -> Int)? { didSet { renderer?.ngBackdropOverlaySignature = ngBackdropOverlaySignature } }
+    func ngInvalidateBackdropStrip() { renderer?.invalidateBackdropStrip() }
     var ngFrostedPlatter = false
     private let ngAppearanceImage = CALayer()
     private var ngAppearanceSnapshot: CGImage?
@@ -647,6 +650,8 @@ public class I27TBTheseusView: UIView {
         renderer?.ngCaptureScale = ngCaptureScale
         renderer?.ngBackdropBlurRadius = ngBackdropBlurRadius
         renderer?.ngBackdropOverlay = ngBackdropOverlay
+        renderer?.ngBackdropStripRegion = ngBackdropStripRegion
+        renderer?.ngBackdropOverlaySignature = ngBackdropOverlaySignature
         renderer?.configuration = configuration
         renderer?.continuousUpdate = continuousUpdate
         ngConfigurePresentCallback()

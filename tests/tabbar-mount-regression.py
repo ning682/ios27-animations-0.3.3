@@ -44,7 +44,7 @@ final class CADisplayLink {
 }''')
 S = S.replace('var bounds = CGRect.zero', 'var bounds = CGRect.zero\n    var transform = CGAffineTransform.identity')
 S = S.replace('var layer = CALayer()', 'var layer = CALayer()\n    var gestureRecognizers: [UIGestureRecognizer]?')
-S = S.replace('class TheseusTabBar: UIView {', 'class UIGestureRecognizer { var isEnabled = true }\nclass TheseusView: UIView { var continuousUpdate = false; var pauseCount = 0; func pauseRendering() { pauseCount += 1 } }\nclass TheseusTabBar: TheseusView {')
+S = S.replace('class TheseusTabBar: UIView {', 'class UIGestureRecognizer { var isEnabled = true }\nclass TheseusView: UIView { var continuousUpdate = false; var pauseCount = 0; func pauseRendering() { pauseCount += 1 } }\nclass TheseusTabBar: TheseusView {\n    var cancelInteractionCount = 0\n    var healInteractionCount = 0\n    func ngCancelInteractionIfNeeded() { cancelInteractionCount += 1; ngHostIsInteracting = false }\n    func ngHealStuckInteraction() { healInteractionCount += 1 }')
 S = S.replace('enum State { case active, background }', 'enum State { case active, background }\n    var connectedScenes: [UIScene] = []\n    var windows: [UIWindow] = []')
 S = S.replace('func NGSystemTabIsCapturing() -> Bool { false }', 'var testCapturing = false\nvar testEnabled = true\nvar testDeferred = 0\nfunc I27TBIsEnabled() -> Bool { testEnabled }\nfunc I27TBDeferUntilCaptureEnds() { testDeferred += 1 }\nfunc NGSystemTabIsCapturing() -> Bool { testCapturing }')
 S = S.replace('func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) {}', 'var testNotes: [String] = []\nfunc NGSystemTabNote(_ reason: String, _ bar: UITabBar?) { testNotes.append(reason) }')

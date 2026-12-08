@@ -180,7 +180,7 @@ enum I27TBLensMorph {
         func run(_ step: @escaping (TimeInterval) -> Bool) {
             stop()
             start = CACurrentMediaTime()
-            link = I27TBDisplayLinkDriver.shared.add(framesPerSecond: .fps(60)) { [weak self] _ in
+            link = I27TBDisplayLinkDriver.shared.add(framesPerSecond: .max) { [weak self] _ in
                 guard let self = self else { return }
                 if step(CACurrentMediaTime() - self.start) {
                     self.stop()

@@ -149,6 +149,7 @@ final class I27TBViewLayerCapture {
     private let surfacePool = I27TBSurfacePool()
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     private var blurScratch: [UInt8] = []
+    private var cachedStrip: I27TBBackgroundCaptureDraw.I27TBCachedBackdropStrip?
 
     init(device: MTLDevice) {
         self.device = device
@@ -166,20 +167,55 @@ final class I27TBViewLayerCapture {
         opaqueBackdrop: Bool = false,
         limitCompensation: Bool = false,
         backdropBlurRadius: CGFloat = 0,
-        backdropOverlay: ((CGContext, UIView) -> Void)? = nil
+        backdropOverlay: ((CGContext, UIView) -> Void)? = nil,
+        backdropStripRegion: CGRect? = nil
     ) -> I27TBCaptureResult? {
-        let previousVisibility = excludedViews.map { $0.isHidden }
-        var compensation: [I27TBCaptureCompensation.I27TBEntry] = []
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        UIView.performWithoutAnimation {
-            excludedViews.forEach { $0.isHidden = true }
-            // Must follow the exclusion hiding above so excluded subtrees are skipped.
-            compensation = I27TBCaptureCompensation.begin(in: sourceView, region: limitCompensation ? region : nil)
+        let screenScaleForStrip = sourceView.window?.screen.scale ?? UIScreen.main.scale
+        let renderScaleForStrip = screenScaleForStrip * scale
+        var prebuiltStrip: I27TBBackgroundCaptureDraw.I27TBCachedBackdropStrip? = nil
+        if backdropBlurRadius > 0,
+           let stripRect = backdropStripRegion,
+           stripRect.width > 0, stripRect.height > 0,
+           region.width > 0, region.height > 0 {
+            let aligned = I27TBBackgroundCaptureDraw.alignedStripRect(stripRect, scale: renderScaleForStrip)
+            let dark = sourceView.traitCollection.userInterfaceStyle == .dark
+            if let existing = cachedStrip,
+               existing.sourceView === sourceView,
+               existing.region == aligned,
+               abs(existing.effectiveScale - renderScaleForStrip) < 0.001,
+               abs(existing.blurRadius - backdropBlurRadius) < 0.01,
+               existing.isDark == dark {
+                prebuiltStrip = existing
+            } else {
+                let built = I27TBBackgroundCaptureDraw.buildBackdropStrip(
+                    from: sourceView,
+                    alignedRegion: aligned,
+                    effectiveScale: renderScaleForStrip,
+                    excludedViews: excludedViews,
+                    limitCompensation: limitCompensation,
+                    backdropBlurRadius: backdropBlurRadius,
+                    colorSpace: colorSpace,
+                    scratch: &blurScratch
+                )
+                cachedStrip = built
+                prebuiltStrip = built
+            }
         }
-        CATransaction.commit()
 
-        var restored = false
+        let previousVisibility = prebuiltStrip == nil ? excludedViews.map { $0.isHidden } : []
+        var compensation: [I27TBCaptureCompensation.I27TBEntry] = []
+        if prebuiltStrip == nil {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            UIView.performWithoutAnimation {
+                excludedViews.forEach { $0.isHidden = true }
+                // Must follow the exclusion hiding above so excluded subtrees are skipped.
+                compensation = I27TBCaptureCompensation.begin(in: sourceView, region: limitCompensation ? region : nil)
+            }
+            CATransaction.commit()
+        }
+
+        var restored = prebuiltStrip != nil
         func restoreVisibility() {
             guard !restored else { return }
             restored = true
@@ -237,42 +273,57 @@ final class I27TBViewLayerCapture {
         }
 
         ctx.saveGState()
-        ctx.clear(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
-        if opaqueBackdrop || backdropBlurRadius > 0 {
-            let winBg = sourceView.window?.backgroundColor?.resolvedColor(with: sourceView.traitCollection)
-            let floorColor = (winBg != nil && winBg!.cgColor.alpha >= 0.99)
-                ? winBg!
-                : UIColor.systemBackground.resolvedColor(with: sourceView.traitCollection)
-            ctx.setFillColor(floorColor.cgColor)
-            ctx.fill(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
-        }
-        ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
-        ctx.scaleBy(x: renderScale, y: -renderScale)
-        ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
+        if let prebuiltStrip {
+            I27TBBackgroundCaptureDraw.blitBackdropStrip(
+                prebuiltStrip,
+                region: region,
+                effectiveScale: renderScale,
+                into: baseAddress,
+                width: pixelWidth,
+                height: pixelHeight,
+                bytesPerRow: bytesPerRow
+            )
+            ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
+            ctx.scaleBy(x: renderScale, y: -renderScale)
+            ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
+        } else {
+            ctx.clear(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+            if opaqueBackdrop || backdropBlurRadius > 0 {
+                let winBg = sourceView.window?.backgroundColor?.resolvedColor(with: sourceView.traitCollection)
+                let floorColor = (winBg != nil && winBg!.cgColor.alpha >= 0.99)
+                    ? winBg!
+                    : UIColor.systemBackground.resolvedColor(with: sourceView.traitCollection)
+                ctx.setFillColor(floorColor.cgColor)
+                ctx.fill(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+            }
+            ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
+            ctx.scaleBy(x: renderScale, y: -renderScale)
+            ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
 
-        UIGraphicsPushContext(ctx)
-        sourceView.layer.render(in: ctx)
-        UIGraphicsPopContext()
-        restoreVisibility()
-        I27TBCaptureEdges.extend(
-            baseAddress,
-            width: pixelWidth,
-            height: pixelHeight,
-            bytesPerRow: bytesPerRow,
-            region: region,
-            visible: I27TBCaptureEdges.visibleBounds(of: sourceView),
-            scale: renderScale
-        )
-        if backdropBlurRadius > 0 {
-            I27TBBackgroundCaptureDraw.blurPremultipliedBGRA(
+            UIGraphicsPushContext(ctx)
+            sourceView.layer.render(in: ctx)
+            UIGraphicsPopContext()
+            restoreVisibility()
+            I27TBCaptureEdges.extend(
                 baseAddress,
                 width: pixelWidth,
                 height: pixelHeight,
                 bytesPerRow: bytesPerRow,
-                sigmaPoints: backdropBlurRadius,
-                effectiveScale: renderScale,
-                scratch: &blurScratch
+                region: region,
+                visible: I27TBCaptureEdges.visibleBounds(of: sourceView),
+                scale: renderScale
             )
+            if backdropBlurRadius > 0 {
+                I27TBBackgroundCaptureDraw.blurPremultipliedBGRA(
+                    baseAddress,
+                    width: pixelWidth,
+                    height: pixelHeight,
+                    bytesPerRow: bytesPerRow,
+                    sigmaPoints: backdropBlurRadius,
+                    effectiveScale: renderScale,
+                    scratch: &blurScratch
+                )
+            }
         }
         if let backdropOverlay {
             UIGraphicsPushContext(ctx)
@@ -314,6 +365,11 @@ final class I27TBViewLayerCapture {
 
     func invalidate() {
         surfacePool.clearCache()
+        cachedStrip = nil
         blurScratch.removeAll(keepingCapacity: false)
+    }
+
+    func invalidateBackdropStrip() {
+        cachedStrip = nil
     }
 }

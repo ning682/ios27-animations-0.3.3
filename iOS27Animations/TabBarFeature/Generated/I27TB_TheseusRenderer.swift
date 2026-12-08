@@ -73,10 +73,14 @@ final class I27TBTheseusRenderer: NSObject {
     var ngBackdropHeld = false
     var ngBackdropBlurRadius: CGFloat = 0
     var ngBackdropOverlay: ((CGContext, UIView) -> Void)?
+    var ngBackdropStripRegion: (() -> CGRect?)?
+    var ngBackdropOverlaySignature: (() -> Int)?
     private static let idleCacheGrace: TimeInterval = 3
     private var idleCleanup: DispatchWorkItem?
     private var idleCleanupGeneration: UInt64 = 0
     private var lastRenderedDisplayTimestamp: CFTimeInterval?
+    private var ngDrawableStarved = false
+    private var lastHostedFrameSignature: Int?
     // CAMetalLayer acquisition can wait for the compositor. Keep the one
     // outstanding acquisition off the UI thread; all live view sampling and
     // encoding of its latest coordinates still happen on the main thread.
@@ -98,6 +102,10 @@ final class I27TBTheseusRenderer: NSObject {
                 guard self.ngDrawableEpoch == epoch, self.isRendering,
                       let layer, self.metalLayer === layer else { return }
                 self.ngReadyDrawable = drawable
+                if drawable != nil, self.ngDrawableStarved, !self.isShuttingDown {
+                    self.ngDrawableStarved = false
+                    self.render()
+                }
             }
         }
     }
@@ -203,9 +211,10 @@ final class I27TBTheseusRenderer: NSObject {
         guard !isRendering else { return }
 
         currentRefractionQuality = I27TBTheseusSettings.shared.effectiveRefractionQuality
+        lastHostedFrameSignature = nil
 
         displayLink = I27TBDisplayLinkDriver.shared.add(
-            framesPerSecond: .fps(continuousUpdate ? 60 : currentRefractionQuality.frameRate),
+            framesPerSecond: continuousUpdate ? .max : .fps(currentRefractionQuality.frameRate),
             priority: .render
         ) { [weak self] _ in
             self?.render()
@@ -213,7 +222,18 @@ final class I27TBTheseusRenderer: NSObject {
         displayLink?.isPaused = false
         isRendering = true
         // Reopening the lens does not make pre-pause work complete.
-        if !ngNonblockingRendering { markAllFramesCompleted() }
+        if !ngNonblockingRendering {
+            markAllFramesCompleted()
+        } else if let layer = metalLayer {
+            ngPrefetchDrawable(layer)
+        }
+    }
+
+    func invalidateBackdropStrip() {
+        viewLayerCapture?.invalidateBackdropStrip()
+        backgroundCaptureDraw?.invalidateBackdropStrip()
+        lastHostedFrameSignature = nil
+        setNeedsRender()
     }
 
     func stopRendering(scheduleCleanup: Bool = true) {
@@ -226,6 +246,8 @@ final class I27TBTheseusRenderer: NSObject {
         displayLink = nil
         isRendering = false
         lastRenderedDisplayTimestamp = nil
+        ngDrawableStarved = false
+        lastHostedFrameSignature = nil
 
         if ngNonblockingRendering {
             ngDrawableEpoch &+= 1
@@ -270,6 +292,7 @@ final class I27TBTheseusRenderer: NSObject {
         blurKernelCalculator.invalidateCache()
         frostCoarseKernel.invalidateCache()
         frostFillKernel.invalidateCache()
+        lastHostedFrameSignature = nil
     }
 
     private func drainGPUWithoutBlocking() {
@@ -312,6 +335,7 @@ final class I27TBTheseusRenderer: NSObject {
         sourceView = view
         viewLayerCapture?.invalidate()
         backgroundCaptureDraw?.invalidate()
+        lastHostedFrameSignature = nil
         setNeedsRender()
     }
 
@@ -341,6 +365,50 @@ final class I27TBTheseusRenderer: NSObject {
         setNeedsRender()
     }
 
+    private func computeHostedFrameSignature(metalLayer: CAMetalLayer) -> Int? {
+        guard let stripRegion = ngBackdropStripRegion?(),
+              let sourceView = sourceView else { return nil }
+        let viewFrame = hostView?.bounds ?? metalLayer.frame
+        let captureRegion = calculateCaptureRegion(viewFrame: viewFrame, in: sourceView)
+        let config = configuration
+        var hasher = Hasher()
+        func q(_ value: CGFloat, _ step: CGFloat = 20) -> Int {
+            value.isFinite ? Int((value * step).rounded()) : 0
+        }
+        hasher.combine(q(captureRegion.origin.x))
+        hasher.combine(q(captureRegion.origin.y))
+        hasher.combine(q(captureRegion.size.width))
+        hasher.combine(q(captureRegion.size.height))
+        hasher.combine(q(stripRegion.origin.x, 4))
+        hasher.combine(q(stripRegion.origin.y, 4))
+        hasher.combine(q(stripRegion.size.width, 4))
+        hasher.combine(q(stripRegion.size.height, 4))
+        hasher.combine(q(metalLayer.drawableSize.width, 2))
+        hasher.combine(q(metalLayer.drawableSize.height, 2))
+        if let layer = hostView?.layer {
+            let f = layer.frame
+            hasher.combine(q(f.origin.x))
+            hasher.combine(q(f.origin.y))
+            hasher.combine(q(f.size.width))
+            hasher.combine(q(f.size.height))
+            let t = layer.transform
+            hasher.combine(q(t.m11, 1000))
+            hasher.combine(q(t.m22, 1000))
+        }
+        hasher.combine(q(config.shape.widthInset))
+        hasher.combine(q(config.shape.heightInset))
+        hasher.combine(q(config.shape.cornerRadius))
+        hasher.combine(q(config.lensFill, 500))
+        hasher.combine(q(config.lensRimScale, 500))
+        hasher.combine(q(config.lensRefractionScale, 500))
+        hasher.combine(q(config.lensShadowOpacity, 500))
+        hasher.combine(q(config.refraction.thickness, 200))
+        hasher.combine(q(config.theme.luminanceLift, 500))
+        hasher.combine(hostView?.traitCollection.userInterfaceStyle == .dark)
+        hasher.combine(ngBackdropOverlaySignature?() ?? 0)
+        return hasher.finalize()
+    }
+
     private func render() {
         guard !isShuttingDown, !ngBackdropHeld else { return }
         if hostView?.isHidden == true { return }
@@ -350,13 +418,20 @@ final class I27TBTheseusRenderer: NSObject {
         }
         guard shouldRender() else { return }
 
+        guard let metalLayer = metalLayer else { return }
+        let hostedSignature = computeHostedFrameSignature(metalLayer: metalLayer)
+        if let hostedSignature, !needsRender, lastHostedFrameSignature == hostedSignature {
+            return
+        }
+
         let framesInFlight = frameCounter - lastCompletedFrame
         guard framesInFlight < (ngNonblockingRendering ? 2 : Self.maxFramesInFlight) else { return }
 
-        guard let metalLayer = metalLayer,
-              let drawable = (ngNonblockingRendering ? ngTakeDrawable(metalLayer) : metalLayer.nextDrawable()) else {
+        guard let drawable = (ngNonblockingRendering ? ngTakeDrawable(metalLayer) : metalLayer.nextDrawable()) else {
+            if ngNonblockingRendering { ngDrawableStarved = true }
             return
         }
+        ngDrawableStarved = false
 
         frameCounter += 1
         let thisFrameValue = frameCounter
@@ -373,6 +448,7 @@ final class I27TBTheseusRenderer: NSObject {
         if let tick = I27TBDisplayLinkDriver.shared.currentTickTimestamp {
             lastRenderedDisplayTimestamp = tick
         }
+        lastHostedFrameSignature = hostedSignature
         needsRender = false
     }
 
@@ -474,7 +550,8 @@ final class I27TBTheseusRenderer: NSObject {
                     opaqueBackdrop: (hostView as? I27TBTheseusView)?.ngOpaqueBackdrop == true,
                     limitCompensation: ngNonblockingRendering,
                     backdropBlurRadius: ngBackdropBlurRadius,
-                    backdropOverlay: ngBackdropOverlay
+                    backdropOverlay: ngBackdropOverlay,
+                    backdropStripRegion: ngBackdropStripRegion?()
                   ) else {
                 return false
             }
@@ -492,7 +569,8 @@ final class I27TBTheseusRenderer: NSObject {
                     opaqueBackdrop: (hostView as? I27TBTheseusView)?.ngOpaqueBackdrop == true,
                     limitCompensation: ngNonblockingRendering,
                     backdropBlurRadius: ngBackdropBlurRadius,
-                    backdropOverlay: ngBackdropOverlay
+                    backdropOverlay: ngBackdropOverlay,
+                    backdropStripRegion: ngBackdropStripRegion?()
                   ) else {
                 return false
             }
@@ -1199,7 +1277,7 @@ final class I27TBTheseusRenderer: NSObject {
     private func updateDisplayLinkFrameRate() {
         guard let link = displayLink else { return }
 
-        let targetFPS = continuousUpdate ? 60 : currentRefractionQuality.frameRate
+        let targetFPS = continuousUpdate ? I27TBDisplayLinkDriver.I27TBFramesPerSecond.max.preferredFPS : currentRefractionQuality.frameRate
         link.preferredFramesPerSecond = targetFPS
     }
 

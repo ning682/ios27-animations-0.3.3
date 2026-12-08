@@ -49,6 +49,10 @@ public class I27TBTheseusTabBar: UIView {
         switch gesture.state {
         case .began:
             guard !isDragging, isUserInteractionEnabled, slotFrames.indices.contains(selectedIndex) else { return false }
+            let otherLive = (gestureRecognizers ?? []).contains {
+                $0 !== gesture && ($0.state == .began || $0.state == .changed)
+            }
+            if !otherLive { ngGestureGate.clear() }
             let index = findClosestItemIndex(to: gesture.location(in: contentView))
             guard items.indices.contains(index), items[index].ngEnabled else { return false }
             return ngGestureGate.begin(owner)
@@ -56,6 +60,31 @@ public class I27TBTheseusTabBar: UIView {
         case .ended, .cancelled, .failed: return ngGestureGate.end(owner)
         default: return false
         }
+    }
+
+    func ngCancelInteractionIfNeeded() {
+        ngGestureGate.clear()
+        if isDragging || isCollapsingLens {
+            endDragImmediately()
+        }
+    }
+
+    func ngHealStuckInteraction() {
+        let hasLiveGesture = (gestureRecognizers ?? []).contains {
+            $0.state == .began || $0.state == .changed
+        }
+        guard !hasLiveGesture else { return }
+        ngGestureGate.clear()
+        if isDragging || (isCollapsingLens && lensMorphAnimator?.isRunning != true) {
+            endDragImmediately()
+        }
+    }
+
+    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if ngUseHostPosition {
+            ngHealStuckInteraction()
+        }
+        return super.hitTest(point, with: event)
     }
 
     @objc private func ngTapped(_ gesture: UITapGestureRecognizer) {
@@ -468,6 +497,10 @@ public class I27TBTheseusTabBar: UIView {
         material.apply(to: &config, isDark: isDarkAppearance, activity: activity)
         if ngUseHostPosition { config.refraction.interiorSharpness = min(config.refraction.interiorSharpness, 0.82) }
         config.lensChain = usesIOS26Look ? .tabLens26 : (config.lensChain == .tabLens26 ? I27TBTheseusConfiguration.I27TBLensChain() : config.lensChain)
+        if ngUseHostPosition {
+            config.lensChain?.itemWarp = 0
+            config.lensChain?.itemLensing = 0
+        }
         config.nativeLens = usesIOS26Look
             ? .tabLens(height: Self.iOS26LensSize.height, traits: UITraitCollection(userInterfaceStyle: isDarkAppearance ? .dark : .light))
             : nil
@@ -487,7 +520,7 @@ public class I27TBTheseusTabBar: UIView {
         lensActivity = 0
         lensActivityTimestamp = nil
         guard lensActivityLink == nil else { return }
-        lensActivityLink = I27TBDisplayLinkDriver.shared.add(framesPerSecond: .fps(60)) { [weak self] timestamp in
+        lensActivityLink = I27TBDisplayLinkDriver.shared.add(framesPerSecond: .max) { [weak self] timestamp in
             self?.tickLensActivity(timestamp)
         }
         lensActivityLink?.isPaused = false
@@ -1498,7 +1531,7 @@ public class I27TBTheseusTabBar: UIView {
             itemView.lensTint = lensTint
             itemView.updateSelection(
                 isSelected: isSelected,
-                showsSelectedIcon: isSelected && !(ngUseHostPosition && isDragging),
+                showsSelectedIcon: isSelected,
                 tint: isSelected ? restingTint : glowed(unselected, under: itemView, glow: glow),
                 animated: animated
             )
@@ -1539,6 +1572,40 @@ public class I27TBTheseusTabBar: UIView {
     private func drawLensItems(in context: CGContext, from sourceView: UIView) {
         guard itemsHiddenForCapture else { return }
         Self.render(itemViews.map(\.captureTwinView), in: context, to: sourceView, within: context.boundingBoxOfClipPath)
+    }
+
+    private func ngHostedStripRegion() -> CGRect? {
+        guard ngUseHostPosition, let sourceView = theseusSourceView,
+              !backgroundView.frame.isEmpty else { return nil }
+        let expanded = backgroundView.frame.insetBy(dx: -44, dy: -36)
+        let rect = contentView.convert(expanded, to: sourceView)
+        guard rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.width.isFinite, rect.height.isFinite,
+              rect.width > 0, rect.height > 0 else { return nil }
+        return rect
+    }
+
+    private func ngHostedOverlaySignature() -> Int {
+        func q(_ value: CGFloat, _ step: CGFloat) -> Int {
+            value.isFinite ? Int((value * step).rounded()) : 0
+        }
+        var hasher = Hasher()
+        hasher.combine(backgroundView.isHidden)
+        hasher.combine(q(backgroundView.alpha, 100))
+        hasher.combine(systemIsDark)
+        hasher.combine(UIAccessibility.isReduceTransparencyEnabled)
+        hasher.combine(barShadowLayer.isHidden)
+        hasher.combine(q(CGFloat(barShadowLayer.opacity), 100))
+        hasher.combine(selectionView.isHidden)
+        if !selectionView.isHidden {
+            hasher.combine(q(selectionView.alpha, 100))
+            let sf = selectionView.layer.frame
+            hasher.combine(q(sf.origin.x, 10))
+            hasher.combine(q(sf.origin.y, 10))
+            hasher.combine(q(sf.size.width, 10))
+            hasher.combine(q(sf.size.height, 10))
+        }
+        return hasher.finalize()
     }
 
     /// Step 2 of hosted lens capture: draws the crisp opaque-matched bar platter,
@@ -1801,6 +1868,12 @@ public class I27TBTheseusTabBar: UIView {
             glassView.ngBackdropOverlay = { [weak self] context, sourceView in
                 self?.ngDrawHostedLensBackdrop(in: context, from: sourceView)
             }
+            glassView.ngBackdropStripRegion = { [weak self] in
+                self?.ngHostedStripRegion()
+            }
+            glassView.ngBackdropOverlaySignature = { [weak self] in
+                self?.ngHostedOverlaySignature() ?? 0
+            }
             glassView.setCaptureExcludedViews([self, ngExcludedBar].compactMap { $0 })
         } else if let bar = ngExcludedBar {
             glassView.setCaptureExcludedViews([bar])
@@ -1810,19 +1883,24 @@ public class I27TBTheseusTabBar: UIView {
         glassView.isUserInteractionEnabled = false
 
         if ngUseHostPosition {
-            contentView.insertSubview(glassView, aboveSubview: selectionView)
-            contentView.bringSubviewToFront(glassView)
+            if let itemsContainer = itemsContainerView, itemsContainer.superview === contentView {
+                contentView.insertSubview(glassView, belowSubview: itemsContainer)
+            } else {
+                contentView.insertSubview(glassView, aboveSubview: selectionView)
+            }
         } else { container.addSubview(glassView) }
         theseusView = glassView
         applyAdaptiveOverride()
-        glassView.captureWillBegin = { [weak self] in
-            self?.showCaptureTint(true)
-        }
-        glassView.captureDidEnd = { [weak self] in
-            self?.showCaptureTint(false)
-        }
-        glassView.captureItemLayer = { [weak self] context, sourceView in
-            self?.drawLensItems(in: context, from: sourceView)
+        if !ngUseHostPosition {
+            glassView.captureWillBegin = { [weak self] in
+                self?.showCaptureTint(true)
+            }
+            glassView.captureDidEnd = { [weak self] in
+                self?.showCaptureTint(false)
+            }
+            glassView.captureItemLayer = { [weak self] context, sourceView in
+                self?.drawLensItems(in: context, from: sourceView)
+            }
         }
     }
 
@@ -1835,14 +1913,24 @@ public class I27TBTheseusTabBar: UIView {
         if glassView.superview !== container {
             glassView.removeFromSuperview()
             if ngUseHostPosition {
-                contentView.insertSubview(glassView, aboveSubview: selectionView)
-                contentView.bringSubviewToFront(glassView)
+                if let itemsContainer = itemsContainerView, itemsContainer.superview === contentView {
+                    contentView.insertSubview(glassView, belowSubview: itemsContainer)
+                } else {
+                    contentView.insertSubview(glassView, aboveSubview: selectionView)
+                }
             } else { container.addSubview(glassView) }
         }
         if let sourceView = theseusSourceView, sourceView.bounds.width > 0, glassView.sourceView !== sourceView {
             glassView.sourceView = sourceView
         }
-        if ngUseHostPosition { contentView.bringSubviewToFront(glassView) }
+        if ngUseHostPosition {
+            if let itemsContainer = itemsContainerView, itemsContainer.superview === contentView {
+                contentView.insertSubview(glassView, belowSubview: itemsContainer)
+            } else {
+                contentView.insertSubview(glassView, aboveSubview: selectionView)
+            }
+            glassView.ngInvalidateBackdropStrip()
+        }
         glassView.resumeRendering()
         glassView.continuousUpdate = true
         glassView.invalidateBackground()
@@ -1952,9 +2040,11 @@ public class I27TBTheseusTabBar: UIView {
         setBarLifted(false)
 
         guard selectedIndex >= 0, selectedIndex < slotFrames.count else {
+            isCollapsingLens = false
             glassView.isHidden = true
             glassView.continuousUpdate = false
             glassView.pauseRendering()
+            glassView.ngInvalidateBackdropStrip()
             setLensFill(0, rim: -1)
             pillFadeDriver.stop()
             isPillFading = false
@@ -2041,6 +2131,7 @@ public class I27TBTheseusTabBar: UIView {
                 glassView.layer.transform = CATransform3DIdentity
                 glassView.continuousUpdate = false
                 glassView.pauseRendering()
+                glassView.ngInvalidateBackdropStrip()
             }
             self.setLensFill(0, rim: -1)
             self.setLensRefraction(1)
@@ -2087,6 +2178,7 @@ public class I27TBTheseusTabBar: UIView {
     /// Scales only the lens's item twins; the bar's own items never change size.
     private func setLensItemProgress(_ progress: CGFloat) {
         lensItemProgress = progress
+        guard !ngUseHostPosition else { return }
         let scale = 1 + (lensMaterial.itemScale - 1) * progress
         let iconScale = 1 + (lensMaterial.iconScale - 1) * progress
         let raster = max(lensMaterial.itemScale, 1) * max(lensMaterial.iconScale, 1) * Self.liftScale
@@ -2383,11 +2475,15 @@ public class I27TBTheseusTabBar: UIView {
 
     /// Native magnifies the live bar; no copy of the item is composited over the lens.
     private func updateHoveredItem(lensCenterX: CGFloat) {
-        guard !ngUseHostPosition, isDragging, !itemViews.isEmpty else { return }
+        guard isDragging, !itemViews.isEmpty else { return }
         let hovered = findClosestItemIndex(to: CGPoint(x: lensCenterX, y: 0))
         guard hovered != hoveredIndex else { return }
         let isFirst = hoveredIndex < 0
         hoveredIndex = hovered
+        if ngUseHostPosition {
+            applyItemTints(selectedAt: hovered, animated: false)
+            return
+        }
         if isFirst {
             applyItemTints(selectedAt: -1, animated: true)
         }
@@ -2411,6 +2507,7 @@ public class I27TBTheseusTabBar: UIView {
             glassView.layer.transform = CATransform3DIdentity
             glassView.continuousUpdate = false
             glassView.pauseRendering()
+            glassView.ngInvalidateBackdropStrip()
         }
         setLensFill(0, rim: -1)
         selectionView.layer.transform = CATransform3DIdentity
@@ -3165,7 +3262,7 @@ private final class I27TBSelectionAnimator {
         retarget()
         if displayLink == nil {
             lastTick = time
-            displayLink = I27TBDisplayLinkDriver.shared.add(framesPerSecond: .fps(60)) { [weak self] timestamp in
+            displayLink = I27TBDisplayLinkDriver.shared.add(framesPerSecond: .max) { [weak self] timestamp in
                 self?.update(at: timestamp)
             }
             displayLink?.isPaused = false
@@ -3223,7 +3320,7 @@ private final class I27TBSelectionAnimator {
 
     /// Closed-form spring over the real tick interval, so dropped frames neither slow nor stiffen it.
     private func update(at timestamp: CFTimeInterval) {
-        let dt = max(CGFloat(timestamp - lastTick), Self.frameInterval)
+        let dt = min(max(CGFloat(timestamp - lastTick), 1.0 / 240.0), 1.0 / 20.0)
         lastTick = timestamp
         guard targetFrame != .zero else { return }
         retarget(at: timestamp)
@@ -3333,7 +3430,7 @@ private final class I27TBLensMorphAnimator {
         startTime = CACurrentMediaTime()
         isRunning = true
 
-        displayLink = I27TBDisplayLinkDriver.shared.add(framesPerSecond: .fps(60)) { [weak self] _ in
+        displayLink = I27TBDisplayLinkDriver.shared.add(framesPerSecond: .max) { [weak self] _ in
             self?.tick()
         }
         displayLink?.isPaused = false
