@@ -977,7 +977,7 @@ def patch_display_link_driver(s):
         '''            case .max:
                 return 60''',
         '''            case .max:
-                return max(60, min(UIScreen.main.maximumFramesPerSecond, 120))''',
+                return Swift.max(60, Swift.min(UIScreen.main.maximumFramesPerSecond, 120))''',
         'DisplayLinkDriver ProMotion max FPS',
     )
     s = replace_once(

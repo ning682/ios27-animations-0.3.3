@@ -16,7 +16,7 @@ public final class I27TBDisplayLinkDriver {
             case .fps(let fps):
                 return fps
             case .max:
-                return max(60, min(UIScreen.main.maximumFramesPerSecond, 120))
+                return Swift.max(60, Swift.min(UIScreen.main.maximumFramesPerSecond, 120))
             }
         }
     }
