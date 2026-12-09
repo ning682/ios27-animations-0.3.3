@@ -5,6 +5,8 @@
 #import <math.h>
 #import <objc/message.h>
 #import <limits.h>
+#import <pthread.h>
+#import <stdatomic.h>
 #import <stdlib.h>
 #import <string.h>
 
@@ -34,7 +36,11 @@ static UIImage *I27TBTabExtractImageFromSubtree(UIView *root, CGFloat maxSlotWid
 static NSArray<UIView *> *I27TBValidatedControls(UITabBar *bar, NSMutableArray<UIView *> *controls, NSUInteger count);
 static BOOL I27TBIsBaseBar(UITabBar *bar);
 static NSInteger I27TBFindWatchedLayerIndex(CALayer *layer);
+static BOOL I27TBIsWatchedLayerPtrFast(void *ptr);
 static void I27TBRemoveWatchedSlot(NSUInteger idx);
+static void I27TBRemovePortalSlot(NSUInteger idx);
+static void I27TBTrackPortalOverlay(CALayer *portalLayer);
+static BOOL I27TBHasTrackedPortalOverlay(CALayer *portalLayer);
 static UITabBar *I27TBFindWatchedBarForLayer(CALayer *layer, BOOL *outIsExact);
 static UITabBar *I27TBFindWatchedBarForView(UIView *view, BOOL *outIsExact);
 static void I27TBRenderOverlayInContextUnlocked(UIView *overlay, CGRect frameInBar, CGContextRef ctx);
@@ -80,7 +86,7 @@ typedef UIView *(*I27TBHitIMP)(UITabBar *, SEL, CGPoint, UIEvent *);
 static I27TBHitIMP I27TBOrigHit;
 
 static UIView *I27TBHit(UITabBar *bar, SEL cmd, CGPoint pt, UIEvent *event) {
-    if (NSThread.isMainThread && I27TBIsEnabled() && !I27TBSystemTabIsCapturing() &&
+    if (pthread_main_np() && I27TBIsEnabled() && !I27TBSystemTabIsCapturing() &&
         [bar isKindOfClass:UITabBar.class] &&
         [I27TBSystemTabsBridge usesOverlay:bar]) {
         if (!bar.hidden && bar.alpha > 0.01 && bar.userInteractionEnabled &&
@@ -521,15 +527,24 @@ NSString *I27TBTabResourceBundlePath(void) {
 }
 
 static BOOL I27TBIsBaseBar(UITabBar *bar) {
-    return NSThread.isMainThread && I27TBIsEnabled() && !I27TBSystemTabIsCapturing() &&
+    return pthread_main_np() && I27TBIsEnabled() && !I27TBSystemTabIsCapturing() &&
            [bar isKindOfClass:UITabBar.class];
 }
 
 #define I27TB_MAX_WATCHED_BARS 16
 static void *I27TBWatchedLayerPtrs[I27TB_MAX_WATCHED_BARS];
+static void *I27TBWatchedMaskPtrs[I27TB_MAX_WATCHED_BARS];
+static _Atomic(void *) I27TBWatchedLayerPtrsAtomic[I27TB_MAX_WATCHED_BARS];
 static __weak UITabBar *I27TBWatchedBars[I27TB_MAX_WATCHED_BARS];
 static __weak CALayer *I27TBWatchedMasks[I27TB_MAX_WATCHED_BARS];
 static NSUInteger I27TBWatchedCount;
+static atomic_uint I27TBWatchedCountAtomic = ATOMIC_VAR_INIT(0);
+
+#define I27TB_MAX_PORTAL_OVERLAYS 16
+static void *I27TBActivePortalPtrs[I27TB_MAX_PORTAL_OVERLAYS];
+static __weak CALayer *I27TBActivePortalLayers[I27TB_MAX_PORTAL_OVERLAYS];
+static NSUInteger I27TBActivePortalCount;
+static atomic_uint I27TBActivePortalCountAtomic = ATOMIC_VAR_INIT(0);
 
 static BOOL I27TBInOverlayRender;
 static BOOL I27TBInOverlaySnapshot;
@@ -543,18 +558,83 @@ static NSInteger I27TBFindWatchedLayerIndex(CALayer *layer) {
     return -1;
 }
 
+static BOOL I27TBIsWatchedLayerPtrFast(void *ptr) {
+    unsigned int count = atomic_load_explicit(&I27TBWatchedCountAtomic, memory_order_relaxed);
+    if (__builtin_expect(count == 0 || !ptr, 1)) return NO;
+    if (count > I27TB_MAX_WATCHED_BARS) count = I27TB_MAX_WATCHED_BARS;
+    for (unsigned int i = 0; i < count; ++i) {
+        if (atomic_load_explicit(&I27TBWatchedLayerPtrsAtomic[i], memory_order_relaxed) == ptr) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static void I27TBRemoveWatchedSlot(NSUInteger idx) {
     if (idx >= I27TBWatchedCount) return;
     NSUInteger last = I27TBWatchedCount - 1;
     if (idx != last) {
         I27TBWatchedLayerPtrs[idx] = I27TBWatchedLayerPtrs[last];
+        I27TBWatchedMaskPtrs[idx] = I27TBWatchedMaskPtrs[last];
+        atomic_store_explicit(&I27TBWatchedLayerPtrsAtomic[idx], I27TBWatchedLayerPtrs[last], memory_order_relaxed);
         I27TBWatchedBars[idx] = I27TBWatchedBars[last];
         I27TBWatchedMasks[idx] = I27TBWatchedMasks[last];
     }
     I27TBWatchedLayerPtrs[last] = NULL;
+    I27TBWatchedMaskPtrs[last] = NULL;
+    atomic_store_explicit(&I27TBWatchedLayerPtrsAtomic[last], NULL, memory_order_relaxed);
     I27TBWatchedBars[last] = nil;
     I27TBWatchedMasks[last] = nil;
     I27TBWatchedCount = last;
+    atomic_store_explicit(&I27TBWatchedCountAtomic, (unsigned int)last, memory_order_release);
+}
+
+static void I27TBRemovePortalSlot(NSUInteger idx) {
+    if (idx >= I27TBActivePortalCount) return;
+    NSUInteger last = I27TBActivePortalCount - 1;
+    if (idx != last) {
+        I27TBActivePortalPtrs[idx] = I27TBActivePortalPtrs[last];
+        I27TBActivePortalLayers[idx] = I27TBActivePortalLayers[last];
+    }
+    I27TBActivePortalPtrs[last] = NULL;
+    I27TBActivePortalLayers[last] = nil;
+    I27TBActivePortalCount = last;
+    atomic_store_explicit(&I27TBActivePortalCountAtomic, (unsigned int)last, memory_order_release);
+}
+
+static void I27TBTrackPortalOverlay(CALayer *portalLayer) {
+    if (!portalLayer) return;
+    void *ptr = (__bridge void *)portalLayer;
+    for (NSUInteger i = 0; i < I27TBActivePortalCount; ) {
+        CALayer *existing = I27TBActivePortalLayers[i];
+        if (!existing) {
+            I27TBRemovePortalSlot(i);
+            continue;
+        }
+        if (existing == portalLayer || I27TBActivePortalPtrs[i] == ptr) {
+            I27TBActivePortalPtrs[i] = ptr;
+            I27TBActivePortalLayers[i] = portalLayer;
+            return;
+        }
+        ++i;
+    }
+    if (I27TBActivePortalCount < I27TB_MAX_PORTAL_OVERLAYS) {
+        I27TBActivePortalPtrs[I27TBActivePortalCount] = ptr;
+        I27TBActivePortalLayers[I27TBActivePortalCount] = portalLayer;
+        I27TBActivePortalCount++;
+        atomic_store_explicit(&I27TBActivePortalCountAtomic, (unsigned int)I27TBActivePortalCount, memory_order_release);
+    }
+}
+
+static BOOL I27TBHasTrackedPortalOverlay(CALayer *portalLayer) {
+    if (__builtin_expect(atomic_load_explicit(&I27TBActivePortalCountAtomic, memory_order_relaxed) == 0 || !portalLayer, 1)) {
+        return NO;
+    }
+    void *ptr = (__bridge void *)portalLayer;
+    for (NSUInteger i = 0; i < I27TBActivePortalCount; ++i) {
+        if (I27TBActivePortalPtrs[i] == ptr) return YES;
+    }
+    return NO;
 }
 
 static char I27TBPortalOverlayLayerKey;
@@ -605,14 +685,23 @@ static UITabBar *I27TBFindWatchedBarForView(UIView *view, BOOL *outIsExact) {
 }
 
 void I27TBSystemTabWatchBarLayer(UITabBar *bar, CALayer *mask) {
-    if (!NSThread.isMainThread || !bar || !mask) return;
+    if (!pthread_main_np() || !bar || !mask) return;
     CALayer *layer = bar.layer;
     if (!layer) return;
+    void *ptr = (__bridge void *)layer;
+    void *maskPtr = (__bridge void *)mask;
+    // Steady-state O(1) fast return: avoids object_getClass and __weak lock
+    // traffic on 120Hz presentation frames when the exact (layer, mask) is
+    // already registered.
+    for (NSUInteger i = 0; i < I27TBWatchedCount; ++i) {
+        if (I27TBWatchedLayerPtrs[i] == ptr && I27TBWatchedMaskPtrs[i] == maskPtr) {
+            return;
+        }
+    }
     Class barCls = object_getClass(bar);
     if (barCls && barCls != UITabBar.class) {
         I27TBEnsureSubclassSnapshotHooks(barCls);
     }
-    void *ptr = (__bridge void *)layer;
     for (NSUInteger i = 0; i < I27TBWatchedCount; ) {
         UITabBar *existingBar = I27TBWatchedBars[i];
         CALayer *existingMask = I27TBWatchedMasks[i];
@@ -622,6 +711,8 @@ void I27TBSystemTabWatchBarLayer(UITabBar *bar, CALayer *mask) {
         }
         if (existingBar == bar || I27TBWatchedLayerPtrs[i] == ptr) {
             I27TBWatchedLayerPtrs[i] = ptr;
+            I27TBWatchedMaskPtrs[i] = maskPtr;
+            atomic_store_explicit(&I27TBWatchedLayerPtrsAtomic[i], ptr, memory_order_release);
             I27TBWatchedBars[i] = bar;
             I27TBWatchedMasks[i] = mask;
             return;
@@ -630,14 +721,17 @@ void I27TBSystemTabWatchBarLayer(UITabBar *bar, CALayer *mask) {
     }
     if (I27TBWatchedCount < I27TB_MAX_WATCHED_BARS) {
         I27TBWatchedLayerPtrs[I27TBWatchedCount] = ptr;
+        I27TBWatchedMaskPtrs[I27TBWatchedCount] = maskPtr;
+        atomic_store_explicit(&I27TBWatchedLayerPtrsAtomic[I27TBWatchedCount], ptr, memory_order_release);
         I27TBWatchedBars[I27TBWatchedCount] = bar;
         I27TBWatchedMasks[I27TBWatchedCount] = mask;
         I27TBWatchedCount++;
+        atomic_store_explicit(&I27TBWatchedCountAtomic, (unsigned int)I27TBWatchedCount, memory_order_release);
     }
 }
 
 void I27TBSystemTabUnwatchBarLayer(UITabBar *bar) {
-    if (!NSThread.isMainThread || !bar || I27TBWatchedCount == 0) return;
+    if (!pthread_main_np() || !bar || I27TBWatchedCount == 0) return;
     void *ptr = (__bridge void *)bar.layer;
     for (NSUInteger i = 0; i < I27TBWatchedCount; ) {
         UITabBar *existingBar = I27TBWatchedBars[i];
@@ -763,7 +857,16 @@ static UIView *I27TBMakeOverlaySnapshotView(UITabBar *bar, CGRect rect, BOOL aft
 }
 
 static void I27TBClearPortalOverlay(CALayer *portalLayer) {
-    if (!portalLayer) return;
+    if (__builtin_expect(!I27TBHasTrackedPortalOverlay(portalLayer), 1)) return;
+    void *ptr = (__bridge void *)portalLayer;
+    for (NSUInteger i = 0; i < I27TBActivePortalCount; ) {
+        CALayer *existingLayer = I27TBActivePortalLayers[i];
+        if (!existingLayer || existingLayer == portalLayer || I27TBActivePortalPtrs[i] == ptr) {
+            I27TBRemovePortalSlot(i);
+            continue;
+        }
+        ++i;
+    }
     CALayer *existing = objc_getAssociatedObject(portalLayer, &I27TBPortalOverlayLayerKey);
     if (existing) {
         [CATransaction begin];
@@ -796,6 +899,7 @@ static void I27TBApplyPortalOverlay(CALayer *portalLayer, UITabBar *bar) {
         layer.contentsGravity = kCAGravityResize;
         objc_setAssociatedObject(portalLayer, &I27TBPortalOverlayLayerKey, layer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    I27TBTrackPortalOverlay(portalLayer);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     layer.contents = (__bridge id)img.CGImage;
@@ -846,7 +950,9 @@ static IMP I27TBFindSubclassOrigIMP(Class cls, SEL sel, IMP fallback) {
 }
 
 static void I27TBPortalSetSourceLayer(CALayer *portalLayer, SEL cmd, CALayer *sourceLayer) {
-    if (NSThread.isMainThread && I27TBWatchedCount > 0 && I27TBIsEnabled() && !I27TBSystemTabIsCapturing() && sourceLayer) {
+    if (sourceLayer &&
+        atomic_load_explicit(&I27TBWatchedCountAtomic, memory_order_relaxed) > 0 &&
+        pthread_main_np() && I27TBIsEnabled() && !I27TBSystemTabIsCapturing()) {
         BOOL exact = NO;
         UITabBar *bar = I27TBFindWatchedBarForLayer(sourceLayer, &exact);
         if (bar && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
@@ -857,15 +963,27 @@ static void I27TBPortalSetSourceLayer(CALayer *portalLayer, SEL cmd, CALayer *so
             return;
         }
     }
-    if (NSThread.isMainThread) I27TBClearPortalOverlay(portalLayer);
+    if (__builtin_expect(atomic_load_explicit(&I27TBActivePortalCountAtomic, memory_order_relaxed) > 0, 0) &&
+        pthread_main_np()) {
+        I27TBClearPortalOverlay(portalLayer);
+    }
     I27TBOrigPortalSetSourceLayer(portalLayer, cmd, sourceLayer);
 }
 
 static void I27TBPortalViewSetSourceView(UIView *portalView, SEL cmd, UIView *sourceView) {
     I27TBOrigPortalViewSetSourceView(portalView, cmd, sourceView);
-    if (!NSThread.isMainThread || I27TBWatchedCount == 0 || !I27TBIsEnabled() || I27TBSystemTabIsCapturing()) return;
+    if (__builtin_expect(atomic_load_explicit(&I27TBWatchedCountAtomic, memory_order_relaxed) == 0, 1)) {
+        if (__builtin_expect(atomic_load_explicit(&I27TBActivePortalCountAtomic, memory_order_relaxed) > 0, 0) &&
+            !sourceView && pthread_main_np()) {
+            I27TBClearPortalOverlay(portalView.layer);
+        }
+        return;
+    }
+    if (!pthread_main_np() || !I27TBIsEnabled() || I27TBSystemTabIsCapturing()) return;
     if (!sourceView) {
-        I27TBClearPortalOverlay(portalView.layer);
+        if (__builtin_expect(atomic_load_explicit(&I27TBActivePortalCountAtomic, memory_order_relaxed) > 0, 0)) {
+            I27TBClearPortalOverlay(portalView.layer);
+        }
         return;
     }
     BOOL exact = NO;
@@ -883,7 +1001,9 @@ static void I27TBPortalViewSetSourceView(UIView *portalView, SEL cmd, UIView *so
 
 static id I27TBPortalViewInitWithSourceView(UIView *portalView, SEL cmd, UIView *sourceView) {
     UIView *res = I27TBOrigPortalViewInitWithSourceView(portalView, cmd, sourceView);
-    if (res && NSThread.isMainThread && I27TBWatchedCount > 0 && I27TBIsEnabled() && !I27TBSystemTabIsCapturing() && sourceView) {
+    if (res && sourceView &&
+        atomic_load_explicit(&I27TBWatchedCountAtomic, memory_order_relaxed) > 0 &&
+        pthread_main_np() && I27TBIsEnabled() && !I27TBSystemTabIsCapturing()) {
         BOOL exact = NO;
         UITabBar *bar = I27TBFindWatchedBarForView(sourceView, &exact);
         if (bar && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
@@ -1024,7 +1144,14 @@ static BOOL I27TBDrawHierarchy(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUp
 }
 
 static void I27TBSetMask(CALayer *layer, SEL cmd, CALayer *mask) {
-    if (NSThread.isMainThread && I27TBWatchedCount > 0 && I27TBIsEnabled()) {
+    // Ultra-fast lock-free pointer filter: 99.999% of CALayer -setMask: calls
+    // (e.g. cell/avatar corner tweaks like XHWYCellCorner / WCRefine) exit in
+    // ~1ns with zero ObjC messaging and zero runtime locks.
+    if (__builtin_expect(!I27TBIsWatchedLayerPtrFast((__bridge void *)layer), 1)) {
+        I27TBOrigSetMask(layer, cmd, mask);
+        return;
+    }
+    if (pthread_main_np() && I27TBIsEnabled()) {
         NSInteger idx = I27TBFindWatchedLayerIndex(layer);
         if (idx >= 0) {
             UITabBar *bar = I27TBWatchedBars[idx];
@@ -1042,8 +1169,13 @@ static void I27TBSetMask(CALayer *layer, SEL cmd, CALayer *mask) {
 }
 
 static void I27TBRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx) {
-    if (NSThread.isMainThread && I27TBWatchedCount > 0 && !I27TBInOverlayRender &&
-        !I27TBSystemTabIsCapturing() && I27TBIsEnabled()) {
+    if (__builtin_expect(atomic_load_explicit(&I27TBWatchedCountAtomic, memory_order_relaxed) == 0 ||
+                         I27TBInOverlayRender || I27TBSystemTabIsCapturing() ||
+                         !pthread_main_np() || !I27TBIsEnabled(), 1)) {
+        I27TBOrigRenderInContext(layer, cmd, ctx);
+        return;
+    }
+    {
         BOOL exact = NO;
         UITabBar *directBar = I27TBFindWatchedBarForLayer(layer, &exact);
         if (directBar && [I27TBSystemTabsBridge hasPresentedOverlay:directBar]) {
@@ -1070,23 +1202,25 @@ static void I27TBRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx) {
                 I27TBRemoveWatchedSlot(i);
                 continue;
             }
-            if ([I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
-                CALayer *ancestor = bar.layer.superlayer;
-                BOOL isAncestor = NO;
-                for (int hop = 0; ancestor && hop < 10; ++hop) {
-                    if (ancestor == layer) {
-                        isAncestor = YES;
-                        break;
-                    }
-                    ancestor = ancestor.superlayer;
+            // Check pointer ancestry FIRST before bridging into Swift
+            // hasPresentedOverlay:, avoiding unnecessary Swift calls on
+            // non-ancestor snapshots (cells, avatars, bubbles).
+            CALayer *ancestor = bar.layer.superlayer;
+            BOOL isAncestor = NO;
+            for (int hop = 0; ancestor && hop < 10; ++hop) {
+                if (ancestor == layer) {
+                    isAncestor = YES;
+                    break;
                 }
-                if (isAncestor && matchCount < I27TB_MAX_WATCHED_BARS) {
-                    matchedBars[matchCount] = bar;
-                    matchedOverlays[matchCount] = [I27TBSystemTabsBridge overlayViewForBar:bar];
-                    savedBarHidden[matchCount] = bar.layer.hidden;
-                    savedOverlayHidden[matchCount] = matchedOverlays[matchCount] ? matchedOverlays[matchCount].layer.hidden : YES;
-                    matchCount++;
-                }
+                ancestor = ancestor.superlayer;
+            }
+            if (isAncestor && matchCount < I27TB_MAX_WATCHED_BARS &&
+                [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+                matchedBars[matchCount] = bar;
+                matchedOverlays[matchCount] = [I27TBSystemTabsBridge overlayViewForBar:bar];
+                savedBarHidden[matchCount] = bar.layer.hidden;
+                savedOverlayHidden[matchCount] = matchedOverlays[matchCount] ? matchedOverlays[matchCount].layer.hidden : YES;
+                matchCount++;
             }
             ++i;
         }

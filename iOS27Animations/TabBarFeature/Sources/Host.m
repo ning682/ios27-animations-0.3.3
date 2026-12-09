@@ -5,6 +5,8 @@
 #import <math.h>
 #import <objc/message.h>
 #import <limits.h>
+#import <pthread.h>
+#import <stdatomic.h>
 #import <stdlib.h>
 #import <string.h>
 
@@ -34,7 +36,11 @@ static UIImage *NGTabExtractImageFromSubtree(UIView *root, CGFloat maxSlotWidth,
 static NSArray<UIView *> *NGValidatedControls(UITabBar *bar, NSMutableArray<UIView *> *controls, NSUInteger count);
 static BOOL NGIsBaseBar(UITabBar *bar);
 static NSInteger NGFindWatchedLayerIndex(CALayer *layer);
+static BOOL NGIsWatchedLayerPtrFast(void *ptr);
 static void NGRemoveWatchedSlot(NSUInteger idx);
+static void NGRemovePortalSlot(NSUInteger idx);
+static void NGTrackPortalOverlay(CALayer *portalLayer);
+static BOOL NGHasTrackedPortalOverlay(CALayer *portalLayer);
 static UITabBar *NGFindWatchedBarForLayer(CALayer *layer, BOOL *outIsExact);
 static UITabBar *NGFindWatchedBarForView(UIView *view, BOOL *outIsExact);
 static void NGRenderOverlayInContextUnlocked(UIView *overlay, CGRect frameInBar, CGContextRef ctx);
@@ -80,7 +86,7 @@ typedef UIView *(*NGHitIMP)(UITabBar *, SEL, CGPoint, UIEvent *);
 static NGHitIMP NGOrigHit;
 
 static UIView *NGHit(UITabBar *bar, SEL cmd, CGPoint pt, UIEvent *event) {
-    if (NSThread.isMainThread && I27TBIsEnabled() && !NGSystemTabIsCapturing() &&
+    if (pthread_main_np() && I27TBIsEnabled() && !NGSystemTabIsCapturing() &&
         [bar isKindOfClass:UITabBar.class] &&
         [NGSystemTabsBridge usesOverlay:bar]) {
         if (!bar.hidden && bar.alpha > 0.01 && bar.userInteractionEnabled &&
@@ -521,15 +527,24 @@ NSString *NGTabResourceBundlePath(void) {
 }
 
 static BOOL NGIsBaseBar(UITabBar *bar) {
-    return NSThread.isMainThread && I27TBIsEnabled() && !NGSystemTabIsCapturing() &&
+    return pthread_main_np() && I27TBIsEnabled() && !NGSystemTabIsCapturing() &&
            [bar isKindOfClass:UITabBar.class];
 }
 
 #define NG_MAX_WATCHED_BARS 16
 static void *NGWatchedLayerPtrs[NG_MAX_WATCHED_BARS];
+static void *NGWatchedMaskPtrs[NG_MAX_WATCHED_BARS];
+static _Atomic(void *) NGWatchedLayerPtrsAtomic[NG_MAX_WATCHED_BARS];
 static __weak UITabBar *NGWatchedBars[NG_MAX_WATCHED_BARS];
 static __weak CALayer *NGWatchedMasks[NG_MAX_WATCHED_BARS];
 static NSUInteger NGWatchedCount;
+static atomic_uint NGWatchedCountAtomic = ATOMIC_VAR_INIT(0);
+
+#define NG_MAX_PORTAL_OVERLAYS 16
+static void *NGActivePortalPtrs[NG_MAX_PORTAL_OVERLAYS];
+static __weak CALayer *NGActivePortalLayers[NG_MAX_PORTAL_OVERLAYS];
+static NSUInteger NGActivePortalCount;
+static atomic_uint NGActivePortalCountAtomic = ATOMIC_VAR_INIT(0);
 
 static BOOL NGInOverlayRender;
 static BOOL NGInOverlaySnapshot;
@@ -543,18 +558,83 @@ static NSInteger NGFindWatchedLayerIndex(CALayer *layer) {
     return -1;
 }
 
+static BOOL NGIsWatchedLayerPtrFast(void *ptr) {
+    unsigned int count = atomic_load_explicit(&NGWatchedCountAtomic, memory_order_relaxed);
+    if (__builtin_expect(count == 0 || !ptr, 1)) return NO;
+    if (count > NG_MAX_WATCHED_BARS) count = NG_MAX_WATCHED_BARS;
+    for (unsigned int i = 0; i < count; ++i) {
+        if (atomic_load_explicit(&NGWatchedLayerPtrsAtomic[i], memory_order_relaxed) == ptr) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static void NGRemoveWatchedSlot(NSUInteger idx) {
     if (idx >= NGWatchedCount) return;
     NSUInteger last = NGWatchedCount - 1;
     if (idx != last) {
         NGWatchedLayerPtrs[idx] = NGWatchedLayerPtrs[last];
+        NGWatchedMaskPtrs[idx] = NGWatchedMaskPtrs[last];
+        atomic_store_explicit(&NGWatchedLayerPtrsAtomic[idx], NGWatchedLayerPtrs[last], memory_order_relaxed);
         NGWatchedBars[idx] = NGWatchedBars[last];
         NGWatchedMasks[idx] = NGWatchedMasks[last];
     }
     NGWatchedLayerPtrs[last] = NULL;
+    NGWatchedMaskPtrs[last] = NULL;
+    atomic_store_explicit(&NGWatchedLayerPtrsAtomic[last], NULL, memory_order_relaxed);
     NGWatchedBars[last] = nil;
     NGWatchedMasks[last] = nil;
     NGWatchedCount = last;
+    atomic_store_explicit(&NGWatchedCountAtomic, (unsigned int)last, memory_order_release);
+}
+
+static void NGRemovePortalSlot(NSUInteger idx) {
+    if (idx >= NGActivePortalCount) return;
+    NSUInteger last = NGActivePortalCount - 1;
+    if (idx != last) {
+        NGActivePortalPtrs[idx] = NGActivePortalPtrs[last];
+        NGActivePortalLayers[idx] = NGActivePortalLayers[last];
+    }
+    NGActivePortalPtrs[last] = NULL;
+    NGActivePortalLayers[last] = nil;
+    NGActivePortalCount = last;
+    atomic_store_explicit(&NGActivePortalCountAtomic, (unsigned int)last, memory_order_release);
+}
+
+static void NGTrackPortalOverlay(CALayer *portalLayer) {
+    if (!portalLayer) return;
+    void *ptr = (__bridge void *)portalLayer;
+    for (NSUInteger i = 0; i < NGActivePortalCount; ) {
+        CALayer *existing = NGActivePortalLayers[i];
+        if (!existing) {
+            NGRemovePortalSlot(i);
+            continue;
+        }
+        if (existing == portalLayer || NGActivePortalPtrs[i] == ptr) {
+            NGActivePortalPtrs[i] = ptr;
+            NGActivePortalLayers[i] = portalLayer;
+            return;
+        }
+        ++i;
+    }
+    if (NGActivePortalCount < NG_MAX_PORTAL_OVERLAYS) {
+        NGActivePortalPtrs[NGActivePortalCount] = ptr;
+        NGActivePortalLayers[NGActivePortalCount] = portalLayer;
+        NGActivePortalCount++;
+        atomic_store_explicit(&NGActivePortalCountAtomic, (unsigned int)NGActivePortalCount, memory_order_release);
+    }
+}
+
+static BOOL NGHasTrackedPortalOverlay(CALayer *portalLayer) {
+    if (__builtin_expect(atomic_load_explicit(&NGActivePortalCountAtomic, memory_order_relaxed) == 0 || !portalLayer, 1)) {
+        return NO;
+    }
+    void *ptr = (__bridge void *)portalLayer;
+    for (NSUInteger i = 0; i < NGActivePortalCount; ++i) {
+        if (NGActivePortalPtrs[i] == ptr) return YES;
+    }
+    return NO;
 }
 
 static char NGPortalOverlayLayerKey;
@@ -605,14 +685,23 @@ static UITabBar *NGFindWatchedBarForView(UIView *view, BOOL *outIsExact) {
 }
 
 void NGSystemTabWatchBarLayer(UITabBar *bar, CALayer *mask) {
-    if (!NSThread.isMainThread || !bar || !mask) return;
+    if (!pthread_main_np() || !bar || !mask) return;
     CALayer *layer = bar.layer;
     if (!layer) return;
+    void *ptr = (__bridge void *)layer;
+    void *maskPtr = (__bridge void *)mask;
+    // Steady-state O(1) fast return: avoids object_getClass and __weak lock
+    // traffic on 120Hz presentation frames when the exact (layer, mask) is
+    // already registered.
+    for (NSUInteger i = 0; i < NGWatchedCount; ++i) {
+        if (NGWatchedLayerPtrs[i] == ptr && NGWatchedMaskPtrs[i] == maskPtr) {
+            return;
+        }
+    }
     Class barCls = object_getClass(bar);
     if (barCls && barCls != UITabBar.class) {
         NGEnsureSubclassSnapshotHooks(barCls);
     }
-    void *ptr = (__bridge void *)layer;
     for (NSUInteger i = 0; i < NGWatchedCount; ) {
         UITabBar *existingBar = NGWatchedBars[i];
         CALayer *existingMask = NGWatchedMasks[i];
@@ -622,6 +711,8 @@ void NGSystemTabWatchBarLayer(UITabBar *bar, CALayer *mask) {
         }
         if (existingBar == bar || NGWatchedLayerPtrs[i] == ptr) {
             NGWatchedLayerPtrs[i] = ptr;
+            NGWatchedMaskPtrs[i] = maskPtr;
+            atomic_store_explicit(&NGWatchedLayerPtrsAtomic[i], ptr, memory_order_release);
             NGWatchedBars[i] = bar;
             NGWatchedMasks[i] = mask;
             return;
@@ -630,14 +721,17 @@ void NGSystemTabWatchBarLayer(UITabBar *bar, CALayer *mask) {
     }
     if (NGWatchedCount < NG_MAX_WATCHED_BARS) {
         NGWatchedLayerPtrs[NGWatchedCount] = ptr;
+        NGWatchedMaskPtrs[NGWatchedCount] = maskPtr;
+        atomic_store_explicit(&NGWatchedLayerPtrsAtomic[NGWatchedCount], ptr, memory_order_release);
         NGWatchedBars[NGWatchedCount] = bar;
         NGWatchedMasks[NGWatchedCount] = mask;
         NGWatchedCount++;
+        atomic_store_explicit(&NGWatchedCountAtomic, (unsigned int)NGWatchedCount, memory_order_release);
     }
 }
 
 void NGSystemTabUnwatchBarLayer(UITabBar *bar) {
-    if (!NSThread.isMainThread || !bar || NGWatchedCount == 0) return;
+    if (!pthread_main_np() || !bar || NGWatchedCount == 0) return;
     void *ptr = (__bridge void *)bar.layer;
     for (NSUInteger i = 0; i < NGWatchedCount; ) {
         UITabBar *existingBar = NGWatchedBars[i];
@@ -763,7 +857,16 @@ static UIView *NGMakeOverlaySnapshotView(UITabBar *bar, CGRect rect, BOOL afterU
 }
 
 static void NGClearPortalOverlay(CALayer *portalLayer) {
-    if (!portalLayer) return;
+    if (__builtin_expect(!NGHasTrackedPortalOverlay(portalLayer), 1)) return;
+    void *ptr = (__bridge void *)portalLayer;
+    for (NSUInteger i = 0; i < NGActivePortalCount; ) {
+        CALayer *existingLayer = NGActivePortalLayers[i];
+        if (!existingLayer || existingLayer == portalLayer || NGActivePortalPtrs[i] == ptr) {
+            NGRemovePortalSlot(i);
+            continue;
+        }
+        ++i;
+    }
     CALayer *existing = objc_getAssociatedObject(portalLayer, &NGPortalOverlayLayerKey);
     if (existing) {
         [CATransaction begin];
@@ -796,6 +899,7 @@ static void NGApplyPortalOverlay(CALayer *portalLayer, UITabBar *bar) {
         layer.contentsGravity = kCAGravityResize;
         objc_setAssociatedObject(portalLayer, &NGPortalOverlayLayerKey, layer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    NGTrackPortalOverlay(portalLayer);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     layer.contents = (__bridge id)img.CGImage;
@@ -846,7 +950,9 @@ static IMP NGFindSubclassOrigIMP(Class cls, SEL sel, IMP fallback) {
 }
 
 static void NGPortalSetSourceLayer(CALayer *portalLayer, SEL cmd, CALayer *sourceLayer) {
-    if (NSThread.isMainThread && NGWatchedCount > 0 && I27TBIsEnabled() && !NGSystemTabIsCapturing() && sourceLayer) {
+    if (sourceLayer &&
+        atomic_load_explicit(&NGWatchedCountAtomic, memory_order_relaxed) > 0 &&
+        pthread_main_np() && I27TBIsEnabled() && !NGSystemTabIsCapturing()) {
         BOOL exact = NO;
         UITabBar *bar = NGFindWatchedBarForLayer(sourceLayer, &exact);
         if (bar && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
@@ -857,15 +963,27 @@ static void NGPortalSetSourceLayer(CALayer *portalLayer, SEL cmd, CALayer *sourc
             return;
         }
     }
-    if (NSThread.isMainThread) NGClearPortalOverlay(portalLayer);
+    if (__builtin_expect(atomic_load_explicit(&NGActivePortalCountAtomic, memory_order_relaxed) > 0, 0) &&
+        pthread_main_np()) {
+        NGClearPortalOverlay(portalLayer);
+    }
     NGOrigPortalSetSourceLayer(portalLayer, cmd, sourceLayer);
 }
 
 static void NGPortalViewSetSourceView(UIView *portalView, SEL cmd, UIView *sourceView) {
     NGOrigPortalViewSetSourceView(portalView, cmd, sourceView);
-    if (!NSThread.isMainThread || NGWatchedCount == 0 || !I27TBIsEnabled() || NGSystemTabIsCapturing()) return;
+    if (__builtin_expect(atomic_load_explicit(&NGWatchedCountAtomic, memory_order_relaxed) == 0, 1)) {
+        if (__builtin_expect(atomic_load_explicit(&NGActivePortalCountAtomic, memory_order_relaxed) > 0, 0) &&
+            !sourceView && pthread_main_np()) {
+            NGClearPortalOverlay(portalView.layer);
+        }
+        return;
+    }
+    if (!pthread_main_np() || !I27TBIsEnabled() || NGSystemTabIsCapturing()) return;
     if (!sourceView) {
-        NGClearPortalOverlay(portalView.layer);
+        if (__builtin_expect(atomic_load_explicit(&NGActivePortalCountAtomic, memory_order_relaxed) > 0, 0)) {
+            NGClearPortalOverlay(portalView.layer);
+        }
         return;
     }
     BOOL exact = NO;
@@ -883,7 +1001,9 @@ static void NGPortalViewSetSourceView(UIView *portalView, SEL cmd, UIView *sourc
 
 static id NGPortalViewInitWithSourceView(UIView *portalView, SEL cmd, UIView *sourceView) {
     UIView *res = NGOrigPortalViewInitWithSourceView(portalView, cmd, sourceView);
-    if (res && NSThread.isMainThread && NGWatchedCount > 0 && I27TBIsEnabled() && !NGSystemTabIsCapturing() && sourceView) {
+    if (res && sourceView &&
+        atomic_load_explicit(&NGWatchedCountAtomic, memory_order_relaxed) > 0 &&
+        pthread_main_np() && I27TBIsEnabled() && !NGSystemTabIsCapturing()) {
         BOOL exact = NO;
         UITabBar *bar = NGFindWatchedBarForView(sourceView, &exact);
         if (bar && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
@@ -1024,7 +1144,14 @@ static BOOL NGDrawHierarchy(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdat
 }
 
 static void NGSetMask(CALayer *layer, SEL cmd, CALayer *mask) {
-    if (NSThread.isMainThread && NGWatchedCount > 0 && I27TBIsEnabled()) {
+    // Ultra-fast lock-free pointer filter: 99.999% of CALayer -setMask: calls
+    // (e.g. cell/avatar corner tweaks like XHWYCellCorner / WCRefine) exit in
+    // ~1ns with zero ObjC messaging and zero runtime locks.
+    if (__builtin_expect(!NGIsWatchedLayerPtrFast((__bridge void *)layer), 1)) {
+        NGOrigSetMask(layer, cmd, mask);
+        return;
+    }
+    if (pthread_main_np() && I27TBIsEnabled()) {
         NSInteger idx = NGFindWatchedLayerIndex(layer);
         if (idx >= 0) {
             UITabBar *bar = NGWatchedBars[idx];
@@ -1042,8 +1169,13 @@ static void NGSetMask(CALayer *layer, SEL cmd, CALayer *mask) {
 }
 
 static void NGRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx) {
-    if (NSThread.isMainThread && NGWatchedCount > 0 && !NGInOverlayRender &&
-        !NGSystemTabIsCapturing() && I27TBIsEnabled()) {
+    if (__builtin_expect(atomic_load_explicit(&NGWatchedCountAtomic, memory_order_relaxed) == 0 ||
+                         NGInOverlayRender || NGSystemTabIsCapturing() ||
+                         !pthread_main_np() || !I27TBIsEnabled(), 1)) {
+        NGOrigRenderInContext(layer, cmd, ctx);
+        return;
+    }
+    {
         BOOL exact = NO;
         UITabBar *directBar = NGFindWatchedBarForLayer(layer, &exact);
         if (directBar && [NGSystemTabsBridge hasPresentedOverlay:directBar]) {
@@ -1070,23 +1202,25 @@ static void NGRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx) {
                 NGRemoveWatchedSlot(i);
                 continue;
             }
-            if ([NGSystemTabsBridge hasPresentedOverlay:bar]) {
-                CALayer *ancestor = bar.layer.superlayer;
-                BOOL isAncestor = NO;
-                for (int hop = 0; ancestor && hop < 10; ++hop) {
-                    if (ancestor == layer) {
-                        isAncestor = YES;
-                        break;
-                    }
-                    ancestor = ancestor.superlayer;
+            // Check pointer ancestry FIRST before bridging into Swift
+            // hasPresentedOverlay:, avoiding unnecessary Swift calls on
+            // non-ancestor snapshots (cells, avatars, bubbles).
+            CALayer *ancestor = bar.layer.superlayer;
+            BOOL isAncestor = NO;
+            for (int hop = 0; ancestor && hop < 10; ++hop) {
+                if (ancestor == layer) {
+                    isAncestor = YES;
+                    break;
                 }
-                if (isAncestor && matchCount < NG_MAX_WATCHED_BARS) {
-                    matchedBars[matchCount] = bar;
-                    matchedOverlays[matchCount] = [NGSystemTabsBridge overlayViewForBar:bar];
-                    savedBarHidden[matchCount] = bar.layer.hidden;
-                    savedOverlayHidden[matchCount] = matchedOverlays[matchCount] ? matchedOverlays[matchCount].layer.hidden : YES;
-                    matchCount++;
-                }
+                ancestor = ancestor.superlayer;
+            }
+            if (isAncestor && matchCount < NG_MAX_WATCHED_BARS &&
+                [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+                matchedBars[matchCount] = bar;
+                matchedOverlays[matchCount] = [NGSystemTabsBridge overlayViewForBar:bar];
+                savedBarHidden[matchCount] = bar.layer.hidden;
+                savedOverlayHidden[matchCount] = matchedOverlays[matchCount] ? matchedOverlays[matchCount].layer.hidden : YES;
+                matchCount++;
             }
             ++i;
         }

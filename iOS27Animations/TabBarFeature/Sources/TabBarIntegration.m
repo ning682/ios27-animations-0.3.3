@@ -54,7 +54,12 @@ BOOL I27TBCanInstallHooks(void) {
 }
 
 BOOL I27TBIsEnabled(void) {
-    return atomic_load(&I27TBEnabled) && I27TBCanInstallHooks();
+    // Hot-path lock-free atomic check: startup, reload, hook install and the
+    // dyld add-image callback guard legacy conflict detection so CALayer/UIKit
+    // hot hooks never contend on libobjc's global runtimeLock.
+    return atomic_load_explicit(&I27TBEnabled, memory_order_relaxed) &&
+           atomic_load_explicit(&I27TBEligible, memory_order_relaxed) &&
+           !atomic_load_explicit(&I27TBLegacyConflict, memory_order_relaxed);
 }
 
 static BOOL I27TBLoadEnabled(BOOL *outEnabled) {

@@ -181,8 +181,9 @@ private struct I27TBTabData: Equatable {
             parent.insertSubview(glass, aboveSubview: bar)
             return true
         }
-        if let originalIndex = parent.subviews.firstIndex(where: { $0 === bar }),
-           let replacementIndex = parent.subviews.firstIndex(where: { $0 === glass }),
+        let siblings = parent.subviews
+        if let originalIndex = siblings.firstIndex(where: { $0 === bar }),
+           let replacementIndex = siblings.firstIndex(where: { $0 === glass }),
            replacementIndex <= originalIndex {
             parent.insertSubview(glass, aboveSubview: bar)
             return true
@@ -354,7 +355,10 @@ private struct I27TBTabData: Equatable {
             }
         }
         next.tolerance = hosted ? 0.15 : 0.02
-        RunLoop.main.add(next, forMode: .common)
+        // Use .default mode in hosted apps so 0.5s metadata polling never fires
+        // mid-scroll (UITrackingRunLoopMode) while other tweaks hook UIView/CALayer;
+        // live tab/transition changes are still tracked immediately via hooks + presentationLink.
+        RunLoop.main.add(next, forMode: hosted ? .default : .common)
         timer = next
     }
 
@@ -378,8 +382,9 @@ private struct I27TBTabData: Equatable {
 
     func needsPeriodicUpdate(for bar: UITabBar) -> Bool {
         guard let win = bar.window, let parent = bar.superview, glass.superview === parent else { return true }
-        if let originalIndex = parent.subviews.firstIndex(where: { $0 === bar }),
-           let replacementIndex = parent.subviews.firstIndex(where: { $0 === glass }),
+        let siblings = parent.subviews
+        if let originalIndex = siblings.firstIndex(where: { $0 === bar }),
+           let replacementIndex = siblings.firstIndex(where: { $0 === glass }),
            replacementIndex <= originalIndex { return true }
         if bar.layer.mask !== nativeMask || nativeMask.frame != bar.bounds { return true }
         let info = presentationFrame(for: bar)
@@ -496,23 +501,33 @@ private struct I27TBTabData: Equatable {
             offscreen = false
         }
         let hidden = bar.isHidden || bar.isCustomizing || info.opacity <= 0.005 || offscreen
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        nativeMask.frame = bar.bounds
-        // Match standalone 27TabBar 0.5: restore nativeMask if UIKit clears it during layout.
-        if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
-        glass.isHidden = hidden
-        glass.alpha = info.opacity
-        if !hidden, !glass.ngHostIsInteracting, !info.target.isEmpty, glass.frame != info.target {
-            glass.frame = info.target
-            lastSyncFrame = info.target
+        let needMaskFrame = nativeMask.frame != bar.bounds
+        let needMaskReassert = bar.layer.mask !== nativeMask
+        let needHidden = glass.isHidden != hidden
+        let needAlpha = abs(glass.alpha - info.opacity) > 0.001
+        let needFrame = !hidden && !glass.ngHostIsInteracting && !info.target.isEmpty && glass.frame != info.target
+        if needMaskFrame || needMaskReassert || needHidden || needAlpha || needFrame {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if needMaskFrame { nativeMask.frame = bar.bounds }
+            // Match standalone 27TabBar 0.5: restore nativeMask if UIKit clears it during layout.
+            if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
+            if needHidden { glass.isHidden = hidden }
+            if needAlpha { glass.alpha = info.opacity }
+            if needFrame {
+                glass.frame = info.target
+                lastSyncFrame = info.target
+            }
+            CATransaction.commit()
         }
-        CATransaction.commit()
         I27TBSystemTabWatchBarLayer(bar, nativeMask)
         if hidden && glass.ngHostIsInteracting {
             glass.ngCancelInteractionIfNeeded()
         }
-        glass.isUserInteractionEnabled = !hidden && bar.isUserInteractionEnabled
+        let interactive = !hidden && bar.isUserInteractionEnabled
+        if glass.isUserInteractionEnabled != interactive {
+            glass.isUserInteractionEnabled = interactive
+        }
         if let win = bar.window, !isBackgrounded, UIApplication.shared.applicationState != .background {
             startMetadataTimer(mount: generation)
             let animating = hasActiveAnimation(on: bar, upTo: win) || !info.matchesModel || offscreen

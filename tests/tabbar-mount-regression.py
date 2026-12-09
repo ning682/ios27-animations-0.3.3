@@ -22,6 +22,10 @@ assert 'I27TBCanInstallHooks()' in HOST.split('void I27TBInstallHostHooks', 1)[1
 assert 'NGInstallSnapshotHooks(cls);' in HOST and 'NGInstallLayerHooks();' in HOST
 assert 'NGSetMask' in HOST and 'NGRenderInContext' in HOST
 assert 'NGSystemTabWatchBarLayer' in HOST and 'NGSystemTabUnwatchBarLayer' in HOST
+assert 'NGIsWatchedLayerPtrFast' in HOST and 'NGActivePortalCountAtomic' in HOST
+_is_enabled_body = INTG.split('BOOL I27TBIsEnabled(void)', 1)[1].split('\n}', 1)[0]
+assert 'objc_lookUpClass' not in _is_enabled_body and 'I27TBCanInstallHooks' not in _is_enabled_body
+assert 'RunLoop.main.add(next, forMode: hosted ? .default : .common)' in B
 for path in ['.github/workflows/build-roothide.yml', '.github/workflows/build-arm64-rootless.yml']:
     assert 'tests/tabbar-mount-regression.py' in (ROOT / path).read_text()
 print('PASS standalone-0.5 parity source gates (sync constructor hooks, mask reassert, no relinquish/noisy reloads)', flush=True)
