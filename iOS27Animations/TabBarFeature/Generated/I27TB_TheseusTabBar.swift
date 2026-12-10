@@ -97,7 +97,74 @@ public class I27TBTheseusTabBar: UIView {
                                       inset: CGSize(width: glass.shape.widthInset, height: glass.shape.heightInset))
     }
 
+    private func ngFixedCanvasFrame() -> CGRect {
+        let raw = contentView.bounds.insetBy(dx: -28, dy: -16)
+        let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+        guard scale > 0 else { return raw }
+        let minX = floor(raw.minX * scale) / scale
+        let minY = floor(raw.minY * scale) / scale
+        let maxX = ceil(raw.maxX * scale) / scale
+        let maxY = ceil(raw.maxY * scale) / scale
+        return CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
+    }
+
+    private func ngFixedLensBoxSize() -> CGSize {
+        let base = slotFrames.first.map { glassFrame(for: $0).size } ?? Self.lensSize
+        let outset = 2 * lensOutset
+        return CGSize(width: ceil(base.width + outset + 14), height: ceil(base.height + outset + 14))
+    }
+
+    private func ngUpdateFixedLens(at containerFrame: CGRect) {
+        guard let glassView = theseusView else { return }
+        let canvas = ngFixedCanvasFrame()
+        let box = ngFixedLensBoxSize()
+        if glassView.frame != canvas {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            glassView.layer.transform = CATransform3DIdentity
+            glassView.frame = canvas
+            glassView.layoutIfNeeded()
+            CATransaction.commit()
+        }
+        let local = containerFrame.offsetBy(dx: -canvas.minX, dy: -canvas.minY)
+        let clampedW = min(max(local.width, 1), box.width)
+        let clampedH = min(max(local.height, 1), box.height)
+        let insetX = max(0, (box.width - clampedW) * 0.5)
+        let insetY = max(0, (box.height - clampedH) * 0.5)
+        let radius = lensCornerRadius(forHeight: clampedH)
+        var shape = glassView.shape
+        if shape.widthInset != insetX || shape.heightInset != insetY || shape.cornerRadius != radius {
+            shape.widthInset = insetX
+            shape.heightInset = insetY
+            shape.cornerRadius = radius
+            glassView.shape = shape
+        }
+        glassView.ngLensBoxSize = box
+        glassView.ngLensFrame = local
+    }
+
+    private func ngMoveFixedLensCenter(to containerFrame: CGRect) {
+        guard let glassView = theseusView else { return }
+        let current = ngVisibleLensFrame(glassView) ?? containerFrame
+        let moved = CGRect(
+            x: containerFrame.midX - current.width * 0.5,
+            y: containerFrame.midY - current.height * 0.5,
+            width: current.width,
+            height: current.height
+        )
+        ngUpdateFixedLens(at: moved)
+        if isPillFading, !selectionView.isHidden, abs(containerFrame.midX - pillRestFrame.midX) > 6 {
+            pillFadeDriver.stop()
+            isPillFading = false
+            selectionView.alpha = 0
+            selectionView.isHidden = true
+        }
+    }
+
     private func ngVisibleLensFrame(_ glass: I27TBTheseusView) -> CGRect? {
+        if ngUseHostPosition, let local = glass.ngLensFrame {
+            return local.offsetBy(dx: glass.frame.minX, dy: glass.frame.minY)
+        }
         if let live = glass.layer.presentation(),
            let frame = ngLensShapeFrame(glass, frame: live.frame, bounds: live.bounds) { return frame }
         return ngLensShapeFrame(glass, frame: glass.layer.frame, bounds: glass.layer.bounds)
@@ -136,6 +203,34 @@ public class I27TBTheseusTabBar: UIView {
     }
 
     private lazy var ngHostedPlatter = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialLight))
+    private var ngCachedLiveFgImage: UIImage?
+    private var ngCachedLiveFgKey: Int?
+
+    private func ngInvalidateLiveSnapshotCache() {
+        ngCachedLiveFgImage = nil
+        ngCachedLiveFgKey = nil
+    }
+
+    private func ngLiveSnapshotKey(size: CGSize, scale: CGFloat) -> Int {
+        var hasher = Hasher()
+        hasher.combine(Int((size.width * 2).rounded()))
+        hasher.combine(Int((size.height * 2).rounded()))
+        hasher.combine(Int((scale * 4).rounded()))
+        hasher.combine(selectedIndex)
+        hasher.combine(systemIsDark)
+        hasher.combine(UIAccessibility.isReduceTransparencyEnabled)
+        hasher.combine(ObjectIdentifier(selectedTintColor))
+        hasher.combine(ObjectIdentifier(unselectedTintColor))
+        hasher.combine(items.count)
+        for item in items {
+            hasher.combine(item.title)
+            hasher.combine(item.ngBadge)
+            hasher.combine(item.ngEnabled)
+            hasher.combine(item.icon.map(ObjectIdentifier.init))
+            hasher.combine(item.selectedIcon.map(ObjectIdentifier.init))
+        }
+        return hasher.finalize()
+    }
 
     private func ngInstallHostedChrome() {
         // Use one fixed light blur plus an independently tinted surface. The
@@ -194,7 +289,116 @@ public class I27TBTheseusTabBar: UIView {
         updateBarShadow()
         applyItemTints(selectedAt: selectedIndex, animated: animate)
         ngAnimateAppearance = false
+        ngInvalidateLiveSnapshotCache()
         CATransaction.commit()
+    }
+
+    @objc func ngMakeLiveSnapshotView() -> UIView? {
+        guard ngUseHostPosition, !bounds.isEmpty, !ngHostedPlatter.frame.isEmpty else { return nil }
+        let snap = UIView(frame: bounds)
+        snap.backgroundColor = .clear
+        snap.isOpaque = false
+        snap.clipsToBounds = false
+        snap.isUserInteractionEnabled = false
+        snap.overrideUserInterfaceStyle = overrideUserInterfaceStyle
+
+        let contentOrigin = contentView.frame.origin
+        if !barShadowLayer.isHidden, let shadowContents = barShadowLayer.contents {
+            let shadow = CALayer()
+            shadow.contents = shadowContents
+            shadow.contentsScale = barShadowLayer.contentsScale
+            shadow.opacity = barShadowLayer.opacity
+            shadow.frame = barShadowLayer.frame.offsetBy(dx: contentOrigin.x, dy: contentOrigin.y)
+            snap.layer.addSublayer(shadow)
+        }
+
+        let bg = UIView(frame: backgroundView.frame.offsetBy(dx: contentOrigin.x, dy: contentOrigin.y))
+        bg.backgroundColor = .clear
+        bg.isOpaque = false
+        bg.clipsToBounds = false
+        bg.isUserInteractionEnabled = false
+
+        let platter = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialLight))
+        platter.overrideUserInterfaceStyle = .light
+        platter.isUserInteractionEnabled = false
+        platter.clipsToBounds = true
+        platter.frame = ngHostedPlatter.frame
+        platter.layer.cornerRadius = ngHostedPlatter.layer.cornerRadius
+        platter.layer.cornerCurve = ngHostedPlatter.layer.cornerCurve
+        platter.contentView.layer.backgroundColor = ngHostedPlatter.contentView.layer.backgroundColor
+        bg.addSubview(platter)
+
+        for src in [barEdgeShadeLayer, barEdgeGlowLayer] where !src.isHidden {
+            if let contents = src.contents {
+                let copy = CALayer()
+                copy.contents = contents
+                copy.contentsScale = src.contentsScale
+                copy.opacity = src.opacity
+                copy.frame = src.frame
+                if let filter = src.compositingFilter {
+                    copy.compositingFilter = filter
+                }
+                bg.layer.addSublayer(copy)
+            }
+        }
+        snap.addSubview(bg)
+
+        let fgBounds = contentView.bounds
+        if !fgBounds.isEmpty {
+            let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+            let cacheKey = ngLiveSnapshotKey(size: fgBounds.size, scale: scale)
+            let fgImage: UIImage
+            if let cached = ngCachedLiveFgImage, ngCachedLiveFgKey == cacheKey {
+                fgImage = cached
+            } else {
+                let format = UIGraphicsImageRendererFormat.preferred()
+                format.opaque = false
+                format.scale = scale
+                let savedShadowHidden = barShadowLayer.isHidden
+                let savedBgHidden = backgroundView.isHidden
+                let savedTwinHidden = captureTwinRow.isHidden
+                let savedGlassHidden = theseusView?.isHidden ?? true
+                let savedSelectionHidden = selectionView.isHidden
+                let savedSelectionAlpha = selectionView.alpha
+                let savedContentHidden = contentView.isHidden
+                let savedContentAlpha = contentView.alpha
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                barShadowLayer.isHidden = true
+                backgroundView.isHidden = true
+                captureTwinRow.isHidden = true
+                theseusView?.isHidden = true
+                if !items.isEmpty, !selectionView.bounds.isEmpty {
+                    selectionView.isHidden = false
+                    selectionView.alpha = 1
+                }
+                contentView.isHidden = false
+                contentView.alpha = 1
+                CATransaction.commit()
+                let rendered = UIGraphicsImageRenderer(size: fgBounds.size, format: format).image { ctx in
+                    contentView.layer.render(in: ctx.cgContext)
+                }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                barShadowLayer.isHidden = savedShadowHidden
+                backgroundView.isHidden = savedBgHidden
+                captureTwinRow.isHidden = savedTwinHidden
+                theseusView?.isHidden = savedGlassHidden
+                selectionView.isHidden = savedSelectionHidden
+                selectionView.alpha = savedSelectionAlpha
+                contentView.isHidden = savedContentHidden
+                contentView.alpha = savedContentAlpha
+                CATransaction.commit()
+                ngCachedLiveFgImage = rendered
+                ngCachedLiveFgKey = cacheKey
+                fgImage = rendered
+            }
+            let iv = UIImageView(image: fgImage)
+            iv.frame = contentView.frame
+            iv.isUserInteractionEnabled = false
+            snap.addSubview(iv)
+        }
+        return snap
     }
 
     private func ngInvalidatePageFrames() {
@@ -203,6 +407,23 @@ public class I27TBTheseusTabBar: UIView {
         if let lens = theseusView, !lens.isHidden {
             // Keep the original growing/shrinking lens; refresh its input on release.
             lens.invalidateBackground()
+        }
+    }
+    var ngOnInteractionEnded: (() -> Void)?
+    private var ngIsReparenting = false
+
+    func ngBeginReparenting() {
+        ngIsReparenting = true
+        theseusView?.ngIsReparenting = true
+    }
+
+    func ngEndReparenting() {
+        ngIsReparenting = false
+        theseusView?.ngIsReparenting = false
+        if window == nil {
+            teardownTheseus()
+        } else if isDragging || isCollapsingLens {
+            theseusView?.resumeRendering()
         }
     }
 
@@ -495,7 +716,6 @@ public class I27TBTheseusTabBar: UIView {
 
     private func apply(_ material: I27TBTheseusLensMaterial, activity: CGFloat, to config: inout I27TBTheseusConfiguration) {
         material.apply(to: &config, isDark: isDarkAppearance, activity: activity)
-        if ngUseHostPosition { config.refraction.interiorSharpness = min(config.refraction.interiorSharpness, 0.82) }
         config.lensChain = usesIOS26Look ? .tabLens26 : (config.lensChain == .tabLens26 ? I27TBTheseusConfiguration.I27TBLensChain() : config.lensChain)
         config.nativeLens = usesIOS26Look
             ? .tabLens(height: Self.iOS26LensSize.height, traits: UITraitCollection(userInterfaceStyle: isDarkAppearance ? .dark : .light))
@@ -513,6 +733,7 @@ public class I27TBTheseusTabBar: UIView {
     }
 
     private func startLensActivity() {
+        if ngUseHostPosition && lensMaterial.motionGain <= 0 { return }
         lensActivity = 0
         lensActivityTimestamp = nil
         guard lensActivityLink == nil else { return }
@@ -1486,6 +1707,7 @@ public class I27TBTheseusTabBar: UIView {
 
         for (index, item) in items.enumerated() {
             let itemView = I27TBTabItemView()
+            itemView.ngHostedNoWeightJump = ngUseHostPosition
             itemView.configure(with: item, isSelected: index == selectedIndex)
             itemView.tintColor = index == selectedIndex ? selectedTintColor : unselectedTint()
             itemView.onActivate = { [weak self] in
@@ -1527,7 +1749,7 @@ public class I27TBTheseusTabBar: UIView {
             itemView.lensTint = lensTint
             itemView.updateSelection(
                 isSelected: isSelected,
-                showsSelectedIcon: isSelected && !(ngUseHostPosition && isDragging),
+                showsSelectedIcon: ngUseHostPosition ? isSelected : (isSelected && !isDragging),
                 tint: isSelected ? restingTint : glowed(unselected, under: itemView, glow: glow),
                 animated: animated
             )
@@ -1573,7 +1795,7 @@ public class I27TBTheseusTabBar: UIView {
     private func ngHostedStripRegion() -> CGRect? {
         guard ngUseHostPosition, let sourceView = theseusSourceView,
               !backgroundView.frame.isEmpty else { return nil }
-        let expanded = backgroundView.frame.insetBy(dx: -44, dy: -36)
+        let expanded = backgroundView.frame.insetBy(dx: -54, dy: -44)
         let rect = contentView.convert(expanded, to: sourceView)
         guard rect.origin.x.isFinite, rect.origin.y.isFinite,
               rect.width.isFinite, rect.height.isFinite,
@@ -1592,24 +1814,29 @@ public class I27TBTheseusTabBar: UIView {
         hasher.combine(UIAccessibility.isReduceTransparencyEnabled)
         hasher.combine(barShadowLayer.isHidden)
         hasher.combine(q(CGFloat(barShadowLayer.opacity), 100))
-        hasher.combine(selectedIndex)
-        hasher.combine(hoveredIndex)
-        hasher.combine(tintedSelection)
         hasher.combine(items.count)
-        hasher.combine(selectionView.isHidden)
-        if !selectionView.isHidden {
-            hasher.combine(q(selectionView.alpha, 100))
-            let sf = selectionView.layer.frame
-            hasher.combine(q(sf.origin.x, 10))
-            hasher.combine(q(sf.origin.y, 10))
-            hasher.combine(q(sf.size.width, 10))
-            hasher.combine(q(sf.size.height, 10))
+        return hasher.finalize()
+    }
+
+    private func ngHostedItemSignature() -> Int {
+        var hasher = Hasher()
+        hasher.combine(items.count)
+        hasher.combine(systemIsDark)
+        hasher.combine(ObjectIdentifier(selectedTintColor))
+        hasher.combine(tintedSelection)
+        for item in items {
+            hasher.combine(item.title)
+            hasher.combine(item.ngBadge)
+            hasher.combine(item.ngEnabled)
+            hasher.combine(item.icon.map(ObjectIdentifier.init))
+            hasher.combine(item.selectedIcon.map(ObjectIdentifier.init))
         }
         return hasher.finalize()
     }
 
     /// Step 2 of hosted lens capture: draws the crisp opaque-matched bar platter,
-    /// sharp rim shade/glow, shadow and fading selection pill onto the blurred page.
+    /// sharp rim shade/glow and shadow onto the blurred page (excluding selectionView
+    /// so the lens never double-refracts the static gray capsule).
     private func ngDrawHostedLensBackdrop(in context: CGContext, from sourceView: UIView) {
         guard ngUseHostPosition, !backgroundView.isHidden, backgroundView.alpha > 0.01 else { return }
         let clipRect = context.boundingBoxOfClipPath
@@ -1676,16 +1903,6 @@ public class I27TBTheseusTabBar: UIView {
             }
         }
         context.restoreGState()
-
-        if !selectionView.isHidden, selectionView.alpha > 0.005 {
-            let selToSource = Self.affineTransform(from: selectionView, to: sourceView)
-            if !selectionView.bounds.isEmpty, selectionView.bounds.applying(selToSource).intersects(clipRect) {
-                context.saveGState()
-                context.concatenate(selToSource)
-                selectionView.layer.render(in: context)
-                context.restoreGState()
-            }
-        }
     }
 
     private static func affineTransform(from view: UIView, to target: UIView) -> CGAffineTransform {
@@ -1862,7 +2079,7 @@ public class I27TBTheseusTabBar: UIView {
         let glassView = I27TBTheseusView(configuration: config)
         glassView.sourceView = sourceView
         glassView.ngNonblockingRendering = ngUseHostPosition
-        glassView.ngCaptureScale = ngUseHostPosition ? 0.5 : 1
+        glassView.ngCaptureScale = 1
         if ngUseHostPosition {
             glassView.ngBackdropBlurRadius = 16.0
             glassView.ngBackdropOverlay = { [weak self] context, sourceView in
@@ -1873,6 +2090,9 @@ public class I27TBTheseusTabBar: UIView {
             }
             glassView.ngBackdropOverlaySignature = { [weak self] in
                 self?.ngHostedOverlaySignature() ?? 0
+            }
+            glassView.ngItemLayerSignature = { [weak self] in
+                self?.ngHostedItemSignature() ?? 0
             }
             glassView.setCaptureExcludedViews([self, ngExcludedBar].compactMap { $0 })
         } else if let bar = ngExcludedBar {
@@ -1918,10 +2138,11 @@ public class I27TBTheseusTabBar: UIView {
         if ngUseHostPosition {
             contentView.bringSubviewToFront(glassView)
             glassView.ngInvalidateBackdropStrip()
+        } else {
+            glassView.resumeRendering()
+            glassView.continuousUpdate = true
+            glassView.invalidateBackground()
         }
-        glassView.resumeRendering()
-        glassView.continuousUpdate = true
-        glassView.invalidateBackground()
 
         lensMorphAnimator?.cancel()
         selectionAnimator?.cancel()
@@ -1949,20 +2170,29 @@ public class I27TBTheseusTabBar: UIView {
         setLensFill(0, rim: startProgress)
         setLensRefraction(startProgress)
         glassView.layer.transform = CATransform3DIdentity
-        let lifted = glassFrame(for: itemFrame).size.applying(CGAffineTransform(scaleX: Self.liftScale, y: Self.liftScale))
-        let hostFrame = CGRect(x: lensFrame.midX - lifted.width / 2, y: lensFrame.midY - lifted.height / 2, width: lifted.width, height: lifted.height)
-        glassView.frame = hostFrame
-        var lensShape = glassView.shape
-        lensShape.widthInset = -lensOutset
-        lensShape.heightInset = -lensOutset
-        lensShape.cornerRadius = lensCornerRadius(forHeight: hostFrame.height + 2 * lensOutset)
-        glassView.shape = lensShape
-        let morphBase = ngUseHostPosition
-            ? hostFrame.insetBy(dx: lensShape.widthInset, dy: lensShape.heightInset) : hostFrame
         let growthTarget = ngUseHostPosition ? lensFrame.insetBy(dx: -lensOutset, dy: -lensOutset) : lensFrame
-        glassView.layer.transform = I27TBLensMorph.transform(mapping: morphBase, onto: startFrame)
-        glassView.alpha = 1
-        glassView.isHidden = false
+        var morphBase = lensFrame
+        if ngUseHostPosition {
+            ngUpdateFixedLens(at: startFrame)
+            glassView.alpha = 1
+            glassView.isHidden = false
+            glassView.resumeRendering()
+            glassView.continuousUpdate = true
+            glassView.renderNow()
+        } else {
+            let lifted = glassFrame(for: itemFrame).size.applying(CGAffineTransform(scaleX: Self.liftScale, y: Self.liftScale))
+            let hostFrame = CGRect(x: lensFrame.midX - lifted.width / 2, y: lensFrame.midY - lifted.height / 2, width: lifted.width, height: lifted.height)
+            glassView.frame = hostFrame
+            var lensShape = glassView.shape
+            lensShape.widthInset = -lensOutset
+            lensShape.heightInset = -lensOutset
+            lensShape.cornerRadius = lensCornerRadius(forHeight: hostFrame.height + 2 * lensOutset)
+            glassView.shape = lensShape
+            morphBase = hostFrame
+            glassView.layer.transform = I27TBLensMorph.transform(mapping: morphBase, onto: startFrame)
+            glassView.alpha = 1
+            glassView.isHidden = false
+        }
         let pillLocal = selectionFrame(for: itemFrame)
         pillRestFrame = pillLocal
         selectionView.layer.transform = CATransform3DIdentity
@@ -1971,7 +2201,8 @@ public class I27TBTheseusTabBar: UIView {
         selectionView.shape.cornerRadius = (ngUseHostPosition ? min(pillLocal.width, pillLocal.height) : pillLocal.height) / 2
         updatePillShade(size: pillLocal.size)
         selectionView.isHidden = false
-        fadePill(to: 0, spring: Self.pillFadeOutSpring)
+        let hostedPillFadeOut = I27TBSpring(omega: 55, dampingRatio: 1, settle: 0.09)
+        fadePill(to: 0, spring: ngUseHostPosition ? hostedPillFadeOut : Self.pillFadeOutSpring)
         setLensItemProgress(startProgress)
         if startProgress == 0, I27TBTheseusSettings.shared.areMorphAnimationsEnabled {
             startLensStretch()
@@ -1988,9 +2219,19 @@ public class I27TBTheseusTabBar: UIView {
                 placed = frame.offsetBy(dx: target.midX - frame.midX, dy: target.midY - frame.midY)
             }
             lastFrame = placed
-            glassView.layer.transform = self.stretched(I27TBLensMorph.transform(mapping: morphBase, onto: placed))
             let localFrame = self.convertFromTheseusContainer(placed)
-            self.selectionView.layer.transform = I27TBLensMorph.transform(mapping: pillLocal, onto: localFrame)
+            if self.ngUseHostPosition {
+                self.ngUpdateFixedLens(at: placed)
+                if self.isPillFading, !self.selectionView.isHidden, abs(localFrame.midX - pillLocal.midX) > 6 {
+                    self.pillFadeDriver.stop()
+                    self.isPillFading = false
+                    self.selectionView.alpha = 0
+                    self.selectionView.isHidden = true
+                }
+            } else {
+                glassView.layer.transform = self.stretched(I27TBLensMorph.transform(mapping: morphBase, onto: placed))
+                self.selectionView.layer.transform = I27TBLensMorph.transform(mapping: pillLocal, onto: localFrame)
+            }
             self.updateHoveredItem(lensCenterX: localFrame.midX)
             let grown = startProgress + (1 - startProgress) * progress
             self.setLensItemProgress(grown)
@@ -1999,10 +2240,12 @@ public class I27TBTheseusTabBar: UIView {
         }, onComplete: { [weak self, weak glassView] in
             guard let self = self, let glassView = glassView else { return }
             self.ngFollowFrame = nil
-            glassView.layer.transform = self.stretched(CATransform3DIdentity)
-            // placeLens adds the rim outset itself; lastFrame already includes it.
-            let body = self.ngUseHostPosition ? lastFrame.insetBy(dx: self.lensOutset, dy: self.lensOutset) : lastFrame
-            self.placeLens(at: body)
+            if self.ngUseHostPosition {
+                self.ngUpdateFixedLens(at: lastFrame)
+            } else {
+                glassView.layer.transform = self.stretched(CATransform3DIdentity)
+                self.placeLens(at: lastFrame)
+            }
             self.setLensItemProgress(1)
             self.setLensFill(0, rim: 1)
             self.setLensRefraction(1)
@@ -2029,11 +2272,14 @@ public class I27TBTheseusTabBar: UIView {
 
         guard selectedIndex >= 0, selectedIndex < slotFrames.count else {
             isCollapsingLens = false
+            glassView.ngLensFrame = nil
             glassView.isHidden = true
+            glassView.alpha = 1
             glassView.continuousUpdate = false
             glassView.pauseRendering()
             glassView.ngInvalidateBackdropStrip()
             setLensFill(0, rim: -1)
+            self.ngOnInteractionEnded?()
             pillFadeDriver.stop()
             isPillFading = false
             selectionView.isHidden = false
@@ -2058,25 +2304,33 @@ public class I27TBTheseusTabBar: UIView {
             selectionView.isHidden = false
             fadePill(to: 1, spring: Self.pillFadeInSpring)
         }
-        let size = glassView.bounds.size
-        let modelFrame = CGRect(x: glassView.center.x - size.width / 2, y: glassView.center.y - size.height / 2,
-                                width: size.width, height: size.height)
         let releaseFrame: CGRect
         let animationBase: CGRect
-        if let shown, let base = ngLensShapeFrame(glassView, frame: modelFrame, bounds: glassView.bounds) {
-            releaseFrame = shown
-            animationBase = base
-        } else {
-            glassView.layer.transform = CATransform3DIdentity
-            releaseFrame = glassView.frame.insetBy(dx: glassView.shape.widthInset, dy: glassView.shape.heightInset)
+        if ngUseHostPosition {
+            releaseFrame = shown ?? pillFrame
             animationBase = releaseFrame
-            if glassView.shape.widthInset != 0 || glassView.shape.heightInset != 0 {
-                glassView.frame = releaseFrame
-                var shape = glassView.shape
-                shape.widthInset = 0
-                shape.heightInset = 0
-                shape.cornerRadius = lensCornerRadius(forHeight: releaseFrame.height)
-                glassView.shape = shape
+            updateSelectionViewFrame(animated: false)
+            selectionView.alpha = 0
+            selectionView.isHidden = false
+        } else {
+            let size = glassView.bounds.size
+            let modelFrame = CGRect(x: glassView.center.x - size.width / 2, y: glassView.center.y - size.height / 2,
+                                    width: size.width, height: size.height)
+            if let shown, let base = ngLensShapeFrame(glassView, frame: modelFrame, bounds: glassView.bounds) {
+                releaseFrame = shown
+                animationBase = base
+            } else {
+                glassView.layer.transform = CATransform3DIdentity
+                releaseFrame = glassView.frame.insetBy(dx: glassView.shape.widthInset, dy: glassView.shape.heightInset)
+                animationBase = releaseFrame
+                if glassView.shape.widthInset != 0 || glassView.shape.heightInset != 0 {
+                    glassView.frame = releaseFrame
+                    var shape = glassView.shape
+                    shape.widthInset = 0
+                    shape.heightInset = 0
+                    shape.cornerRadius = lensCornerRadius(forHeight: releaseFrame.height)
+                    glassView.shape = shape
+                }
             }
         }
         guard !releaseFrame.isEmpty, !animationBase.isEmpty else { endDragImmediately(); return }
@@ -2085,15 +2339,13 @@ public class I27TBTheseusTabBar: UIView {
         lensMorphAnimator = animator
         animator.morph(from: releaseFrame, to: pillFrame, spring: Self.lensShrinkSpring, onTick: { [weak self, weak glassView, weak animator] frame, progress in
             guard let self = self, let glassView = glassView else { return }
-            glassView.layer.transform = I27TBLensMorph.transform(mapping: animationBase, onto: frame)
             if self.ngUseHostPosition {
-                let pill = self.convertFromTheseusContainer(frame)
-                self.selectionView.bounds = CGRect(origin: .zero, size: pill.size)
-                self.selectionView.center = CGPoint(x: pill.midX, y: pill.midY)
-                self.selectionView.shape.cornerRadius = pill.height / 2
-                let capsuleShare = min(max(progress, 0), 1)
+                self.ngUpdateFixedLens(at: frame)
+                let capsuleShare = min(max((progress - 0.55) / 0.45, 0), 1)
                 self.selectionView.alpha = capsuleShare
                 glassView.alpha = 1 - capsuleShare
+            } else {
+                glassView.layer.transform = I27TBLensMorph.transform(mapping: animationBase, onto: frame)
             }
             let target = self.ngUseHostPosition ? self.selectedIndex : landingIndex
             if self.slotFrames.indices.contains(target) {
@@ -2115,7 +2367,9 @@ public class I27TBTheseusTabBar: UIView {
             self.setLensItemProgress(0)
             self.applyItemStates(selectedAt: self.selectedIndex, animated: false)
             if let glassView = glassView {
+                glassView.ngLensFrame = nil
                 glassView.isHidden = true
+                glassView.alpha = 1
                 glassView.layer.transform = CATransform3DIdentity
                 glassView.continuousUpdate = false
                 glassView.pauseRendering()
@@ -2123,6 +2377,7 @@ public class I27TBTheseusTabBar: UIView {
             }
             self.setLensFill(0, rim: -1)
             self.setLensRefraction(1)
+            self.ngOnInteractionEnded?()
         })
     }
 
@@ -2130,6 +2385,10 @@ public class I27TBTheseusTabBar: UIView {
     /// resting size and the shape insets take up the difference.
     private func placeLens(at containerFrame: CGRect) {
         guard let glassView = theseusView else { return }
+        if ngUseHostPosition {
+            ngUpdateFixedLens(at: containerFrame.insetBy(dx: -lensOutset, dy: -lensOutset))
+            return
+        }
         let resting = (slotFrames.first.map { glassFrame(for: $0).size } ?? containerFrame.size).applying(CGAffineTransform(scaleX: Self.liftScale, y: Self.liftScale))
         let bounds = CGRect(origin: .zero, size: resting)
         let center = CGPoint(x: containerFrame.midX, y: containerFrame.midY)
@@ -2487,6 +2746,7 @@ public class I27TBTheseusTabBar: UIView {
         stopLensStretch()
         isCollapsingLens = false
         if let glassView = theseusView {
+            glassView.ngLensFrame = nil
             glassView.isHidden = true
             glassView.alpha = 1
             glassView.layer.transform = CATransform3DIdentity
@@ -2495,6 +2755,7 @@ public class I27TBTheseusTabBar: UIView {
             glassView.ngInvalidateBackdropStrip()
         }
         setLensFill(0, rim: -1)
+        ngOnInteractionEnded?()
         selectionView.layer.transform = CATransform3DIdentity
         selectionView.isHidden = false
         selectionView.alpha = 1
@@ -2624,20 +2885,19 @@ public class I27TBTheseusTabBar: UIView {
                 if let morph = self.lensMorphAnimator, morph.isRunning, !self.isCollapsingLens {
                     if self.ngUseHostPosition {
                         self.ngFollowFrame = frame
-                        if let lens = self.theseusView {
-                            // Update this display state now; the grow tick
-                            // reads the same center rather than a spring lagging behind it.
-                            let current = lens.layer.frame
-                            var transform = lens.layer.transform
-                            transform.m41 += containerFrame.midX - current.midX
-                            transform.m42 += containerFrame.midY - current.midY
-                            lens.layer.transform = transform
-                        }
+                        self.ngMoveFixedLensCenter(to: containerFrame)
                     } else { morph.retarget(to: containerFrame) }
                 } else {
-                    self.placeLens(at: containerFrame)
-                    if self.isPillFading, !self.selectionView.isHidden {
-                        self.selectionView.layer.transform = I27TBLensMorph.transform(mapping: self.pillRestFrame, onto: frame)
+                    if self.ngUseHostPosition {
+                        self.placeLens(at: containerFrame)
+                    } else {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        self.placeLens(at: containerFrame)
+                        if self.isPillFading, !self.selectionView.isHidden {
+                            self.selectionView.layer.transform = I27TBLensMorph.transform(mapping: self.pillRestFrame, onto: frame)
+                        }
+                        CATransaction.commit()
                     }
                 }
             }
@@ -2645,7 +2905,8 @@ public class I27TBTheseusTabBar: UIView {
 
         let restingCenterX: CGFloat
         if let glassView = theseusView, !glassView.isHidden {
-            restingCenterX = convertFromTheseusContainer(glassView.layer.frame).midX
+            let visible = (ngUseHostPosition ? ngVisibleLensFrame(glassView) : nil) ?? glassView.layer.frame
+            restingCenterX = convertFromTheseusContainer(visible).midX
         } else {
             restingCenterX = glassFrame(for: slotFrame(at: max(selectedIndex, 0))).midX
         }
@@ -2755,7 +3016,9 @@ public class I27TBTheseusTabBar: UIView {
 
     public override func didMoveToSuperview() {
         super.didMoveToSuperview()
-        theseusView?.sourceView = theseusSourceView
+        if !ngIsReparenting {
+            theseusView?.sourceView = theseusSourceView
+        }
     }
 
     // The lens lives in an ancestor container and would outlive the bar there.
@@ -2786,6 +3049,7 @@ public class I27TBTheseusTabBar: UIView {
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         if ngUseHostPosition {
+            if ngIsReparenting { return }
             if window == nil { endDragImmediately() }
             else { ngApplyHostedAppearance(animated: false) }
             return
@@ -2829,6 +3093,13 @@ private class I27TBTabItemView: UIView {
 
     private func ngLayoutBadge(_ label: UILabel, beside icon: CGRect, width: CGFloat) {
         guard !label.isHidden else { return }
+        if label.text == "\u{200B}" {
+            label.layer.cornerRadius = 4
+            let x: CGFloat = min(width - 9, icon.maxX - 2)
+            label.frame = CGRect(x: max(0, x), y: max(0, icon.minY), width: 8, height: 8)
+            return
+        }
+        label.layer.cornerRadius = 8
         let textWidth: CGFloat = label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat(16))).width
         let w: CGFloat = min(max(16, textWidth + 8), max(16, width - 4))
         let end: CGFloat = min(width - 1, icon.midX + 9 + w / 2)
@@ -2847,6 +3118,14 @@ private class I27TBTabItemView: UIView {
     }
 
     private var item: I27TBTheseusTabBarItem?
+    var ngHostedNoWeightJump = false {
+        didSet {
+            if ngHostedNoWeightJump {
+                captureLabel.font = I27TBTabItemView.titleFont
+                titleLabel.font = I27TBTabItemView.titleFont
+            }
+        }
+    }
     var onActivate: (() -> Void)?
 
     override init(frame: CGRect) {
@@ -2984,7 +3263,7 @@ private class I27TBTabItemView: UIView {
         self.item = item
         setIcon(I27TBTabItemView.preparedIcon(
             from: (isSelected ? item.selectedIcon : item.icon) ?? item.icon))
-        titleLabel.font = isSelected ? I27TBTabItemView.selectedTitleFont : I27TBTabItemView.titleFont
+        titleLabel.font = (isSelected && !ngHostedNoWeightJump) ? I27TBTabItemView.selectedTitleFont : I27TBTabItemView.titleFont
         titleLabel.text = item.title
         titleLabel.isHidden = item.title == nil
         lensIcon = I27TBTabItemView.preparedIcon(from: item.selectedIcon ?? item.icon)
@@ -3018,7 +3297,7 @@ private class I27TBTabItemView: UIView {
         let apply = {
             self.setIcon(I27TBTabItemView.preparedIcon(
                 from: (showsSelectedIcon ? item.selectedIcon : item.icon) ?? item.icon))
-            self.titleLabel.font = showsSelectedIcon ? I27TBTabItemView.selectedTitleFont : I27TBTabItemView.titleFont
+            self.titleLabel.font = (showsSelectedIcon && !self.ngHostedNoWeightJump) ? I27TBTabItemView.selectedTitleFont : I27TBTabItemView.titleFont
             self.tintColor = tint
         }
         if animated {
@@ -3383,6 +3662,8 @@ private final class I27TBLensMorphAnimator {
 
     private var displayLink: I27TBDisplayLinkDriver.I27TBLink?
     private var startTime: CFTimeInterval = 0
+    private var lastTickTime: CFTimeInterval = 0
+    private var elapsedTime: TimeInterval = 0
     private var spring = I27TBTheseusTabBar.I27TBSpring(omega: 20, dampingRatio: 1)
     private var fromFrame: CGRect = .zero
     private var toFrame: CGRect = .zero
@@ -3412,7 +3693,10 @@ private final class I27TBLensMorphAnimator {
         self.spring = spring
         self.onTick = onTick
         self.onComplete = onComplete
-        startTime = CACurrentMediaTime()
+        let now = CACurrentMediaTime()
+        startTime = now
+        lastTickTime = now
+        elapsedTime = 0
         isRunning = true
 
         displayLink = I27TBDisplayLinkDriver.shared.add(framesPerSecond: .max) { [weak self] _ in
@@ -3438,7 +3722,11 @@ private final class I27TBLensMorphAnimator {
     }
 
     private func tick() {
-        let elapsed = CACurrentMediaTime() - startTime + Self.frameInterval
+        let now = CACurrentMediaTime()
+        let dt = min(max(now - lastTickTime, 0), 1.0 / 30.0)
+        lastTickTime = now
+        elapsedTime += dt
+        let elapsed = elapsedTime + Self.frameInterval
         let raw = spring.progress(elapsed)
         let finished = elapsed >= spring.settle || (elapsed > 0.15 && abs(1 - raw) < 0.002)
         let eased = finished ? 1 : raw

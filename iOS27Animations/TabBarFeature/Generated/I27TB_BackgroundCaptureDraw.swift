@@ -128,13 +128,14 @@ final class I27TBBackgroundCaptureDraw {
         if backdropBlurRadius > 0,
            let stripRect = backdropStripRegion,
            stripRect.width > 0, stripRect.height > 0 {
-            let aligned = Self.alignedStripRect(stripRect, scale: effectiveScale)
+            let stripScale = min(effectiveScale, max(1.0, effectiveScale * 0.5))
+            let aligned = Self.alignedStripRect(stripRect, scale: stripScale)
             let dark = sourceView.traitCollection.userInterfaceStyle == .dark
             let strip: I27TBCachedBackdropStrip?
             if let existing = cachedStrip,
                existing.sourceView === sourceView,
                existing.region == aligned,
-               abs(existing.effectiveScale - effectiveScale) < 0.001,
+               abs(existing.effectiveScale - stripScale) < 0.001,
                abs(existing.blurRadius - backdropBlurRadius) < 0.01,
                existing.isDark == dark {
                 strip = existing
@@ -142,7 +143,7 @@ final class I27TBBackgroundCaptureDraw {
                 let built = Self.buildBackdropStrip(
                     from: sourceView,
                     alignedRegion: aligned,
-                    effectiveScale: effectiveScale,
+                    effectiveScale: stripScale,
                     excludedViews: excludedViews,
                     limitCompensation: limitCompensation,
                     backdropBlurRadius: backdropBlurRadius,
@@ -154,18 +155,25 @@ final class I27TBBackgroundCaptureDraw {
             }
             if let strip {
                 ctx.saveGState()
-                Self.blitBackdropStrip(
-                    strip,
-                    region: region,
-                    effectiveScale: effectiveScale,
-                    into: data,
-                    width: width,
-                    height: height,
-                    bytesPerRow: ctx.bytesPerRow
-                )
-                ctx.translateBy(x: 0, y: CGFloat(height))
-                ctx.scaleBy(x: effectiveScale, y: -effectiveScale)
-                ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
+                if abs(strip.effectiveScale - effectiveScale) < 0.001 {
+                    Self.blitBackdropStrip(
+                        strip,
+                        region: region,
+                        effectiveScale: effectiveScale,
+                        into: data,
+                        width: width,
+                        height: height,
+                        bytesPerRow: ctx.bytesPerRow
+                    )
+                    ctx.translateBy(x: 0, y: CGFloat(height))
+                    ctx.scaleBy(x: effectiveScale, y: -effectiveScale)
+                    ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
+                } else {
+                    ctx.translateBy(x: 0, y: CGFloat(height))
+                    ctx.scaleBy(x: effectiveScale, y: -effectiveScale)
+                    ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
+                    Self.drawScaledBackdropStrip(strip, in: ctx, colorSpace: colorSpace)
+                }
                 if let backdropOverlay {
                     UIGraphicsPushContext(ctx)
                     backdropOverlay(ctx, sourceView)
@@ -460,6 +468,30 @@ final class I27TBBackgroundCaptureDraw {
             blurRadius: backdropBlurRadius,
             isDark: sourceView.traitCollection.userInterfaceStyle == .dark
         )
+    }
+
+    static func drawScaledBackdropStrip(_ strip: I27TBCachedBackdropStrip, in ctx: CGContext, colorSpace: CGColorSpace) {
+        let cfData = strip.pixels.withUnsafeBytes { Data($0) } as CFData
+        guard let provider = CGDataProvider(data: cfData),
+              let image = CGImage(
+                width: strip.width,
+                height: strip.height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: strip.bytesPerRow,
+                space: colorSpace,
+                bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: true,
+                intent: .defaultIntent
+              ) else { return }
+        ctx.saveGState()
+        ctx.translateBy(x: strip.region.minX, y: strip.region.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(origin: .zero, size: strip.region.size))
+        ctx.restoreGState()
     }
 
     static func blitBackdropStrip(

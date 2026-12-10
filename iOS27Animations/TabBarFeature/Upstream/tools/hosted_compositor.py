@@ -3,6 +3,34 @@
 
 def tab(s, rep):
     s = rep(s, '    private func ngSyncPlatterHold() {\n        if ngUseHostPosition { backgroundGlassView.ngHoldBackdrop(ngHostIsInteracting) }\n    }', '''    private lazy var ngHostedPlatter = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialLight))
+    private var ngCachedLiveFgImage: UIImage?
+    private var ngCachedLiveFgKey: Int?
+
+    private func ngInvalidateLiveSnapshotCache() {
+        ngCachedLiveFgImage = nil
+        ngCachedLiveFgKey = nil
+    }
+
+    private func ngLiveSnapshotKey(size: CGSize, scale: CGFloat) -> Int {
+        var hasher = Hasher()
+        hasher.combine(Int((size.width * 2).rounded()))
+        hasher.combine(Int((size.height * 2).rounded()))
+        hasher.combine(Int((scale * 4).rounded()))
+        hasher.combine(selectedIndex)
+        hasher.combine(systemIsDark)
+        hasher.combine(UIAccessibility.isReduceTransparencyEnabled)
+        hasher.combine(ObjectIdentifier(selectedTintColor))
+        hasher.combine(ObjectIdentifier(unselectedTintColor))
+        hasher.combine(items.count)
+        for item in items {
+            hasher.combine(item.title)
+            hasher.combine(item.ngBadge)
+            hasher.combine(item.ngEnabled)
+            hasher.combine(item.icon.map(ObjectIdentifier.init))
+            hasher.combine(item.selectedIcon.map(ObjectIdentifier.init))
+        }
+        return hasher.finalize()
+    }
 
     private func ngInstallHostedChrome() {
         // Use one fixed light blur plus an independently tinted surface. The
@@ -61,7 +89,116 @@ def tab(s, rep):
         updateBarShadow()
         applyItemTints(selectedAt: selectedIndex, animated: animate)
         ngAnimateAppearance = false
+        ngInvalidateLiveSnapshotCache()
         CATransaction.commit()
+    }
+
+    @objc func ngMakeLiveSnapshotView() -> UIView? {
+        guard ngUseHostPosition, !bounds.isEmpty, !ngHostedPlatter.frame.isEmpty else { return nil }
+        let snap = UIView(frame: bounds)
+        snap.backgroundColor = .clear
+        snap.isOpaque = false
+        snap.clipsToBounds = false
+        snap.isUserInteractionEnabled = false
+        snap.overrideUserInterfaceStyle = overrideUserInterfaceStyle
+
+        let contentOrigin = contentView.frame.origin
+        if !barShadowLayer.isHidden, let shadowContents = barShadowLayer.contents {
+            let shadow = CALayer()
+            shadow.contents = shadowContents
+            shadow.contentsScale = barShadowLayer.contentsScale
+            shadow.opacity = barShadowLayer.opacity
+            shadow.frame = barShadowLayer.frame.offsetBy(dx: contentOrigin.x, dy: contentOrigin.y)
+            snap.layer.addSublayer(shadow)
+        }
+
+        let bg = UIView(frame: backgroundView.frame.offsetBy(dx: contentOrigin.x, dy: contentOrigin.y))
+        bg.backgroundColor = .clear
+        bg.isOpaque = false
+        bg.clipsToBounds = false
+        bg.isUserInteractionEnabled = false
+
+        let platter = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialLight))
+        platter.overrideUserInterfaceStyle = .light
+        platter.isUserInteractionEnabled = false
+        platter.clipsToBounds = true
+        platter.frame = ngHostedPlatter.frame
+        platter.layer.cornerRadius = ngHostedPlatter.layer.cornerRadius
+        platter.layer.cornerCurve = ngHostedPlatter.layer.cornerCurve
+        platter.contentView.layer.backgroundColor = ngHostedPlatter.contentView.layer.backgroundColor
+        bg.addSubview(platter)
+
+        for src in [barEdgeShadeLayer, barEdgeGlowLayer] where !src.isHidden {
+            if let contents = src.contents {
+                let copy = CALayer()
+                copy.contents = contents
+                copy.contentsScale = src.contentsScale
+                copy.opacity = src.opacity
+                copy.frame = src.frame
+                if let filter = src.compositingFilter {
+                    copy.compositingFilter = filter
+                }
+                bg.layer.addSublayer(copy)
+            }
+        }
+        snap.addSubview(bg)
+
+        let fgBounds = contentView.bounds
+        if !fgBounds.isEmpty {
+            let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+            let cacheKey = ngLiveSnapshotKey(size: fgBounds.size, scale: scale)
+            let fgImage: UIImage
+            if let cached = ngCachedLiveFgImage, ngCachedLiveFgKey == cacheKey {
+                fgImage = cached
+            } else {
+                let format = UIGraphicsImageRendererFormat.preferred()
+                format.opaque = false
+                format.scale = scale
+                let savedShadowHidden = barShadowLayer.isHidden
+                let savedBgHidden = backgroundView.isHidden
+                let savedTwinHidden = captureTwinRow.isHidden
+                let savedGlassHidden = theseusView?.isHidden ?? true
+                let savedSelectionHidden = selectionView.isHidden
+                let savedSelectionAlpha = selectionView.alpha
+                let savedContentHidden = contentView.isHidden
+                let savedContentAlpha = contentView.alpha
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                barShadowLayer.isHidden = true
+                backgroundView.isHidden = true
+                captureTwinRow.isHidden = true
+                theseusView?.isHidden = true
+                if !items.isEmpty, !selectionView.bounds.isEmpty {
+                    selectionView.isHidden = false
+                    selectionView.alpha = 1
+                }
+                contentView.isHidden = false
+                contentView.alpha = 1
+                CATransaction.commit()
+                let rendered = UIGraphicsImageRenderer(size: fgBounds.size, format: format).image { ctx in
+                    contentView.layer.render(in: ctx.cgContext)
+                }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                barShadowLayer.isHidden = savedShadowHidden
+                backgroundView.isHidden = savedBgHidden
+                captureTwinRow.isHidden = savedTwinHidden
+                theseusView?.isHidden = savedGlassHidden
+                selectionView.isHidden = savedSelectionHidden
+                selectionView.alpha = savedSelectionAlpha
+                contentView.isHidden = savedContentHidden
+                contentView.alpha = savedContentAlpha
+                CATransaction.commit()
+                ngCachedLiveFgImage = rendered
+                ngCachedLiveFgKey = cacheKey
+                fgImage = rendered
+            }
+            let iv = UIImageView(image: fgImage)
+            iv.frame = contentView.frame
+            iv.isUserInteractionEnabled = false
+            snap.addSubview(iv)
+        }
+        return snap
     }''')
     for signature in ('setBarLifted(_ lifted: Bool)', 'applyBarBodyGain(progress: CGFloat)', 'applyBarTransform()'):
         header = '    private func ' + signature + ' {\n'
@@ -116,7 +253,7 @@ def tab(s, rep):
         contentView.bringSubviewToFront(container)''', '''        if isDragging || (ngUseHostPosition && isCollapsingLens) { endDragImmediately() }
         contentView.bringSubviewToFront(container)''')
     s = rep(s, 'showsSelectedIcon: isSelected && !isDragging,',
-            'showsSelectedIcon: isSelected && !(ngUseHostPosition && isDragging),')
+            'showsSelectedIcon: ngUseHostPosition ? isSelected : (isSelected && !isDragging),')
     s = rep(s, '        let restingTint = vibrantTint(selectedTintColor, over: selectionView.renderedCenterColor ?? selectionView.captureVeilColor)\n', '''        let hostedTint = ngUseHostPosition && !isDarkAppearance
             ? selectedTintColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
             : nil
@@ -150,6 +287,7 @@ def tab(s, rep):
         if window == nil {
             teardownTheseus()''', '''        super.didMoveToWindow()
         if ngUseHostPosition {
+            if ngIsReparenting { return }
             if window == nil { endDragImmediately() }
             else { ngApplyHostedAppearance(animated: false) }
             return
@@ -201,8 +339,4 @@ def tab(s, rep):
             updateSelectionViewFrame(animated: false)
         }
         updateItemColors()''')
-    s = rep(s, '            self.selectionView.layer.transform = LensMorph.transform(mapping: pillLocal, onto: localFrame)', '''            self.selectionView.layer.transform = LensMorph.transform(mapping: pillLocal, onto: localFrame)''')
-    s = rep(s, '                    if self.isPillFading, !self.selectionView.isHidden {',
-            '                    if self.isPillFading, !self.selectionView.isHidden {')
-    s = rep(s, '        fadePill(to: 0, spring: Self.pillFadeOutSpring)', '''        fadePill(to: 0, spring: Self.pillFadeOutSpring)''')
     return s

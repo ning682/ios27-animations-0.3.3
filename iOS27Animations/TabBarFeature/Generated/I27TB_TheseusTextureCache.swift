@@ -9,9 +9,9 @@ final class I27TBTexturePool {
     private var totalPooledCount = 0
     private var totalPooledBytes = 0
     private let lock = NSLock()
-    private let maxPooledPerDimension = 5
-    private let maxTotalCount = 24
-    private let maxTotalBytes = 8 * 1024 * 1024
+    private let maxPooledPerDimension = 8
+    private let maxTotalCount = 28
+    private let maxTotalBytes = 12 * 1024 * 1024
 
     private static func estimatedBytes(width: Int, height: Int, mipmapped: Bool) -> Int {
         let base = max(width, 1) * max(height, 1) * 4

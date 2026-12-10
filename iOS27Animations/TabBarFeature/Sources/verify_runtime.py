@@ -27,10 +27,10 @@ actual = {
     str(p.relative_to(FEATURE / "Upstream")): hashlib.sha256(p.read_bytes()).hexdigest()
     for p in (FEATURE / "Upstream").rglob("*") if p.is_file()
 }
-check(actual == manifest and len(actual) == 60, "60 upstream files match exact SHA-256 manifest")
+check(actual == manifest and len(actual) == 61, "61 upstream files match exact SHA-256 manifest")
 for name in ["NativeGeometry.h", "TabPresentation.swift"]:
     check((HERE / name).read_bytes() == (FEATURE / "Upstream" / "Sources" / name).read_bytes(),
-          name + " remains byte-identical to 0.5")
+          name + " remains byte-identical to 0.6.6")
 check(sum(p.read_text().count("__attribute__((constructor))") for p in HERE.glob("*.m")) == 1,
       "exactly one runtime constructor")
 check("NGStart" not in host and "dispatch_once(&once" in host,

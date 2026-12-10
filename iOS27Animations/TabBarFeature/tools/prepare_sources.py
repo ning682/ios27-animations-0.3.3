@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate 27TabBar 0.5 sources for the existing iOS2627Anims Swift module.
+"""Generate 27TabBar 0.6.6 sources for the existing iOS2627Anims Swift module.
 
 No compiler, linker, git, second dylib, or SwitchFeature implementation is used.
 Inputs are immutable Upstream + the separately maintained runtime Sources copy.
@@ -11,7 +11,6 @@ import sys
 sys.dont_write_bytecode = True
 from source_tools import (ROOT, PREFIX, align_includes, hash_tree, json_bytes,
                           make_mapping, original_stage, rewrite, sha, verify_upstream)
-from lens_backdrop_patch import apply_lens_backdrop_patch
 
 GENERATED = ROOT / 'Generated'
 MANIFEST = ROOT / 'generation-manifest.json'
@@ -29,8 +28,7 @@ def build_plan():
         raise ValueError('Runtime source set mismatch: ' + repr(sorted(names ^ RUNTIME_FILES)))
     runtime_bytes = {p.name: p.read_bytes() for p in paths}
     staged = original_stage()
-    patched_staged = apply_lens_backdrop_patch(staged)
-    swift = dict(patched_staged)
+    swift = dict(staged)
     objc = {}
     for name, data in runtime_bytes.items():
         target = swift if name.endswith('.swift') else objc
@@ -66,7 +64,6 @@ def build_plan():
             **generators,
         },
         'original_staged_hashes': {k: sha(v.encode()) for k, v in sorted(staged.items())},
-        'patched_staged_hashes': {k: sha(v.encode()) for k, v in sorted(patched_staged.items())},
         'identifier_mapping': mapping,
         'foreign_extension_members': extensions,
         'outputs': {'Generated/' + k: sha(v) for k, v in sorted(result.items())},
@@ -79,7 +76,7 @@ def build_plan():
         },
         'resources': {
             'shader': 'Upstream/' + SHADER, 'shader_sha256': upstream['files'][SHADER],
-            'bundle_identifier': 'com.ning.ios2627anims.tabbarresources', 'version': '0.5',
+            'bundle_identifier': 'com.ning.ios2627anims.tabbarresources', 'version': '0.6.6',
             'install_relative': 'Library/Application Support/iOS27Animations/TabBarResources.bundle',
             'compiler': 'tools/prepare_resources.py',
         },

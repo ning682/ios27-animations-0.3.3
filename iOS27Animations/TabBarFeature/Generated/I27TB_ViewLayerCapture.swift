@@ -177,12 +177,13 @@ final class I27TBViewLayerCapture {
            let stripRect = backdropStripRegion,
            stripRect.width > 0, stripRect.height > 0,
            region.width > 0, region.height > 0 {
-            let aligned = I27TBBackgroundCaptureDraw.alignedStripRect(stripRect, scale: renderScaleForStrip)
+            let stripScale = min(renderScaleForStrip, max(1.0, renderScaleForStrip * 0.5))
+            let aligned = I27TBBackgroundCaptureDraw.alignedStripRect(stripRect, scale: stripScale)
             let dark = sourceView.traitCollection.userInterfaceStyle == .dark
             if let existing = cachedStrip,
                existing.sourceView === sourceView,
                existing.region == aligned,
-               abs(existing.effectiveScale - renderScaleForStrip) < 0.001,
+               abs(existing.effectiveScale - stripScale) < 0.001,
                abs(existing.blurRadius - backdropBlurRadius) < 0.01,
                existing.isDark == dark {
                 prebuiltStrip = existing
@@ -190,7 +191,7 @@ final class I27TBViewLayerCapture {
                 let built = I27TBBackgroundCaptureDraw.buildBackdropStrip(
                     from: sourceView,
                     alignedRegion: aligned,
-                    effectiveScale: renderScaleForStrip,
+                    effectiveScale: stripScale,
                     excludedViews: excludedViews,
                     limitCompensation: limitCompensation,
                     backdropBlurRadius: backdropBlurRadius,
@@ -274,18 +275,25 @@ final class I27TBViewLayerCapture {
 
         ctx.saveGState()
         if let prebuiltStrip {
-            I27TBBackgroundCaptureDraw.blitBackdropStrip(
-                prebuiltStrip,
-                region: region,
-                effectiveScale: renderScale,
-                into: baseAddress,
-                width: pixelWidth,
-                height: pixelHeight,
-                bytesPerRow: bytesPerRow
-            )
-            ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
-            ctx.scaleBy(x: renderScale, y: -renderScale)
-            ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
+            if abs(prebuiltStrip.effectiveScale - renderScale) < 0.001 {
+                I27TBBackgroundCaptureDraw.blitBackdropStrip(
+                    prebuiltStrip,
+                    region: region,
+                    effectiveScale: renderScale,
+                    into: baseAddress,
+                    width: pixelWidth,
+                    height: pixelHeight,
+                    bytesPerRow: bytesPerRow
+                )
+                ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
+                ctx.scaleBy(x: renderScale, y: -renderScale)
+                ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
+            } else {
+                ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
+                ctx.scaleBy(x: renderScale, y: -renderScale)
+                ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
+                I27TBBackgroundCaptureDraw.drawScaledBackdropStrip(prebuiltStrip, in: ctx, colorSpace: colorSpace)
+            }
         } else {
             ctx.clear(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
             if opaqueBackdrop || backdropBlurRadius > 0 {

@@ -35,9 +35,25 @@ if not shutil.which('xcrun'):
     sys.exit(0)
 
 S = (FEATURE / 'Upstream/tests/ReplacementStandins.swift').read_text()
-S = S.replace('var opacity: Float = 1', 'var opacity: Float = 1\n    var isHidden = false\n    weak var superlayer: CALayer?\n    var testAnimationKeys: [String]? = nil\n    func animationKeys() -> [String]? { testAnimationKeys }\n    func removeAllAnimations() {}')
-S = S.replace('final class CADisplayLink {\n    var preferredFramesPerSecond = 60\n    init(target: Any, selector: Selector) {}\n    func add(to: RunLoop, forMode: RunLoop.Mode) {}\n    func invalidate() {}\n}', '''struct CAFrameRateRange { var minimum: Float; var maximum: Float; var preferred: Float }
-final class CADisplayLink {
+def _patch_standin(text, old, new):
+    assert old in text, f'ReplacementStandins anchor missing: {old!r}'
+    return text.replace(old, new, 1)
+
+S = _patch_standin(
+    S,
+    '    func animationKeys() -> [String]? { nil }',
+    '    var testAnimationKeys: [String]? = nil\n    func animationKeys() -> [String]? { testAnimationKeys }',
+)
+S = _patch_standin(
+    S,
+    '''final class CADisplayLink {
+    var preferredFramesPerSecond = 60
+    var preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+    init(target: Any, selector: Selector) {}
+    func add(to: RunLoop, forMode: RunLoop.Mode) {}
+    func invalidate() {}
+}''',
+    '''final class CADisplayLink {
     static var activeLinks: [CADisplayLink] = []
     weak var targetObj: AnyObject?
     var selector: Selector
@@ -48,30 +64,51 @@ final class CADisplayLink {
     func add(to: RunLoop, forMode: RunLoop.Mode) { CADisplayLink.activeLinks.append(self) }
     func invalidate() { invalidated = true; CADisplayLink.activeLinks.removeAll { $0 === self } }
     func fire() { guard !invalidated, let ticker = targetObj as? SystemTabsPresentationTicker else { return }; ticker.step() }
-}''')
-S = S.replace('var bounds = CGRect.zero', 'var bounds = CGRect.zero\n    var transform = CGAffineTransform.identity')
-S = S.replace('var layer = CALayer()', 'var layer = CALayer()\n    var gestureRecognizers: [UIGestureRecognizer]?')
-S = S.replace('class TheseusTabBar: UIView {', 'class UIGestureRecognizer { var isEnabled = true }\nclass TheseusView: UIView { var continuousUpdate = false; var pauseCount = 0; func pauseRendering() { pauseCount += 1 } }\nclass TheseusTabBar: TheseusView {\n    var cancelInteractionCount = 0\n    var healInteractionCount = 0\n    func ngCancelInteractionIfNeeded() { cancelInteractionCount += 1; ngHostIsInteracting = false }\n    func ngHealStuckInteraction() { healInteractionCount += 1 }')
-S = S.replace('enum State { case active, background }', 'enum State { case active, background }\n    var connectedScenes: [UIScene] = []\n    var windows: [UIWindow] = []')
-S = S.replace('func NGSystemTabIsCapturing() -> Bool { false }', 'var testCapturing = false\nvar testEnabled = true\nvar testDeferred = 0\nfunc I27TBIsEnabled() -> Bool { testEnabled }\nfunc I27TBDeferUntilCaptureEnds() { testDeferred += 1 }\nfunc NGSystemTabIsCapturing() -> Bool { testCapturing }')
-S = S.replace('func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) {}', '''var testNotes: [String] = []
-var testWatchedBarLayers: [ObjectIdentifier: CALayer] = [:]
-func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) { testNotes.append(reason) }
-func NGSystemTabWatchBarLayer(_ bar: UITabBar, _ mask: CALayer) { testWatchedBarLayers[ObjectIdentifier(bar.layer)] = mask }
-func NGSystemTabUnwatchBarLayer(_ bar: UITabBar) { testWatchedBarLayers.removeValue(forKey: ObjectIdentifier(bar.layer)) }''')
-S = S.replace('class UIImage: NSObject { enum Mode { case alwaysTemplate }; func withRenderingMode(_ mode: Mode) -> UIImage { self } }', 'class UIImage: NSObject { var isVisiblyEmpty = false; enum Mode { case alwaysTemplate }; func withRenderingMode(_ mode: Mode) -> UIImage { self } }')
-S = S.replace('func NGSystemTabButtonImage(_ control: UIView) -> UIImage? { (control as? UIControl)?.nativeImage }', '''var testBarColumnIcons: [Int: UIImage] = [:]
-func NGSystemTabImageIsVisible(_ image: UIImage?) -> Bool { guard let image else { return false }; return !image.isVisiblyEmpty }
-func NGSystemTabButtonImage(_ control: UIView) -> UIImage? { (control as? UIControl)?.nativeImage }
-func NGSystemTabBarIconForTab(_ bar: UITabBar, _ control: UIView, _ index: Int, _ count: Int) -> UIImage? {
+}''',
+)
+S = _patch_standin(
+    S,
+    'class UIImage: NSObject { enum Mode { case alwaysTemplate }; func withRenderingMode(_ mode: Mode) -> UIImage { self } }',
+    'class UIImage: NSObject { var isVisiblyEmpty = false; enum Mode { case alwaysTemplate }; func withRenderingMode(_ mode: Mode) -> UIImage { self } }',
+)
+S = _patch_standin(
+    S,
+    'func NGSystemTabImageIsVisible(_ image: UIImage?) -> Bool { image != nil }',
+    'var testBarColumnIcons: [Int: UIImage] = [:]\nfunc NGSystemTabImageIsVisible(_ image: UIImage?) -> Bool { guard let image else { return false }; return !image.isVisiblyEmpty }',
+)
+S = _patch_standin(
+    S,
+    '''func NGSystemTabBarIconForTab(_ bar: UITabBar, _ control: UIView, _ index: Int, _ count: Int) -> UIImage? {
+    NGSystemTabButtonImage(control)
+}''',
+    '''func NGSystemTabBarIconForTab(_ bar: UITabBar, _ control: UIView, _ index: Int, _ count: Int) -> UIImage? {
     if let img = NGSystemTabButtonImage(control), NGSystemTabImageIsVisible(img) { return img }
     return testBarColumnIcons[index]
-}''')
-S = S.replace('func NGSystemTabControls(_ bar: UITabBar, _ count: Int) -> [UIView]? { bar.controls }', 'func NGSystemTabControls(_ bar: UITabBar, _ count: Int) -> [UIView]? {\n guard let controls = bar.controls, controls.count == count else { return nil }; return controls\n}')
-S += '''
-class UIScene: NSObject { enum Activation { case foregroundActive, foregroundInactive, background }; var activationState = Activation.foregroundActive }
-class UIWindowScene: UIScene { var windows: [UIWindow] = [] }
-'''
+}''',
+)
+S = _patch_standin(
+    S,
+    'func NGSystemTabControls(_ bar: UITabBar, _ count: Int) -> [UIView]? { bar.controls }',
+    'func NGSystemTabControls(_ bar: UITabBar, _ count: Int) -> [UIView]? {\n    guard let controls = bar.controls, controls.count == count else { return nil }; return controls\n}',
+)
+S = _patch_standin(
+    S,
+    '''func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) {}
+func NGSystemTabIsCapturing() -> Bool { false }
+func NGSystemTabWatchBarLayer(_ bar: UITabBar, _ mask: CALayer) {}
+func NGSystemTabUnwatchBarLayer(_ bar: UITabBar) {}''',
+    '''var testCapturing = false
+var testEnabled = true
+var testDeferred = 0
+var testNotes: [String] = []
+var testWatchedBarLayers: [ObjectIdentifier: CALayer] = [:]
+func I27TBIsEnabled() -> Bool { testEnabled }
+func I27TBDeferUntilCaptureEnds() { testDeferred += 1 }
+func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) { testNotes.append(reason) }
+func NGSystemTabIsCapturing() -> Bool { testCapturing }
+func NGSystemTabWatchBarLayer(_ bar: UITabBar, _ mask: CALayer) { testWatchedBarLayers[ObjectIdentifier(bar.layer)] = mask }
+func NGSystemTabUnwatchBarLayer(_ bar: UITabBar) { testWatchedBarLayers.removeValue(forKey: ObjectIdentifier(bar.layer)) }''',
+)
 B = B.replace('import UIKit', '').replace('import QuartzCore', '')
 B = re.sub(r'@objc(?:\([^)]*\))?\s*', '', B).replace('@MainActor ', '')
 T = (ROOT / 'tests/tabbar-mount-cases.swift').read_text()

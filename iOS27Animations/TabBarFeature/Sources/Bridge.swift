@@ -12,6 +12,14 @@ extension Bundle {
     static let hasTabMetalResources = resourceBundle?.url(forResource: "default", withExtension: "metallib") != nil
 }
 
+private let ngIsWeChatHost: Bool = {
+    if Bundle.main.executableURL?.lastPathComponent == "WeChat" { return true }
+    if NSClassFromString("MMTabBar") != nil { return true }
+    guard let id = Bundle.main.bundleIdentifier else { return false }
+    return id == "com.tencent.xin" || id.hasPrefix("com.tencent.xin.")
+        || (id.hasPrefix("com.tencent.") && id.hasSuffix(".xin"))
+}()
+
 private struct TabData: Equatable {
     let identity: ObjectIdentifier
     let title: String?
@@ -34,13 +42,22 @@ private struct TabData: Equatable {
             ?? NGTabPresentation.shortLabel((control as? UIControl)?.accessibilityLabel)
         let itemImage = NGSystemTabImageIsVisible(item.image) ? item.image : nil
         let itemSelectedImage = NGSystemTabImageIsVisible(item.selectedImage) ? item.selectedImage : nil
-        let needsRendered = (selected && itemSelectedImage == nil) || (!selected && itemImage == nil)
-        let rendered = needsRendered ? NGSystemTabBarIconForTab(bar, control, index, count) : nil
-        icon = itemImage ?? (selected ? nil : rendered) ?? prev?.icon
-            ?? (rendered ?? itemSelectedImage)?.withRenderingMode(.alwaysTemplate)
-        selectedIcon = itemSelectedImage ?? (selected ? rendered : nil) ?? prev?.selectedIcon
+        if NGSystemTabIsQQHost() {
+            let qqNormal = itemImage ?? NGSystemTabBarIconForState(bar, control, index, count, false) ?? prev?.icon
+            let qqSelected = itemSelectedImage ?? NGSystemTabBarIconForState(bar, control, index, count, true) ?? prev?.selectedIcon ?? qqNormal
+            icon = qqNormal
+            selectedIcon = qqSelected
+        } else {
+            let needsRendered = (selected && itemSelectedImage == nil) || (!selected && itemImage == nil)
+            let rendered = needsRendered ? NGSystemTabBarIconForTab(bar, control, index, count) : nil
+            let rawIcon = itemImage ?? (selected ? nil : rendered) ?? prev?.icon
+                ?? (rendered ?? itemSelectedImage)?.withRenderingMode(.alwaysTemplate)
+            let rawSelectedIcon = itemSelectedImage ?? (selected ? rendered : nil) ?? prev?.selectedIcon
+            icon = ngIsWeChatHost ? rawIcon?.withRenderingMode(.alwaysTemplate) : rawIcon
+            selectedIcon = ngIsWeChatHost ? rawSelectedIcon?.withRenderingMode(.alwaysTemplate) : rawSelectedIcon
+        }
         accessibility = item.accessibilityLabel ?? (control as? UIControl)?.accessibilityLabel
-        badge = item.badgeValue
+        badge = NGSystemTabBadgeValue(bar, control, index)
         badgeColor = item.badgeColor
         enabled = item.isEnabled && NGSystemTabControlEnabled(control)
     }
@@ -81,7 +98,9 @@ private struct TabData: Equatable {
     private var hostOffset: CGPoint = .zero
     private var hasHostOffset = false
     private var idlePresentationFrames = 0
+    private var transitionTrackUntil: TimeInterval = 0
     private var isBackgrounded = false
+    private var pendingDeferredUpdate = false
     private var lastPeriodicBounds: CGRect = .null
     private var lastPeriodicFrame: CGRect = .null
     private var lastPeriodicTransform: CGAffineTransform = .identity
@@ -102,6 +121,31 @@ private struct TabData: Equatable {
         glass.barHeight = 63
         glass.ngUseHostPosition = true
         glass.ngActivateNative = { [weak self] index in self?.activate(index) }
+        glass.ngOnInteractionEnded = { [weak self] in
+            guard let self, self.pendingDeferredUpdate else { return }
+            self.pendingDeferredUpdate = false
+            guard self.canUpdate(), let bar = self.native else { return }
+            DispatchQueue.main.async { [weak self, weak bar] in
+                guard let self, let bar, self.canUpdate(), !self.glass.ngHostIsInteracting else { return }
+                SystemTabsBridge.update(bar)
+            }
+        }
+    }
+
+    func markDeferredUpdate() {
+        pendingDeferredUpdate = true
+    }
+
+    func reparentGlass(to parent: UIView, above anchor: UIView?) {
+        let sameWindow = glass.window != nil && glass.window === parent.window
+        if sameWindow { glass.ngBeginReparenting() }
+        defer { if sameWindow { glass.ngEndReparenting() } }
+        glass.removeFromSuperview()
+        if let anchor {
+            parent.insertSubview(glass, aboveSubview: anchor)
+        } else {
+            parent.addSubview(glass)
+        }
     }
 
     deinit {
@@ -112,13 +156,14 @@ private struct TabData: Equatable {
     }
 
     private func canUpdate() -> Bool {
-        !isDetached && Thread.isMainThread && !NGSystemTabIsCapturing() && I27TBIsEnabled()
+        !isDetached && Thread.isMainThread && !NGSystemTabIsCapturing()
     }
 
     private func hasActiveAnimation(on bar: UITabBar, upTo win: UIWindow) -> Bool {
+        let maxDepth = NGSystemTabIsQQHost() ? 12 : 6
         var layer: CALayer? = bar.layer
         var depth = 0
-        while let current = layer, depth < 6 {
+        while let current = layer, depth < maxDepth {
             if let keys = current.animationKeys(), !keys.isEmpty { return true }
             if current === win.layer { break }
             layer = current.superlayer
@@ -128,9 +173,10 @@ private struct TabData: Equatable {
     }
 
     private func hasAncestorPresentationOffset(for parent: UIView, upTo win: UIWindow) -> Bool {
+        let maxDepth = NGSystemTabIsQQHost() ? 12 : 6
         var view: UIView? = parent
         var depth = 0
-        while let current = view, depth < 6 {
+        while let current = view, depth < maxDepth {
             if current === win { break }
             let model = current.layer
             if let pres = model.presentation(),
@@ -144,6 +190,22 @@ private struct TabData: Equatable {
         return false
     }
 
+    private func resolvedHostParent(for bar: UITabBar) -> (parent: UIView, qqPinned: Bool)? {
+        if NGSystemTabIsQQHost(), let preferred = NGSystemTabPreferredHostView(bar) {
+            return (preferred, true)
+        }
+        guard let parent = bar.superview else { return nil }
+        return (parent, false)
+    }
+
+    private func qqPinnedFrame(in host: UIView, window win: UIWindow) -> CGRect {
+        let safeBottom = (host.window ?? win).safeAreaInsets.bottom
+        let width = max(host.bounds.width - 28, 0)
+        guard width > 0, host.bounds.height > 0 else { return glass.ngHostFrame }
+        let y = host.bounds.maxY - safeBottom + 5 - 63
+        return CGRect(x: 14, y: y, width: width, height: 63)
+    }
+
     private func isOffscreen(_ target: CGRect, parent: UIView, in win: UIWindow) -> Bool {
         guard !target.isEmpty else { return false }
         if win.bounds.intersects(parent.convert(target, to: win)) { return false }
@@ -152,6 +214,13 @@ private struct TabData: Equatable {
     }
 
     func barRelativeOverlayFrame(for bar: UITabBar) -> CGRect {
+        if NGSystemTabIsQQHost(), let sp = glass.superview, sp !== bar.superview,
+           let gWin = glass.window, gWin === bar.window, !glass.frame.isEmpty {
+            let mapped = bar.convert(glass.frame, from: sp)
+            if mapped.width > 0, mapped.height > 0, abs(mapped.minX) <= max(bar.bounds.width, 1) {
+                return mapped
+            }
+        }
         if hasHostOffset, !glass.ngHostFrame.isEmpty {
             return CGRect(origin: hostOffset, size: glass.ngHostFrame.size)
         }
@@ -175,17 +244,29 @@ private struct TabData: Equatable {
 
     @discardableResult
     private func ensureMountedAbove(_ bar: UITabBar) -> Bool {
-        guard let parent = bar.superview else { return false }
+        guard let resolved = resolvedHostParent(for: bar) else { return false }
+        let parent = resolved.parent
+        let secondary = NGSystemTabSecondaryHostView(bar)
+        let secondaryInParent = secondary?.superview === parent ? secondary : nil
+        let barInParent = bar.superview === parent
         if glass.superview !== parent {
-            glass.removeFromSuperview()
-            parent.insertSubview(glass, aboveSubview: bar)
+            reparentGlass(to: parent, above: secondaryInParent ?? (barInParent ? bar : nil))
+            return true
+        }
+        if parent.subviews.last === glass { return false }
+        if !barInParent && secondaryInParent == nil {
+            parent.bringSubviewToFront(glass)
             return true
         }
         let siblings = parent.subviews
-        if let originalIndex = siblings.firstIndex(where: { $0 === bar }),
+        let barIndex = barInParent ? (siblings.firstIndex(where: { $0 === bar }) ?? -1) : -1
+        let secIndex = secondaryInParent.flatMap { s in siblings.firstIndex(where: { $0 === s }) } ?? -1
+        let topNativeIndex = max(barIndex, secIndex)
+        if topNativeIndex >= 0,
            let replacementIndex = siblings.firstIndex(where: { $0 === glass }),
-           replacementIndex <= originalIndex {
-            parent.insertSubview(glass, aboveSubview: bar)
+           replacementIndex <= topNativeIndex {
+            let anchor = (secIndex > barIndex ? secondaryInParent : nil) ?? bar
+            parent.insertSubview(glass, aboveSubview: anchor)
             return true
         }
         return false
@@ -194,6 +275,13 @@ private struct TabData: Equatable {
     private func presentationFrame(for bar: UITabBar) -> (target: CGRect, opacity: CGFloat, matchesModel: Bool) {
         let model = bar.layer
         let presentation = model.presentation()
+        if presentation == nil, let keys = model.animationKeys(), !keys.isEmpty {
+            let held = (!lastSyncFrame.isNull && !lastSyncFrame.isEmpty) ? lastSyncFrame : glass.frame
+            if !held.isEmpty {
+                let heldOpacity = glass.isHidden ? CGFloat(model.opacity) : max(glass.alpha, CGFloat(model.opacity))
+                return (held, heldOpacity, false)
+            }
+        }
         let origin = presentation?.frame.origin ?? model.frame.origin
         let opacity = CGFloat(presentation?.opacity ?? model.opacity)
         let dx = origin.x - model.frame.minX
@@ -201,8 +289,12 @@ private struct TabData: Equatable {
         let baseOrigin = hasHostOffset
             ? CGPoint(x: bar.frame.minX + hostOffset.x, y: bar.frame.minY + hostOffset.y)
             : glass.ngHostFrame.origin
-        let target = CGRect(x: baseOrigin.x + dx, y: baseOrigin.y + dy,
+        var target = CGRect(x: baseOrigin.x + dx, y: baseOrigin.y + dy,
                             width: glass.ngHostFrame.width, height: glass.ngHostFrame.height)
+        if NGSystemTabIsQQHost(), !glass.ngHostFrame.isEmpty,
+           target.minY < glass.ngHostFrame.minY - 40 {
+            target.origin.y = glass.ngHostFrame.minY
+        }
         let matchesModel = origin == model.frame.origin && abs(opacity - CGFloat(model.opacity)) <= 0.001
         return (target, opacity, matchesModel)
     }
@@ -220,7 +312,7 @@ private struct TabData: Equatable {
         ticker.state = self
         let link = CADisplayLink(target: ticker, selector: Selector("step"))
         if #available(iOS 15.0, *) {
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         } else {
             link.preferredFramesPerSecond = 60
         }
@@ -237,9 +329,13 @@ private struct TabData: Equatable {
         idlePresentationFrames = 0
     }
 
-    func wakePresentation() {
+    func wakePresentation(forDuration duration: TimeInterval = 0) {
         guard canUpdate(), isPresented, !isBackgrounded,
               UIApplication.shared.applicationState != .background else { return }
+        if duration > 0 {
+            let until = ProcessInfo.processInfo.systemUptime + duration
+            if until > transitionTrackUntil { transitionTrackUntil = until }
+        }
         syncPresentation()
         startPresentationTracking()
     }
@@ -254,12 +350,41 @@ private struct TabData: Equatable {
             stopPresentationTracking()
             return
         }
-        guard let bar = native, let parent = bar.superview, let win = bar.window else {
+        guard let bar = native else {
             stopPresentationTracking()
             glass.isHidden = true
             glass.isUserInteractionEnabled = false
             return
         }
+        if !NGSystemTabIsQQHost(), glass.ngHostIsInteracting {
+            if bar.layer.mask !== nativeMask || nativeMask.frame != bar.bounds {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
+                if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds }
+                CATransaction.commit()
+            }
+            idlePresentationFrames += 1
+            if idlePresentationFrames >= 2 {
+                stopPresentationTracking()
+            }
+            return
+        }
+        guard let resolved = resolvedHostParent(for: bar), let win = bar.window else {
+            if NGSystemTabIsQQHost(),
+               let preferred = NGSystemTabPreferredHostView(bar),
+               glass.superview === preferred,
+               NGSystemTabTransitionState(bar) != 0 {
+                stopPresentationTracking()
+                glass.isUserInteractionEnabled = false
+                return
+            }
+            stopPresentationTracking()
+            glass.isHidden = true
+            glass.isUserInteractionEnabled = false
+            return
+        }
+        let parent = resolved.parent
         var changed = ensureMountedAbove(bar)
         guard glass.superview === parent else {
             stopPresentationTracking()
@@ -267,21 +392,62 @@ private struct TabData: Equatable {
             glass.isUserInteractionEnabled = false
             return
         }
-        let info = presentationFrame(for: bar)
-        let offscreen = isOffscreen(info.target, parent: parent, in: win)
-        let hidden = bar.isHidden || bar.isCustomizing || info.opacity <= 0.005 || offscreen
-        if glass.isHidden != hidden { glass.isHidden = hidden; changed = true }
-        if !hidden {
-            if glass.alpha != info.opacity { glass.alpha = info.opacity; changed = true }
-            if !glass.ngHostIsInteracting, !info.target.isEmpty, lastSyncFrame != info.target || glass.frame != info.target {
-                glass.frame = info.target
-                lastSyncFrame = info.target
-                changed = true
+        let targetFrame: CGRect
+        let targetOpacity: CGFloat
+        let hidden: Bool
+        let interactive: Bool
+        let matchesModel: Bool
+        let keepTracking: Bool
+        if resolved.qqPinned {
+            let tState = NGSystemTabTransitionState(bar)
+            targetFrame = qqPinnedFrame(in: parent, window: win)
+            if tState != 0 {
+                hidden = false
+                targetOpacity = 1
+                interactive = false
+            } else {
+                let barOpacity = CGFloat(bar.layer.presentation()?.opacity ?? bar.layer.opacity)
+                hidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || barOpacity <= 0.005
+                targetOpacity = barOpacity
+                interactive = !hidden && bar.isUserInteractionEnabled
             }
-        } else if glass.ngHostIsInteracting {
+            matchesModel = tState != 1
+            keepTracking = tState == 1 || ProcessInfo.processInfo.systemUptime < transitionTrackUntil
+        } else {
+            let info = presentationFrame(for: bar)
+            let offscreen = isOffscreen(info.target, parent: parent, in: win)
+            hidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
+            targetFrame = info.target
+            targetOpacity = info.opacity
+            interactive = !hidden && bar.isUserInteractionEnabled
+            matchesModel = info.matchesModel
+            keepTracking = ProcessInfo.processInfo.systemUptime < transitionTrackUntil || hasActiveAnimation(on: bar, upTo: win)
+        }
+        let needHidden = glass.isHidden != hidden
+        let needAlpha = !hidden && abs(glass.alpha - targetOpacity) > 0.001
+        let needFrame = !hidden && !glass.ngHostIsInteracting && !targetFrame.isEmpty && (lastSyncFrame != targetFrame || glass.frame != targetFrame)
+        let needMask = bar.layer.mask !== nativeMask
+        let needMaskFrame = nativeMask.frame != bar.bounds
+        if needHidden || needAlpha || needFrame || needMask || needMaskFrame {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if needFrame {
+                if resolved.qqPinned && glass.ngHostFrame != targetFrame {
+                    glass.ngHostFrame = targetFrame
+                }
+                glass.frame = targetFrame
+                lastSyncFrame = targetFrame
+            }
+            if needAlpha { glass.alpha = targetOpacity }
+            if needHidden { glass.isHidden = hidden }
+            if needMask { bar.layer.mask = nativeMask }
+            if needMaskFrame { nativeMask.frame = bar.bounds }
+            CATransaction.commit()
+            changed = true
+        }
+        if hidden && glass.ngHostIsInteracting {
             glass.ngCancelInteractionIfNeeded()
         }
-        let interactive = !hidden && bar.isUserInteractionEnabled
         if glass.isUserInteractionEnabled != interactive {
             glass.isUserInteractionEnabled = interactive
             changed = true
@@ -289,12 +455,10 @@ private struct TabData: Equatable {
         if timer == nil {
             startMetadataTimer(mount: generation)
         }
-        // Match standalone 27TabBar 0.5: reassert nativeMask whenever UIKit resets it.
-        if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask; changed = true }
-        if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds; changed = true }
         NGSystemTabWatchBarLayer(bar, nativeMask)
+        NGSystemTabSyncSecondaryMask(bar, true)
 
-        if changed || !info.matchesModel || hasActiveAnimation(on: bar, upTo: win) {
+        if changed || !matchesModel || keepTracking {
             idlePresentationFrames = 0
         } else {
             idlePresentationFrames += 1
@@ -305,7 +469,8 @@ private struct TabData: Equatable {
     }
 
     func repairForTouch(_ bar: UITabBar) {
-        guard canUpdate(), isPresented, let parent = bar.superview, let win = bar.window else { return }
+        guard canUpdate(), isPresented, let resolved = resolvedHostParent(for: bar), let win = bar.window else { return }
+        let parent = resolved.parent
         if isBackgrounded && UIApplication.shared.applicationState != .background {
             isBackgrounded = false
         }
@@ -313,9 +478,25 @@ private struct TabData: Equatable {
         syncPresentation()
         // If presentation layer lags a non-animated opacity/frame restore by 1 commit,
         // trust the live visible model on touch so the first tap never drops.
-        if glass.superview === parent, !bar.isHidden, !bar.isCustomizing,
-           bar.alpha > 0.01, bar.isUserInteractionEnabled,
-           (bar.layer.animationKeys()?.isEmpty ?? true) {
+        if resolved.qqPinned {
+            if glass.superview === parent, NGSystemTabTransitionState(bar) == 0,
+               !bar.isHidden, !bar.isCustomizing, !NGSystemTabSecondaryHidden(bar),
+               bar.alpha > 0.01, bar.isUserInteractionEnabled {
+                let target = qqPinnedFrame(in: parent, window: win)
+                if !target.isEmpty {
+                    if glass.isHidden { glass.isHidden = false }
+                    if glass.alpha != bar.alpha { glass.alpha = bar.alpha }
+                    if !glass.ngHostIsInteracting && glass.frame != target {
+                        glass.ngHostFrame = target
+                        glass.frame = target
+                        lastSyncFrame = target
+                    }
+                    if !glass.isUserInteractionEnabled { glass.isUserInteractionEnabled = true }
+                }
+            }
+        } else if glass.superview === parent, !bar.isHidden, !bar.isCustomizing,
+                  bar.alpha > 0.01, bar.isUserInteractionEnabled,
+                  (bar.layer.animationKeys()?.isEmpty ?? true) {
             let baseOrigin = hasHostOffset
                 ? CGPoint(x: bar.frame.minX + hostOffset.x, y: bar.frame.minY + hostOffset.y)
                 : glass.ngHostFrame.origin
@@ -381,41 +562,72 @@ private struct TabData: Equatable {
     }
 
     func needsPeriodicUpdate(for bar: UITabBar) -> Bool {
-        guard let win = bar.window, let parent = bar.superview, glass.superview === parent else { return true }
-        let siblings = parent.subviews
-        if let originalIndex = siblings.firstIndex(where: { $0 === bar }),
-           let replacementIndex = siblings.firstIndex(where: { $0 === glass }),
-           replacementIndex <= originalIndex { return true }
+        guard let win = bar.window, let resolved = resolvedHostParent(for: bar) else { return true }
+        let parent = resolved.parent
+        guard glass.superview === parent else { return true }
+        if parent.subviews.last !== glass {
+            let barInParent = bar.superview === parent
+            let secView = NGSystemTabSecondaryHostView(bar)
+            let secInParent = secView?.superview === parent ? secView : nil
+            if !barInParent && secInParent == nil { return true }
+            let siblings = parent.subviews
+            let barIndex = barInParent ? (siblings.firstIndex(where: { $0 === bar }) ?? -1) : -1
+            let secIndex = secInParent.flatMap { s in siblings.firstIndex(where: { $0 === s }) } ?? -1
+            let topNativeIndex = max(barIndex, secIndex)
+            if topNativeIndex >= 0,
+               let replacementIndex = siblings.firstIndex(where: { $0 === glass }),
+               replacementIndex <= topNativeIndex { return true }
+        }
         if bar.layer.mask !== nativeMask || nativeMask.frame != bar.bounds { return true }
-        let info = presentationFrame(for: bar)
-        let offscreen = isOffscreen(info.target, parent: parent, in: win)
-        let expectedHidden = bar.isHidden || bar.isCustomizing || info.opacity <= 0.005 || offscreen
-        let expectedInteractive = !expectedHidden && bar.isUserInteractionEnabled
-        if glass.isHidden != expectedHidden || glass.isUserInteractionEnabled != expectedInteractive { return true }
-        if !expectedHidden {
-            if abs(glass.alpha - info.opacity) > 0.005 { return true }
-            if !info.target.isEmpty && glass.frame != info.target { return true }
-        } else if offscreen && bar.bounds == lastPeriodicBounds && bar.frame == lastPeriodicFrame &&
-                  bar.isHidden == lastPeriodicHidden && abs(bar.alpha - lastPeriodicAlpha) <= 0.001 &&
-                  bar.isUserInteractionEnabled == lastPeriodicUserInteraction {
-            if !info.matchesModel || hasActiveAnimation(on: bar, upTo: win) { startPresentationTracking() }
-            return false
+        if resolved.qqPinned {
+            let tState = NGSystemTabTransitionState(bar)
+            let target = qqPinnedFrame(in: parent, window: win)
+            if tState != 0 {
+                if glass.isHidden || glass.isUserInteractionEnabled || abs(glass.alpha - 1) > 0.005 { return true }
+                if !target.isEmpty && glass.frame != target { return true }
+                if tState == 1 { startPresentationTracking() }
+                return false
+            }
+            let barOpacity = CGFloat(bar.layer.presentation()?.opacity ?? bar.layer.opacity)
+            let expectedHidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || barOpacity <= 0.005
+            let expectedInteractive = !expectedHidden && bar.isUserInteractionEnabled
+            if glass.isHidden != expectedHidden || glass.isUserInteractionEnabled != expectedInteractive { return true }
+            if !expectedHidden {
+                if abs(glass.alpha - barOpacity) > 0.005 { return true }
+                if !target.isEmpty && glass.frame != target { return true }
+            }
+        } else {
+            let info = presentationFrame(for: bar)
+            let offscreen = isOffscreen(info.target, parent: parent, in: win)
+            let expectedHidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
+            let expectedInteractive = !expectedHidden && bar.isUserInteractionEnabled
+            if glass.isHidden != expectedHidden || glass.isUserInteractionEnabled != expectedInteractive { return true }
+            if !expectedHidden {
+                if abs(glass.alpha - info.opacity) > 0.005 { return true }
+                if !info.target.isEmpty && glass.frame != info.target { return true }
+            } else if offscreen && bar.bounds == lastPeriodicBounds && bar.frame == lastPeriodicFrame &&
+                      bar.isHidden == lastPeriodicHidden && abs(bar.alpha - lastPeriodicAlpha) <= 0.001 &&
+                      bar.isUserInteractionEnabled == lastPeriodicUserInteraction {
+                if !info.matchesModel || hasActiveAnimation(on: bar, upTo: win) { startPresentationTracking() }
+                return false
+            }
+            if !info.matchesModel {
+                startPresentationTracking()
+            }
         }
         if bar.bounds != lastPeriodicBounds || bar.frame != lastPeriodicFrame ||
            bar.transform != lastPeriodicTransform ||
            bar.isHidden != lastPeriodicHidden || bar.alpha != lastPeriodicAlpha ||
            bar.isCustomizing != lastPeriodicCustomizing ||
            bar.isUserInteractionEnabled != lastPeriodicUserInteraction { return true }
-        if !info.matchesModel {
-            startPresentationTracking()
-        }
         if bar.tintColor !== lastPeriodicTint || bar.unselectedItemTintColor !== lastPeriodicUnselectedTint { return true }
         if (bar.traitCollection.userInterfaceStyle == .dark) != lastPeriodicDark { return true }
-        if glass.overrideUserInterfaceStyle != bar.overrideUserInterfaceStyle { return true }
+        if glass.overrideUserInterfaceStyle != NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle) { return true }
         if glass.effectiveUserInterfaceLayoutDirection != bar.effectiveUserInterfaceLayoutDirection { return true }
         if bar.selectedItem.map(ObjectIdentifier.init) != lastPeriodicSelected { return true }
         let items = bar.items ?? []
         if items.count != lastPeriodicItemSnapshot.count { return true }
+        let qqControls = NGSystemTabIsQQHost() ? NGSystemTabControls(bar, items.count) : nil
         for (i, item) in items.enumerated() {
             let snap = lastPeriodicItemSnapshot[i]
             if snap.id != ObjectIdentifier(item) || snap.title != item.title ||
@@ -423,6 +635,9 @@ private struct TabData: Equatable {
                snap.accessibility != item.accessibilityLabel || snap.enabled != item.isEnabled ||
                snap.image != item.image.map(ObjectIdentifier.init) ||
                snap.selectedImage != item.selectedImage.map(ObjectIdentifier.init) { return true }
+            if let qqControls, i < qqControls.count, i < data.count {
+                if NGSystemTabBadgeValue(bar, qqControls[i], i) != data[i].badge { return true }
+            }
         }
         if hasActiveAnimation(on: bar, upTo: win) { startPresentationTracking() }
         return false
@@ -445,7 +660,11 @@ private struct TabData: Equatable {
         }
         UIView.performWithoutAnimation {
             guard canUpdate() else { return }
-            parent.insertSubview(glass, aboveSubview: bar)
+            if bar.superview === parent {
+                parent.insertSubview(glass, aboveSubview: bar)
+            } else {
+                parent.addSubview(glass)
+            }
             reveal(in: bar)
         }
         guard canUpdate(), isPresented, glass.superview === parent else {
@@ -475,6 +694,7 @@ private struct TabData: Equatable {
         glass.alpha = 1
         CATransaction.commit()
         NGSystemTabWatchBarLayer(bar, nativeMask)
+        NGSystemTabSyncSecondaryMask(bar, true)
         glass.isUserInteractionEnabled = true
         glass.accessibilityElementsHidden = false
     }
@@ -483,7 +703,8 @@ private struct TabData: Equatable {
         guard canUpdate() else { return }
         // A transient mismatch of inherited traits is not a native override.
         let style = bar.overrideUserInterfaceStyle
-        if glass.overrideUserInterfaceStyle != style { glass.overrideUserInterfaceStyle = style }
+        let resolved = NGSystemTabEffectiveStyle(bar, style)
+        if glass.overrideUserInterfaceStyle != resolved { glass.overrideUserInterfaceStyle = resolved }
     }
 
     func preserveReplacement(_ bar: UITabBar) {
@@ -493,19 +714,50 @@ private struct TabData: Equatable {
         }
         syncAppearance(from: bar)
         ensureMountedAbove(bar)
-        let info = presentationFrame(for: bar)
-        let offscreen: Bool
-        if let win = bar.window, let parent = bar.superview {
-            offscreen = isOffscreen(info.target, parent: parent, in: win)
+        let resolved = resolvedHostParent(for: bar)
+        let targetFrame: CGRect
+        let targetOpacity: CGFloat
+        let hidden: Bool
+        let interactive: Bool
+        let animating: Bool
+        if let resolved, resolved.qqPinned, let win = bar.window ?? resolved.parent.window {
+            let tState = NGSystemTabTransitionState(bar)
+            targetFrame = qqPinnedFrame(in: resolved.parent, window: win)
+            if tState != 0 {
+                hidden = false
+                targetOpacity = 1
+                interactive = false
+            } else {
+                let barOpacity = CGFloat(bar.layer.presentation()?.opacity ?? bar.layer.opacity)
+                hidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || barOpacity <= 0.005
+                targetOpacity = barOpacity
+                interactive = !hidden && bar.isUserInteractionEnabled
+            }
+            animating = tState == 1 || ProcessInfo.processInfo.systemUptime < transitionTrackUntil
         } else {
-            offscreen = false
+            let info = presentationFrame(for: bar)
+            let offscreen: Bool
+            if let win = bar.window, let parent = bar.superview {
+                offscreen = isOffscreen(info.target, parent: parent, in: win)
+            } else {
+                offscreen = false
+            }
+            hidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
+            targetFrame = info.target
+            targetOpacity = info.opacity
+            interactive = !hidden && bar.isUserInteractionEnabled
+            if let win = bar.window {
+                animating = hasActiveAnimation(on: bar, upTo: win) || !info.matchesModel || offscreen
+                    || ProcessInfo.processInfo.systemUptime < transitionTrackUntil
+            } else {
+                animating = false
+            }
         }
-        let hidden = bar.isHidden || bar.isCustomizing || info.opacity <= 0.005 || offscreen
         let needMaskFrame = nativeMask.frame != bar.bounds
         let needMaskReassert = bar.layer.mask !== nativeMask
         let needHidden = glass.isHidden != hidden
-        let needAlpha = abs(glass.alpha - info.opacity) > 0.001
-        let needFrame = !hidden && !glass.ngHostIsInteracting && !info.target.isEmpty && glass.frame != info.target
+        let needAlpha = abs(glass.alpha - targetOpacity) > 0.001
+        let needFrame = !hidden && !glass.ngHostIsInteracting && !targetFrame.isEmpty && glass.frame != targetFrame
         if needMaskFrame || needMaskReassert || needHidden || needAlpha || needFrame {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -513,24 +765,26 @@ private struct TabData: Equatable {
             // Match standalone 27TabBar 0.5: restore nativeMask if UIKit clears it during layout.
             if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
             if needHidden { glass.isHidden = hidden }
-            if needAlpha { glass.alpha = info.opacity }
+            if needAlpha { glass.alpha = targetOpacity }
             if needFrame {
-                glass.frame = info.target
-                lastSyncFrame = info.target
+                if resolved?.qqPinned == true && glass.ngHostFrame != targetFrame {
+                    glass.ngHostFrame = targetFrame
+                }
+                glass.frame = targetFrame
+                lastSyncFrame = targetFrame
             }
             CATransaction.commit()
         }
         NGSystemTabWatchBarLayer(bar, nativeMask)
+        NGSystemTabSyncSecondaryMask(bar, true)
         if hidden && glass.ngHostIsInteracting {
             glass.ngCancelInteractionIfNeeded()
         }
-        let interactive = !hidden && bar.isUserInteractionEnabled
         if glass.isUserInteractionEnabled != interactive {
             glass.isUserInteractionEnabled = interactive
         }
-        if let win = bar.window, !isBackgrounded, UIApplication.shared.applicationState != .background {
+        if bar.window != nil, !isBackgrounded, UIApplication.shared.applicationState != .background {
             startMetadataTimer(mount: generation)
-            let animating = hasActiveAnimation(on: bar, upTo: win) || !info.matchesModel || offscreen
             if animating {
                 startPresentationTracking()
             }
@@ -542,11 +796,18 @@ private struct TabData: Equatable {
     }
 
     func suspend() {
-        guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
+        guard !NGSystemTabIsCapturing() else { return }
         timer?.invalidate()
         timer = nil
         stopPresentationTracking()
         glass.ngCancelInteractionIfNeeded()
+        if let bar = native, NGSystemTabIsQQHost(),
+           let preferred = NGSystemTabPreferredHostView(bar),
+           glass.superview === preferred,
+           NGSystemTabTransitionState(bar) != 0 {
+            glass.isUserInteractionEnabled = false
+            return
+        }
         glass.isHidden = true
         glass.isUserInteractionEnabled = false
     }
@@ -603,7 +864,7 @@ private struct TabData: Equatable {
     }
 
     func detach() {
-        guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
+        guard !NGSystemTabIsCapturing() else { return }
         guard !isDetached else { return }
         isDetached = true
         generation &+= 1
@@ -625,6 +886,7 @@ private struct TabData: Equatable {
         stopOwnedRendering()
         if let bar = native {
             NGSystemTabUnwatchBarLayer(bar)
+            NGSystemTabSyncSecondaryMask(bar, false)
             if bar.layer.mask === nativeMask {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
@@ -642,8 +904,10 @@ private struct TabData: Equatable {
 
     func apply(_ tabs: [TabData], index: Int, bar: UITabBar, frame: CGRect) {
         guard canUpdate() else { return }
-        hostOffset = CGPoint(x: frame.minX - bar.frame.minX, y: frame.minY - bar.frame.minY)
-        hasHostOffset = true
+        if glass.superview == nil || glass.superview === bar.superview {
+            hostOffset = CGPoint(x: frame.minX - bar.frame.minX, y: frame.minY - bar.frame.minY)
+            hasHostOffset = true
+        }
         // Do not write geometry during Theseus's press / stretch transform.
         if glass.ngHostFrame != frame { glass.ngApplyHostFrame(frame) }
         if nativeMask.frame != bar.bounds {
@@ -656,7 +920,10 @@ private struct TabData: Equatable {
             glass.semanticContentAttribute = bar.effectiveUserInterfaceLayoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
         }
         syncAppearance(from: bar)
-        if glass.selectedTintColor != bar.tintColor { glass.selectedTintColor = bar.tintColor }
+        let selectedTint: UIColor = ngIsWeChatHost
+            ? (bar.traitCollection.userInterfaceStyle == .dark ? .white : .black)
+            : bar.tintColor
+        if glass.selectedTintColor != selectedTint { glass.selectedTintColor = selectedTint }
         let unselected = bar.unselectedItemTintColor ?? TheseusTabBar.nativeUnselectedTint
         if glass.unselectedTintColor != unselected { glass.unselectedTintColor = unselected }
         if tabs != data {
@@ -740,7 +1007,8 @@ private struct TabData: Equatable {
             MainActor.assumeIsolated {
                 let generation = refreshGeneration
                 DispatchQueue.main.async {
-                    guard generation == refreshGeneration, I27TBIsEnabled() else { return }
+                    guard generation == refreshGeneration else { return }
+                    guard I27TBIsEnabled() else { return }
                     guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
                     if isBackground {
                         let owned = states.objectEnumerator()?.allObjects as? [SystemTabsState] ?? []
@@ -762,8 +1030,13 @@ private struct TabData: Equatable {
         states.object(forKey: bar)?.wakePresentation()
     }
 
+    @objc(wakeTransition:duration:) static func wakeTransition(_ bar: UITabBar, duration: Double) {
+        guard Thread.isMainThread, I27TBIsEnabled(), !NGSystemTabIsCapturing() else { return }
+        states.object(forKey: bar)?.wakePresentation(forDuration: max(duration, 0))
+    }
+
     @objc(suspend:) static func suspend(_ bar: UITabBar) {
-        guard Thread.isMainThread else { return }
+        guard Thread.isMainThread, I27TBIsEnabled() else { return }
         guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
         states.object(forKey: bar)?.suspend()
     }
@@ -795,7 +1068,7 @@ private struct TabData: Equatable {
             DispatchQueue.main.async { refreshVisible() }
             return
         }
-        guard I27TBIsEnabled() else { detachAll(); return }
+        guard I27TBIsEnabled() else { return }
         guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
         let generation = refreshGeneration
         let app = UIApplication.shared
@@ -861,22 +1134,27 @@ private struct TabData: Equatable {
 
     @objc(update:) static func update(_ bar: UITabBar) {
         guard Thread.isMainThread else { return }
-        guard I27TBIsEnabled() else { detachAll(); return }
+        guard I27TBIsEnabled() else {
+            if NGSystemTabIsCapturing() { I27TBDeferUntilCaptureEnds(); return }
+            detach(bar)
+            return
+        }
         guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
         observed.add(bar)
         _ = lifecycle
         let previous = states.object(forKey: bar)
         if previous?.glass.ngHostIsInteracting == true {
+            previous?.markDeferredUpdate()
             previous?.preserveReplacement(bar)
             return
         }
         guard let win = bar.window, let parent = bar.superview else { previous?.suspend(); return }
-        if let previous, previous.isPresented, previous.glass.superview !== parent {
-            previous.glass.removeFromSuperview()
-            parent.insertSubview(previous.glass, aboveSubview: bar)
+        let qqPreferred = NGSystemTabIsQQHost() ? NGSystemTabPreferredHostView(bar) : nil
+        let hostParent = qqPreferred ?? parent
+        if let previous, previous.isPresented, previous.glass.superview !== hostParent {
+            previous.reparentGlass(to: hostParent, above: bar.superview === hostParent ? bar : nil)
         }
         previous?.preserveReplacement(bar)
-        guard I27TBIsEnabled() else { detachAll(); return }
         // Native selection can synchronously trigger layout. Reassert the mask,
         // but leave content/selection work to the already queued readback.
         if previous?.activationPending == true { return }
@@ -892,7 +1170,7 @@ private struct TabData: Equatable {
             return
         }
         guard previous?.isPresented == true || (!UIAccessibility.isVoiceOverRunning && !UIAccessibility.isReduceTransparencyEnabled) else { return }
-        guard let frame = layoutFrame(for: bar, in: win, parent: parent) else {
+        guard let frame = layoutFrame(for: bar, in: win, parent: hostParent) else {
             previous?.recordOffscreenPosition(for: bar)
             NGSystemTabNote("geometry-update-deferred", bar); return
         }
@@ -921,18 +1199,18 @@ private struct TabData: Equatable {
             NGSystemTabNote("tab-content-update-deferred", bar); return
         }
         let state: SystemTabsState
-        if let previous, previous.isPresented, previous.glass.superview === parent {
+        if let previous, previous.isPresented, previous.glass.superview === hostParent {
             state = previous
         } else {
             detach(bar)
             state = SystemTabsState(bar)
-            guard I27TBIsEnabled(), !NGSystemTabIsCapturing() else { return }
+            guard !NGSystemTabIsCapturing() else { return }
             states.setObject(state, forKey: bar)
             state.glass.selectedIndex = index
             state.glass.preferredItemWidth = 66
             state.glass.ngHostFrame = frame
             state.apply(tabs, index: index, bar: bar, frame: frame)
-            state.attach(to: bar, in: parent, at: frame)
+            state.attach(to: bar, in: hostParent, at: frame)
             return
         }
         state.apply(tabs, index: index, bar: bar, frame: frame)

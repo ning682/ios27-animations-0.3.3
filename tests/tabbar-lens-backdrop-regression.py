@@ -56,7 +56,15 @@ assert 'glassView.setCaptureExcludedViews([self, ngExcludedBar].compactMap { $0 
 assert 'if ngUseHostPosition { theseusView?.setCaptureExcludedViews(exclusions) }' in tabbar
 assert 'UIColor(white: dark ? 0.16 : 0.98, alpha: reduce ? 1.0 : 0.94)' in tabbar
 assert 'context.setBlendMode(.plusLighter)' in tabbar
-assert 'selectionView.layer.render(in: context)' in tabbar
+# 0.6.6 removes selectionView.layer.render from hosted backdrop to prevent double-refracted giant gray ellipse
+assert 'selectionView.layer.render(in: context)' not in tabbar
+# 0.6.6 fixed full-bar Metal viewport + GPU cache + 1x Retina clarity + QQ reparenting protection
+assert 'performFixedViewportRender' in renderer
+assert 'ngCachedFullSource' in renderer
+assert 'ngFixedCanvasFrame' in tabbar
+assert 'ngHostedNoWeightJump' in tabbar
+assert 'ngBeginReparenting' in tabbar
+assert 'drawScaledBackdropStrip' in bg_draw and 'drawScaledBackdropStrip' in vl_cap
 # Hosted refraction + anti-wobble gates: lens sits above itemsContainerView with full item refraction,
 # while disabling hosted item-twin scaling, bar lift, and vertical press stretch wobble.
 assert 'contentView.bringSubviewToFront(glassView)' in tabbar

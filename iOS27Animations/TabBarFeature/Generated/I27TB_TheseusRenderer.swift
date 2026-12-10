@@ -75,6 +75,17 @@ final class I27TBTheseusRenderer: NSObject {
     var ngBackdropOverlay: ((CGContext, UIView) -> Void)?
     var ngBackdropStripRegion: (() -> CGRect?)?
     var ngBackdropOverlaySignature: (() -> Int)?
+    var ngItemLayerSignature: (() -> Int)?
+    var ngLensFrame: CGRect? {
+        didSet { if oldValue != ngLensFrame { setNeedsRender() } }
+    }
+    var ngLensBoxSize: CGSize?
+    private var ngCachedFullKey: Int?
+    private var ngCachedFullSource: MTLTexture?
+    private var ngCachedFullBlurred: MTLTexture?
+    private var ngCachedFullSurface: IOSurface?
+    private var ngCachedItemKey: Int?
+    private var ngCachedFullItem: MTLTexture?
     private static let idleCacheGrace: TimeInterval = 3
     private var idleCleanup: DispatchWorkItem?
     private var idleCleanupGeneration: UInt64 = 0
@@ -84,7 +95,7 @@ final class I27TBTheseusRenderer: NSObject {
     // CAMetalLayer acquisition can wait for the compositor. Keep the one
     // outstanding acquisition off the UI thread; all live view sampling and
     // encoding of its latest coordinates still happen on the main thread.
-    private let ngDrawableQueue = DispatchQueue(label: "com.ning.theseus.drawable", qos: .userInitiated)
+    private let ngDrawableQueue = DispatchQueue(label: "com.ning.theseus.drawable", qos: .userInteractive)
     private var ngDrawableEpoch: UInt64 = 0
     private var ngDrawablePending = false
     private var ngReadyDrawable: CAMetalDrawable?
@@ -114,10 +125,19 @@ final class I27TBTheseusRenderer: NSObject {
         let ready = ngReadyDrawable
         ngReadyDrawable = nil
         ngPrefetchDrawable(layer)
-        guard let ready,
-              abs(CGFloat(ready.texture.width) - layer.drawableSize.width) < 0.5,
-              abs(CGFloat(ready.texture.height) - layer.drawableSize.height) < 0.5 else { return nil }
-        return ready
+        if let ready,
+           abs(CGFloat(ready.texture.width) - layer.drawableSize.width) < 0.5,
+           abs(CGFloat(ready.texture.height) - layer.drawableSize.height) < 0.5 {
+            return ready
+        }
+        // During active interactive drag at 120 Hz, avoid dropping a frame when
+        // prefetch hasn't returned yet and the GPU pipeline has headroom.
+        if continuousUpdate,
+           (frameCounter - lastCompletedFrame) < 2,
+           layer.drawableSize.width > 0, layer.drawableSize.height > 0 {
+            return layer.nextDrawable()
+        }
+        return nil
     }
     var ngCaptureScale: CGFloat = 1
 
@@ -229,7 +249,27 @@ final class I27TBTheseusRenderer: NSObject {
         }
     }
 
+    private func ngResetFullCanvasCache() {
+        ngCachedFullKey = nil
+        ngCachedFullSource = nil
+        ngCachedFullBlurred = nil
+        if let surface = ngCachedFullSurface {
+            viewLayerCapture?.recycleSurface(surface)
+            ngCachedFullSurface = nil
+        }
+        ngCachedItemKey = nil
+        ngCachedFullItem = nil
+    }
+
+    func invalidateItemCache() {
+        ngCachedItemKey = nil
+        ngCachedFullItem = nil
+        lastHostedFrameSignature = nil
+        setNeedsRender()
+    }
+
     func invalidateBackdropStrip() {
+        ngResetFullCanvasCache()
         viewLayerCapture?.invalidateBackdropStrip()
         backgroundCaptureDraw?.invalidateBackdropStrip()
         lastHostedFrameSignature = nil
@@ -283,6 +323,7 @@ final class I27TBTheseusRenderer: NSObject {
     }
 
     private func purgeCachedResources() {
+        ngResetFullCanvasCache()
         texturePool.drain()
         viewLayerCapture?.invalidate()
         backgroundCaptureDraw?.invalidate()
@@ -332,6 +373,7 @@ final class I27TBTheseusRenderer: NSObject {
 
     func updateSourceView(_ view: UIView?) {
         guard sourceView !== view else { return }
+        ngResetFullCanvasCache()
         sourceView = view
         viewLayerCapture?.invalidate()
         backgroundCaptureDraw?.invalidate()
@@ -385,6 +427,19 @@ final class I27TBTheseusRenderer: NSObject {
         hasher.combine(q(stripRegion.size.height, 4))
         hasher.combine(q(metalLayer.drawableSize.width, 2))
         hasher.combine(q(metalLayer.drawableSize.height, 2))
+        if let lf = ngLensFrame {
+            hasher.combine(1)
+            hasher.combine(q(lf.origin.x, 10))
+            hasher.combine(q(lf.origin.y, 10))
+            hasher.combine(q(lf.size.width, 10))
+            hasher.combine(q(lf.size.height, 10))
+        } else {
+            hasher.combine(0)
+        }
+        if let lb = ngLensBoxSize {
+            hasher.combine(q(lb.width, 10))
+            hasher.combine(q(lb.height, 10))
+        }
         if let layer = hostView?.layer {
             let f = layer.frame
             hasher.combine(q(f.origin.x))
@@ -406,6 +461,7 @@ final class I27TBTheseusRenderer: NSObject {
         hasher.combine(q(config.theme.luminanceLift, 500))
         hasher.combine(hostView?.traitCollection.userInterfaceStyle == .dark)
         hasher.combine(ngBackdropOverlaySignature?() ?? 0)
+        hasher.combine(ngItemLayerSignature?() ?? 0)
         return hasher.finalize()
     }
 
@@ -514,7 +570,311 @@ final class I27TBTheseusRenderer: NSObject {
         return texture
     }
 
+    private func performFixedViewportRender(
+        to drawable: CAMetalDrawable,
+        frameValue: UInt64,
+        lensFrame: CGRect,
+        lensBox: CGSize
+    ) -> Bool {
+        guard let metalLayer = metalLayer,
+              let sourceView = sourceView,
+              let hostView = hostView else {
+            return false
+        }
+        let viewFrame = hostView.bounds
+        guard viewFrame.width > 0, viewFrame.height > 0 else { return false }
+        let drawableW = drawable.texture.width
+        let drawableH = drawable.texture.height
+        guard drawableW > 0, drawableH > 0 else { return false }
+
+        let padding = drawPadding
+        let fullPtW = viewFrame.width + 2 * padding.x
+        let fullPtH = viewFrame.height + 2 * padding.y
+        guard fullPtW > 0, fullPtH > 0 else { return false }
+
+        let captureRegion = calculateCaptureRegion(viewFrame: viewFrame, in: sourceView)
+        let renderScale = currentRefractionQuality.renderScale * ngCaptureScale
+        let pixelsPerPoint = metalLayer.contentsScale * renderScale
+        let tintAmount = I27TBTheseusConfiguration.I27TBGlassRim.frostAmount(spectrum: I27TBTheseusSettings.shared.tintSpectrum, style: I27TBTheseusSettings.shared.effectiveGlassStyle)
+        let glassRim = configuration.glassRim?.styled(I27TBTheseusSettings.shared.effectiveGlassStyle)
+        let detailSigma = glassRim.map { $0.detailSigma(tintAmount: tintAmount) * pixelsPerPoint }
+        let effectiveRadius = detailSigma.map { min(Int(($0 * 3).rounded(.up)), currentQuality.maxBlurRadius) }
+            ?? configuration.effectiveBlurRadius(for: currentQuality, pixelsPerPoint: pixelsPerPoint)
+        let effectiveSigma = Float(min(detailSigma ?? configuration.effectiveSigma * pixelsPerPoint, CGFloat(effectiveRadius) * 0.5))
+        let averagesInterior = configuration.refraction.interiorAverage > 0 && glassRim == nil
+
+        let isDark = hostView.traitCollection.userInterfaceStyle == .dark
+        var fullHasher = Hasher()
+        fullHasher.combine(Int((captureRegion.minX * 4).rounded()))
+        fullHasher.combine(Int((captureRegion.minY * 4).rounded()))
+        fullHasher.combine(Int((captureRegion.width * 4).rounded()))
+        fullHasher.combine(Int((captureRegion.height * 4).rounded()))
+        fullHasher.combine(drawableW)
+        fullHasher.combine(drawableH)
+        fullHasher.combine(isDark)
+        fullHasher.combine(ngBackdropOverlaySignature?() ?? 0)
+        fullHasher.combine(effectiveRadius)
+        fullHasher.combine(effectiveSigma.bitPattern)
+        fullHasher.combine(averagesInterior)
+        let fullKey = fullHasher.finalize()
+
+        var itemHasher = Hasher()
+        itemHasher.combine(Int((captureRegion.minX * 4).rounded()))
+        itemHasher.combine(Int((captureRegion.minY * 4).rounded()))
+        itemHasher.combine(Int((captureRegion.width * 4).rounded()))
+        itemHasher.combine(Int((captureRegion.height * 4).rounded()))
+        itemHasher.combine(drawableW)
+        itemHasher.combine(drawableH)
+        itemHasher.combine(isDark)
+        itemHasher.combine(ngItemLayerSignature?() ?? 0)
+        let itemKey = itemHasher.finalize()
+
+        let needSource = ngCachedFullKey != fullKey || ngCachedFullSource == nil || ngCachedFullBlurred == nil
+        let needItem = drawItemLayer != nil && (ngCachedItemKey != itemKey || ngCachedFullItem == nil)
+
+        var newSourceTexture: MTLTexture? = nil
+        var newItemTexture: MTLTexture? = nil
+        var newSurface: IOSurface? = nil
+
+        if needSource || needItem {
+            let excludedViews = ([hostView] + extraExcludedViews.allObjects).compactMap { $0 }
+            I27TBSystemTabCaptureBegin()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            willCapture?()
+            defer {
+                didCapture?()
+                CATransaction.commit()
+                I27TBSystemTabCaptureEnd()
+            }
+            if needSource {
+                switch configuration.captureMethod {
+                case .surfaceBased:
+                    guard let capture = getViewLayerCapture(),
+                          let captureResult = capture.captureTexture(
+                            from: sourceView,
+                            region: captureRegion,
+                            scale: renderScale,
+                            excludedViews: excludedViews,
+                            opaqueBackdrop: (hostView as? I27TBTheseusView)?.ngOpaqueBackdrop == true,
+                            limitCompensation: ngNonblockingRendering,
+                            backdropBlurRadius: ngBackdropBlurRadius,
+                            backdropOverlay: ngBackdropOverlay,
+                            backdropStripRegion: ngBackdropStripRegion?()
+                          ) else {
+                        return false
+                    }
+                    newSourceTexture = captureResult.texture
+                    newSurface = captureResult.surface
+                    lastBackdropColor = captureResult.meanColor
+
+                case .layerRendering:
+                    guard let captureDraw = getBackgroundCaptureDraw(),
+                          let capture = captureDraw.captureTexture(
+                            from: sourceView,
+                            region: captureRegion,
+                            scale: renderScale,
+                            excludedViews: excludedViews,
+                            opaqueBackdrop: (hostView as? I27TBTheseusView)?.ngOpaqueBackdrop == true,
+                            limitCompensation: ngNonblockingRendering,
+                            backdropBlurRadius: ngBackdropBlurRadius,
+                            backdropOverlay: ngBackdropOverlay,
+                            backdropStripRegion: ngBackdropStripRegion?()
+                          ) else {
+                        return false
+                    }
+                    newSourceTexture = capture.texture
+                    lastBackdropColor = capture.meanColor
+                }
+            }
+            if needItem, let draw = drawItemLayer {
+                newItemTexture = renderItemLayer(region: captureRegion, scale: renderScale, sourceView: sourceView, draw: draw)
+            }
+        }
+
+        guard let commandBuffer = context.commandQueue.makeCommandBuffer() else {
+            if let s = newSurface { viewLayerCapture?.recycleSurface(s) }
+            return false
+        }
+
+        var tempBlur1: MTLTexture? = nil
+        if needSource, let fullSource = newSourceTexture {
+            guard let weightsBuffer = blurKernelCalculator.weightsBuffer(
+                radius: effectiveRadius,
+                sigma: effectiveSigma
+            ) else {
+                if let s = newSurface { viewLayerCapture?.recycleSurface(s) }
+                return false
+            }
+            let fw = fullSource.width
+            let fh = fullSource.height
+            let blurDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: fw, height: fh, mipmapped: false)
+            blurDesc.usage = [.shaderRead, .renderTarget]
+            blurDesc.storageMode = .private
+            guard let fullBlurred = context.device.makeTexture(descriptor: blurDesc),
+                  let t1 = texturePool.checkout(width: fw, height: fh) else {
+                if let s = newSurface { viewLayerCapture?.recycleSurface(s) }
+                return false
+            }
+            tempBlur1 = t1
+            var blurUniforms = I27TBGaussianBlurParams(
+                texelSize: SIMD2<Float>(1.0 / Float(fw), 1.0 / Float(fh)),
+                blurRadius: Int32(effectiveRadius),
+                encodedAverage: glassRim == nil ? 0 : 1
+            )
+            encodeBlurPass(
+                commandBuffer: commandBuffer,
+                sourceTexture: fullSource,
+                destinationTexture: t1,
+                uniforms: &blurUniforms,
+                weightsBuffer: weightsBuffer,
+                isHorizontal: false
+            )
+            encodeBlurPass(
+                commandBuffer: commandBuffer,
+                sourceTexture: t1,
+                destinationTexture: fullBlurred,
+                uniforms: &blurUniforms,
+                weightsBuffer: weightsBuffer,
+                isHorizontal: true
+            )
+            if let oldSurface = ngCachedFullSurface {
+                viewLayerCapture?.recycleSurface(oldSurface)
+            }
+            ngCachedFullSurface = newSurface
+            ngCachedFullSource = fullSource
+            ngCachedFullBlurred = fullBlurred
+            ngCachedFullKey = fullKey
+        }
+        if needItem {
+            ngCachedFullItem = newItemTexture
+            ngCachedItemKey = itemKey
+        }
+
+        guard let fullSource = ngCachedFullSource,
+              let fullBlurred = ngCachedFullBlurred else {
+            if let t1 = tempBlur1 { texturePool.checkin(t1) }
+            return false
+        }
+        let fullItem = ngCachedFullItem
+
+        let pxPerPtX = CGFloat(drawableW) / fullPtW
+        let pxPerPtY = CGFloat(drawableH) / fullPtH
+        let maxSrcW = min(drawableW, min(fullSource.width, min(fullBlurred.width, fullItem?.width ?? drawableW)))
+        let maxSrcH = min(drawableH, min(fullSource.height, min(fullBlurred.height, fullItem?.height ?? drawableH)))
+        guard maxSrcW > 0, maxSrcH > 0 else {
+            if let t1 = tempBlur1 { texturePool.checkin(t1) }
+            return false
+        }
+
+        let vpBoxPtW = lensBox.width + 2 * padding.x
+        let vpBoxPtH = lensBox.height + 2 * padding.y
+        let vpW = max(1, min(maxSrcW, Int((vpBoxPtW * pxPerPtX).rounded())))
+        let vpH = max(1, min(maxSrcH, Int((vpBoxPtH * pxPerPtY).rounded())))
+        let rawVpX = Int(((lensFrame.midX - lensBox.width * 0.5) * pxPerPtX).rounded())
+        let rawVpY = Int(((lensFrame.midY - lensBox.height * 0.5) * pxPerPtY).rounded())
+        let vpX = max(0, min(maxSrcW - vpW, rawVpX))
+        let vpY = max(0, min(maxSrcH - vpH, rawVpY))
+
+        guard let sliceSource = texturePool.checkout(width: vpW, height: vpH) else {
+            if let t1 = tempBlur1 { texturePool.checkin(t1) }
+            return false
+        }
+        guard let sliceBlurred = texturePool.checkout(width: vpW, height: vpH, mipmapped: averagesInterior) else {
+            texturePool.checkin(sliceSource)
+            if let t1 = tempBlur1 { texturePool.checkin(t1) }
+            return false
+        }
+        var sliceItem: MTLTexture? = nil
+        if fullItem != nil {
+            guard let si = texturePool.checkout(width: vpW, height: vpH) else {
+                texturePool.checkin(sliceSource)
+                texturePool.checkin(sliceBlurred)
+                if let t1 = tempBlur1 { texturePool.checkin(t1) }
+                return false
+            }
+            sliceItem = si
+        }
+
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+            texturePool.checkin(sliceSource)
+            texturePool.checkin(sliceBlurred)
+            if let si = sliceItem { texturePool.checkin(si) }
+            if let t1 = tempBlur1 { texturePool.checkin(t1) }
+            return false
+        }
+        let copyOrigin = MTLOrigin(x: vpX, y: vpY, z: 0)
+        let copySize = MTLSize(width: vpW, height: vpH, depth: 1)
+        let zeroOrigin = MTLOrigin(x: 0, y: 0, z: 0)
+        blit.copy(from: fullSource, sourceSlice: 0, sourceLevel: 0, sourceOrigin: copyOrigin, sourceSize: copySize,
+                  to: sliceSource, destinationSlice: 0, destinationLevel: 0, destinationOrigin: zeroOrigin)
+        blit.copy(from: fullBlurred, sourceSlice: 0, sourceLevel: 0, sourceOrigin: copyOrigin, sourceSize: copySize,
+                  to: sliceBlurred, destinationSlice: 0, destinationLevel: 0, destinationOrigin: zeroOrigin)
+        if let fullItem, let sliceItem {
+            blit.copy(from: fullItem, sourceSlice: 0, sourceLevel: 0, sourceOrigin: copyOrigin, sourceSize: copySize,
+                      to: sliceItem, destinationSlice: 0, destinationLevel: 0, destinationOrigin: zeroOrigin)
+        }
+        if averagesInterior, sliceBlurred.mipmapLevelCount > 1 {
+            let linearView = sliceBlurred.pixelFormat == .bgra8Unorm
+                ? sliceBlurred.makeTextureView(pixelFormat: .bgra8Unorm_srgb)
+                : nil
+            blit.generateMipmaps(for: linearView ?? sliceBlurred)
+        }
+        blit.endEncoding()
+
+        encodeRefractionCompositePass(
+            commandBuffer: commandBuffer,
+            blurredTexture: sliceBlurred,
+            originalSourceTexture: sliceSource,
+            itemTexture: sliceItem,
+            frostTextures: nil,
+            destinationTexture: drawable.texture,
+            viewSize: SIMD2<Float>(Float(vpW), Float(vpH)),
+            viewportRect: (vpX, vpY, vpW, vpH)
+        )
+
+        if !ngNonblockingRendering { commandBuffer.encodeSignalEvent(frameEvent, value: frameValue) }
+
+        let presentsWithTransaction = metalLayer.presentsWithTransaction
+        if !presentsWithTransaction {
+            commandBuffer.present(drawable)
+        }
+        if let onPresent = onPresent {
+            commandBuffer.addCompletedHandler { buffer in
+                guard buffer.status == .completed else { return }
+                DispatchQueue.main.async(execute: onPresent)
+            }
+        }
+
+        let pool = texturePool
+        let t1ToReturn = tempBlur1
+        let itemToReturn = sliceItem
+        let recycle = { [weak self] in
+            pool.checkin(sliceSource)
+            pool.checkin(sliceBlurred)
+            if let itemToReturn { pool.checkin(itemToReturn) }
+            if let t1ToReturn { pool.checkin(t1ToReturn) }
+            self?.lastCompletedFrame = frameValue
+        }
+        if ngNonblockingRendering {
+            commandBuffer.addCompletedHandler { _ in recycle() }
+        } else {
+            frameEvent.notify(context.eventListener, atValue: frameValue) { _, _ in recycle() }
+        }
+
+        commandBuffer.commit()
+        if presentsWithTransaction {
+            commandBuffer.waitUntilScheduled()
+            drawable.present()
+        }
+        return true
+    }
+
     private func performRender(to drawable: CAMetalDrawable, frameValue: UInt64) -> Bool {
+        if let lensFrame = ngLensFrame, let lensBox = ngLensBoxSize,
+           !lensFrame.isEmpty, lensBox.width > 0, lensBox.height > 0 {
+            return performFixedViewportRender(to: drawable, frameValue: frameValue, lensFrame: lensFrame, lensBox: lensBox)
+        }
         guard let metalLayer = metalLayer,
               let sourceView = sourceView else {
             return false
@@ -873,7 +1233,8 @@ final class I27TBTheseusRenderer: NSObject {
         itemTexture: MTLTexture?,
         frostTextures: I27TBFrostTextures?,
         destinationTexture: MTLTexture,
-        viewSize: SIMD2<Float>
+        viewSize: SIMD2<Float>,
+        viewportRect: (x: Int, y: Int, width: Int, height: Int)? = nil
     ) {
         let renderPassDescriptor = MTLRenderPassDescriptor()
         renderPassDescriptor.colorAttachments[0].texture = destinationTexture
@@ -883,6 +1244,17 @@ final class I27TBTheseusRenderer: NSObject {
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
             return
+        }
+        if let vp = viewportRect {
+            encoder.setViewport(MTLViewport(
+                originX: Double(vp.x),
+                originY: Double(vp.y),
+                width: Double(vp.width),
+                height: Double(vp.height),
+                znear: 0.0,
+                zfar: 1.0
+            ))
+            encoder.setScissorRect(MTLScissorRect(x: vp.x, y: vp.y, width: vp.width, height: vp.height))
         }
 
         let scale = metalLayer?.contentsScale ?? 1

@@ -102,7 +102,7 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     tabbar_resource=dest/'var/jb/Library/Application Support/iOS27Animations/TabBarResources.bundle'
     assert (tabbar_resource/'default.metallib').read_bytes().startswith(b'MTLB')
     tabbar_info=plistlib.loads((tabbar_resource/'Info.plist').read_bytes())
-    assert tabbar_info['CFBundleVersion']=='0.5' and tabbar_info['CFBundleIdentifier']=='com.ning.ios2627anims.tabbarresources'
+    assert tabbar_info['CFBundleVersion']=='0.6.6' and tabbar_info['CFBundleIdentifier']=='com.ning.ios2627anims.tabbarresources'
     receipt=json.loads((tabbar_resource/'resource-build-manifest.json').read_text())
     for name,digest in receipt['outputs'].items():
         assert hashlib.sha256((tabbar_resource/name).read_bytes()).hexdigest()==digest

@@ -8,6 +8,15 @@ NSString * _Nullable I27TBSystemTabButtonTitle(UIView *control, NSString * _Null
 BOOL I27TBSystemTabImageIsVisible(UIImage * _Nullable image);
 UIImage * _Nullable I27TBSystemTabButtonImage(UIView *control);
 UIImage * _Nullable I27TBSystemTabBarIconForTab(UITabBar *bar, UIView *control, NSInteger index, NSInteger count);
+UIImage * _Nullable I27TBSystemTabBarIconForState(UITabBar *bar, UIView *control, NSInteger index, NSInteger count, BOOL selected);
+NSString * _Nullable I27TBSystemTabBadgeValue(UITabBar *bar, UIView *control, NSInteger index);
+BOOL I27TBSystemTabIsQQHost(void);
+UIView * _Nullable I27TBSystemTabSecondaryHostView(UITabBar *bar);
+UIView * _Nullable I27TBSystemTabPreferredHostView(UITabBar *bar);
+NSInteger I27TBSystemTabTransitionState(UITabBar *bar);
+BOOL I27TBSystemTabSecondaryHidden(UITabBar *bar);
+UIUserInterfaceStyle I27TBSystemTabEffectiveStyle(UITabBar *bar, UIUserInterfaceStyle baseStyle);
+void I27TBSystemTabSyncSecondaryMask(UITabBar *bar, BOOL presented);
 BOOL I27TBSystemTabControlSelected(UIView *control);
 BOOL I27TBSystemTabControlEnabled(UIView *control);
 NSInteger I27TBSystemTabSelectedIndex(UITabBar *bar, NSArray<UIView *> *controls);

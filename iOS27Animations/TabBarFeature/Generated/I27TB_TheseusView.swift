@@ -124,11 +124,16 @@ public class I27TBTheseusView: UIView {
         }
     }
     var ngCaptureScale: CGFloat = 1 { didSet { renderer?.ngCaptureScale = ngCaptureScale } }
+    var ngIsReparenting = false
+    var ngLensFrame: CGRect? { didSet { renderer?.ngLensFrame = ngLensFrame } }
+    var ngLensBoxSize: CGSize? { didSet { renderer?.ngLensBoxSize = ngLensBoxSize } }
     var ngBackdropBlurRadius: CGFloat = 0 { didSet { renderer?.ngBackdropBlurRadius = ngBackdropBlurRadius } }
     var ngBackdropOverlay: ((CGContext, UIView) -> Void)? { didSet { renderer?.ngBackdropOverlay = ngBackdropOverlay } }
     var ngBackdropStripRegion: (() -> CGRect?)? { didSet { renderer?.ngBackdropStripRegion = ngBackdropStripRegion } }
     var ngBackdropOverlaySignature: (() -> Int)? { didSet { renderer?.ngBackdropOverlaySignature = ngBackdropOverlaySignature } }
+    var ngItemLayerSignature: (() -> Int)? { didSet { renderer?.ngItemLayerSignature = ngItemLayerSignature } }
     func ngInvalidateBackdropStrip() { renderer?.invalidateBackdropStrip() }
+    func ngInvalidateItemCache() { renderer?.invalidateItemCache() }
     var ngFrostedPlatter = false
     private let ngAppearanceImage = CALayer()
     private var ngAppearanceSnapshot: CGImage?
@@ -509,7 +514,7 @@ public class I27TBTheseusView: UIView {
                 startRenderingIfAllowed()
             }
             renderer?.setNeedsRender()
-        } else {
+        } else if !ngIsReparenting {
             renderer?.stopRendering()
         }
     }
@@ -648,10 +653,13 @@ public class I27TBTheseusView: UIView {
         renderer?.ngNonblockingRendering = ngNonblockingRendering
         renderer?.ngBackdropHeld = ngBackdropHeld
         renderer?.ngCaptureScale = ngCaptureScale
+        renderer?.ngLensFrame = ngLensFrame
+        renderer?.ngLensBoxSize = ngLensBoxSize
         renderer?.ngBackdropBlurRadius = ngBackdropBlurRadius
         renderer?.ngBackdropOverlay = ngBackdropOverlay
         renderer?.ngBackdropStripRegion = ngBackdropStripRegion
         renderer?.ngBackdropOverlaySignature = ngBackdropOverlaySignature
+        renderer?.ngItemLayerSignature = ngItemLayerSignature
         renderer?.configuration = configuration
         renderer?.continuousUpdate = continuousUpdate
         ngConfigurePresentCallback()
