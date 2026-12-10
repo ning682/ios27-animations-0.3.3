@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate 27TabBar 0.6.6 sources for the existing iOS2627Anims Swift module.
+"""Generate 27TabBar 0.6.7 sources for the existing iOS2627Anims Swift module.
 
 No compiler, linker, git, second dylib, or SwitchFeature implementation is used.
 Inputs are immutable Upstream + the separately maintained runtime Sources copy.
@@ -76,7 +76,7 @@ def build_plan():
         },
         'resources': {
             'shader': 'Upstream/' + SHADER, 'shader_sha256': upstream['files'][SHADER],
-            'bundle_identifier': 'com.ning.ios2627anims.tabbarresources', 'version': '0.6.6',
+            'bundle_identifier': 'com.ning.ios2627anims.tabbarresources', 'version': '0.6.7',
             'install_relative': 'Library/Application Support/iOS27Animations/TabBarResources.bundle',
             'compiler': 'tools/prepare_resources.py',
         },

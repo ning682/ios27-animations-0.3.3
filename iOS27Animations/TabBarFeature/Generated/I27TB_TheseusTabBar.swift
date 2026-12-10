@@ -89,6 +89,7 @@ public class I27TBTheseusTabBar: UIView {
 
     @objc private func ngTapped(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, !isDragging, !slotFrames.isEmpty else { return }
+        ngPendingDragActivationIndex = nil
         selectItem(at: findClosestItemIndex(to: gesture.location(in: contentView)))
     }
 
@@ -410,20 +411,41 @@ public class I27TBTheseusTabBar: UIView {
         }
     }
     var ngOnInteractionEnded: (() -> Void)?
-    private var ngIsReparenting = false
+    var ngDeferDragActivation = false
+    private var ngPendingDragActivationIndex: Int?
+    private var ngReparentDepth = 0
+    var ngIsReparenting: Bool { ngReparentDepth > 0 }
 
     func ngBeginReparenting() {
-        ngIsReparenting = true
+        ngReparentDepth += 1
         theseusView?.ngIsReparenting = true
     }
 
     func ngEndReparenting() {
-        ngIsReparenting = false
-        theseusView?.ngIsReparenting = false
+        if ngReparentDepth > 0 { ngReparentDepth -= 1 }
+        let active = ngReparentDepth > 0
+        theseusView?.ngIsReparenting = active
+        guard !active else { return }
         if window == nil {
             teardownTheseus()
         } else if isDragging || isCollapsingLens {
             theseusView?.resumeRendering()
+        }
+    }
+
+    private func ngFlushPendingDragActivation() {
+        guard let pending = ngPendingDragActivationIndex else { return }
+        ngPendingDragActivationIndex = nil
+        guard window != nil, !isHidden, isUserInteractionEnabled,
+              items.indices.contains(pending), items[pending].ngEnabled else { return }
+        if let confirmed = ngActivateNative?(pending), items.indices.contains(confirmed) {
+            if confirmed != selectedIndex {
+                isCommittingDrag = true
+                selectedIndex = confirmed
+                isCommittingDrag = false
+                updateSelectionViewFrame(animated: false)
+                applyItemStates(selectedAt: confirmed, animated: false)
+            }
         }
     }
 
@@ -2279,6 +2301,7 @@ public class I27TBTheseusTabBar: UIView {
             glassView.pauseRendering()
             glassView.ngInvalidateBackdropStrip()
             setLensFill(0, rim: -1)
+            ngPendingDragActivationIndex = nil
             self.ngOnInteractionEnded?()
             pillFadeDriver.stop()
             isPillFading = false
@@ -2337,7 +2360,8 @@ public class I27TBTheseusTabBar: UIView {
 
         let animator = lensMorphAnimator ?? I27TBLensMorphAnimator()
         lensMorphAnimator = animator
-        animator.morph(from: releaseFrame, to: pillFrame, spring: Self.lensShrinkSpring, onTick: { [weak self, weak glassView, weak animator] frame, progress in
+        let shrinkEpsilon: CGFloat = (ngUseHostPosition && ngPendingDragActivationIndex != nil) ? 0.025 : 0.002
+        animator.morph(from: releaseFrame, to: pillFrame, spring: Self.lensShrinkSpring, finishEpsilon: shrinkEpsilon, onTick: { [weak self, weak glassView, weak animator] frame, progress in
             guard let self = self, let glassView = glassView else { return }
             if self.ngUseHostPosition {
                 self.ngUpdateFixedLens(at: frame)
@@ -2377,6 +2401,7 @@ public class I27TBTheseusTabBar: UIView {
             }
             self.setLensFill(0, rim: -1)
             self.setLensRefraction(1)
+            self.ngFlushPendingDragActivation()
             self.ngOnInteractionEnded?()
         })
     }
@@ -2755,6 +2780,7 @@ public class I27TBTheseusTabBar: UIView {
             glassView.ngInvalidateBackdropStrip()
         }
         setLensFill(0, rim: -1)
+        ngFlushPendingDragActivation()
         ngOnInteractionEnded?()
         selectionView.layer.transform = CATransform3DIdentity
         selectionView.isHidden = false
@@ -2853,6 +2879,7 @@ public class I27TBTheseusTabBar: UIView {
             let pressed = findClosestItemIndex(to: CGPoint(x: rawX, y: 0))
             guard items.indices.contains(pressed), items[pressed].ngEnabled else { return }
         }
+        ngPendingDragActivationIndex = nil
         isDragging = true
         ngFollowFrame = nil
         ngSetSnapshotCapture(false)
@@ -2933,7 +2960,15 @@ public class I27TBTheseusTabBar: UIView {
         let landingIndex = findClosestItemIndex(to: CGPoint(x: rawX + fingerAnchorOffset, y: 0))
         if items.indices.contains(landingIndex), items[landingIndex].ngEnabled {
             if ngUseHostPosition {
-                if let confirmed = ngActivateNative?(landingIndex), items.indices.contains(confirmed) {
+                if ngDeferDragActivation {
+                    if landingIndex != selectedIndex {
+                        ngPendingDragActivationIndex = landingIndex
+                        ngInvalidatePageFrames()
+                        isCommittingDrag = true
+                        selectedIndex = landingIndex
+                        isCommittingDrag = false
+                    }
+                } else if let confirmed = ngActivateNative?(landingIndex), items.indices.contains(confirmed) {
                     if confirmed != selectedIndex { ngInvalidatePageFrames() }
                     isCommittingDrag = true
                     selectedIndex = confirmed
@@ -3664,6 +3699,7 @@ private final class I27TBLensMorphAnimator {
     private var startTime: CFTimeInterval = 0
     private var lastTickTime: CFTimeInterval = 0
     private var elapsedTime: TimeInterval = 0
+    private var finishEpsilon: CGFloat = 0.002
     private var spring = I27TBTheseusTabBar.I27TBSpring(omega: 20, dampingRatio: 1)
     private var fromFrame: CGRect = .zero
     private var toFrame: CGRect = .zero
@@ -3679,6 +3715,7 @@ private final class I27TBLensMorphAnimator {
         from: CGRect,
         to: CGRect,
         spring: I27TBTheseusTabBar.I27TBSpring,
+        finishEpsilon: CGFloat = 0.002,
         onTick: @escaping (CGRect, CGFloat) -> Void,
         onComplete: @escaping () -> Void
     ) {
@@ -3691,6 +3728,7 @@ private final class I27TBLensMorphAnimator {
         fromFrame = from
         toFrame = to
         self.spring = spring
+        self.finishEpsilon = finishEpsilon
         self.onTick = onTick
         self.onComplete = onComplete
         let now = CACurrentMediaTime()
@@ -3728,7 +3766,7 @@ private final class I27TBLensMorphAnimator {
         elapsedTime += dt
         let elapsed = elapsedTime + Self.frameInterval
         let raw = spring.progress(elapsed)
-        let finished = elapsed >= spring.settle || (elapsed > 0.15 && abs(1 - raw) < 0.002)
+        let finished = elapsed >= spring.settle || (elapsed > 0.15 && abs(1 - raw) < finishEpsilon)
         let eased = finished ? 1 : raw
         let frame = CGRect(
             x: fromFrame.origin.x + (toFrame.origin.x - fromFrame.origin.x) * eased,

@@ -1,5 +1,10 @@
 # История изменений
 
+## 0.3.39 — 完整原样同步 27TabBar 0.6.7 + 修复 deb GNU tar 打包格式
+
+- 完整保留 `iOS27Animations/TabBarFeature/Upstream/`（`ning682/27TabBar` `0.6.7` `63182f0`，61 个文件逐字节未修改，SHA-256 清单核验），直接由上游原生 `Upstream/tools/stage.py` 生成 33 份 Swift 零二次修改，完整引入固定全宽 Metal 视口 + GPU 缓存、满血 1.0x 清晰度、QQ 原生底栏适配、微信实时毛玻璃快照及 0.6.7 QQ/微信延迟切页与引用计数防断裂迁移保护，仅保留最小开关门控与独立资源包路径定位。
+- 永久修复 `tools/normalize-package-ownership.py` 使用 `GNU_FORMAT`（替代 `PAX_FORMAT`），并在双架构验包脚本中加入禁止 PAX `'x'/'g'` 扩展头断言，杜绝长路径触发 iOS `dpkg` 拒装。
+
 ## 0.3.38 — 完整集成 KeyboardShell17 0.9.14 与 27 手电筒 0.1.15
 
 - 完整保留 `iOS27Animations/KeyboardShell17/`（`SorenNing/KeyboardShell17` 0.9.14 `fa1d329`，32 个文件逐字节未修改，SHA-256 清单核验），通过独立集成层 `KeyboardShell17Feature` 与共享配置 `shared/KeyboardShellConfiguration.h` 在键盘设置卡片新增「启用27样式键盘」开关（默认关闭），开启时原生边缘光影 `KeyboardGlass` 自动让路防双重叠加，并提供子页复用完整 `KS17RootListController` 参数。

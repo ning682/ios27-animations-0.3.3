@@ -19,7 +19,7 @@ VENDOR = UPSTREAM / 'Vendor/Theseus'
 SHADER = VENDOR / 'Sources/Theseus/Shaders/TheseusShaders.metal'
 INSTALL_RELATIVE = 'Library/Application Support/iOS27Animations/TabBarResources.bundle'
 BUNDLE_ID = 'com.ning.ios2627anims.tabbarresources'
-VERSION = '0.6.6'
+VERSION = '0.6.7'
 MIN_IOS = '16.0'
 
 
