@@ -7,12 +7,14 @@ TWEAK_NAME = iOS2627Anims
 SWITCH_DIR = SwitchFeature
 BANNER_DIR = BannerFeature
 TABBAR_DIR = TabBarFeature
-iOS2627Anims_FILES = $(wildcard $(TABBAR_DIR)/Generated/I27TB_*.m) Tweak.x $(BANNER_DIR)/NB27Banner.m $(BANNER_DIR)/NB27Compact.m KeyboardGlass/KeyboardBackground.m NotificationGlass/NotificationGlass.m NotificationGlass/NPGGlassPlatterView.m NotificationGlass/NPGActionGlass.m NotificationGlass/NotificationGlassIntegration.m $(SWITCH_DIR)/src/NGSwitch.m $(SWITCH_DIR)/src/NGResources.m $(SWITCH_DIR)/src/NGSwitchPreferences.m $(SWITCH_DIR)/src/NGQQSwitch.m $(SWITCH_DIR)/src/Tweak.m
+KS17_GEN_DIR = KeyboardShell17Feature/Generated
+FLASHLIGHT_GEN_DIR = FlashlightFeature/Generated
+iOS2627Anims_FILES = $(wildcard $(TABBAR_DIR)/Generated/I27TB_*.m) Tweak.x $(BANNER_DIR)/NB27Banner.m $(BANNER_DIR)/NB27Compact.m KeyboardGlass/KeyboardBackground.m KeyboardShell17Feature/KeyboardShell17Integration.m $(wildcard $(KS17_GEN_DIR)/*.m) FlashlightFeature/FlashlightIntegration.mm $(wildcard $(FLASHLIGHT_GEN_DIR)/frontend/*.mm) $(FLASHLIGHT_GEN_DIR)/integration/LF27Integration.mm $(FLASHLIGHT_GEN_DIR)/backend/LF27TorchBridge.mm $(FLASHLIGHT_GEN_DIR)/backend/LF27BackendCore.c $(FLASHLIGHT_GEN_DIR)/backend/LF27BeamProtocol.c NotificationGlass/NotificationGlass.m NotificationGlass/NPGGlassPlatterView.m NotificationGlass/NPGActionGlass.m NotificationGlass/NotificationGlassIntegration.m $(SWITCH_DIR)/src/NGSwitch.m $(SWITCH_DIR)/src/NGResources.m $(SWITCH_DIR)/src/NGSwitchPreferences.m $(SWITCH_DIR)/src/NGQQSwitch.m $(SWITCH_DIR)/src/Tweak.m
 iOS2627Anims_SWIFT_FILES = $(wildcard $(TABBAR_DIR)/Generated/I27TB_*.swift) $(shell find $(SWITCH_DIR)/Vendor/Theseus/Sources/Theseus -type f -name '*.swift' -print | sort) $(SWITCH_DIR)/src/TheseusBridge.swift $(SWITCH_DIR)/src/NGQQBridge.swift $(SWITCH_DIR)/src/TheseusBundle.swift
 # Older libobjc runtimes cannot load signed class_ro pointers from new clang.
-iOS2627Anims_CFLAGS = -Oz -fobjc-arc -Wall -Wextra -fno-ptrauth-objc-class-ro
+iOS2627Anims_CFLAGS = -Oz -fobjc-arc -Wall -Wextra -Wno-deprecated-declarations -fno-ptrauth-objc-class-ro -I$(FLASHLIGHT_GEN_DIR)/backend -I$(FLASHLIGHT_GEN_DIR)/frontend -I$(FLASHLIGHT_GEN_DIR)/integration
 iOS2627Anims_SWIFTFLAGS = -Osize
-iOS2627Anims_LDFLAGS = -Wl,-dead_strip
+iOS2627Anims_LDFLAGS = -Wl,-dead_strip -lc++
 iOS2627Anims_FRAMEWORKS = UIKit Foundation CoreFoundation QuartzCore CoreGraphics Metal MetalKit CoreVideo IOSurface Accelerate
 iOS2627Anims_SWIFT_VERSION = 5
 iOS2627Anims_SWIFT_BRIDGING_HEADER = iOS2627Anims-Bridging-Header.h

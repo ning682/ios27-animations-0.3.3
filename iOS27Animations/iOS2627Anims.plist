@@ -1,1 +1,1 @@
-{ Filter = { Bundles = ( "com.apple.springboard", "com.apple.UIKit", "com.apple.Preferences" ); }; }
+{ Filter = { Mode = "Any"; Bundles = ( "com.apple.springboard", "com.apple.UIKit", "com.apple.Preferences" ); Executables = ( "MobileNotes", "InputUI" ); }; }

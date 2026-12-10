@@ -1,4 +1,4 @@
-name: iOS 27 Animations 0.3.37 rootless arm64
+name: iOS 27 Animations 0.3.38 rootless arm64
 on:
   workflow_dispatch:
   workflow_call:
@@ -16,11 +16,13 @@ jobs:
           cd "$RUNNER_TEMP/ios27-rootless"
           python3 tools/merge-settings-groups.py
           python3 iOS27Animations/TabBarFeature/tools/prepare_sources.py
+          python3 tools/prepare-keyboardshell.py
+          python3 tools/prepare-flashlight.py
       - name: Validate rootless source and settings
         env:
           PACKAGE_SCHEME: rootless
           PACKAGE_ARCH: iphoneos-arm64
-          PACKAGE_VERSION: 0.3.37
+          PACKAGE_VERSION: 0.3.38
         run: |
           cd "$RUNNER_TEMP/ios27-rootless"
           python3 tests/check-localization.py
@@ -34,6 +36,10 @@ jobs:
           python3 tests/keyboardglass_test_global_preferences.py
           python3 tests/keyboardglass_test_settings_cache.py
           python3 tests/check-slider-captions.py
+          python3 tools/prepare-keyboardshell.py --check
+          python3 tools/prepare-flashlight.py --check
+          python3 iOS27Animations/FlashlightFeature/Upstream/frontend/tests/test_frontend.py
+          sh iOS27Animations/FlashlightFeature/Upstream/tests/backend/run_tests.sh
           python3 iOS27Animations/TabBarFeature/tools/check_source.py
           python3 iOS27Animations/TabBarFeature/Sources/verify_runtime.py
           python3 tests/check-tabbar-configuration.py
@@ -72,15 +78,18 @@ jobs:
             if [ "$attempt" = 4 ]; then exit 1; fi
             sleep $((attempt * 20))
           done
-      - name: Compile integrated Theseus shader resources
+      - name: Compile integrated Theseus shader and flashlight resources
         run: |
+          cd "$RUNNER_TEMP/ios27-rootless"
           python3 tools/prepare-switch-resources.py "$RUNNER_TEMP/switch-resources"
           python3 iOS27Animations/TabBarFeature/tools/prepare_resources.py --output "$RUNNER_TEMP/tabbar-resources/TabBarResources.bundle"
+          python3 tools/prepare-flashlight-resources.py "$RUNNER_TEMP/flashlight-resources" --build-media --arch arm64
       - name: Build rootless arm64 package
         env:
           THEOS: ${{ runner.temp }}/theos
         run: |
           cd "$RUNNER_TEMP/ios27-rootless"
+          chmod 0755 iOS27Animations/layout/DEBIAN/postinst
           make -C iOS27Animations clean
           make -C iOS27Animations stage FINALPACKAGE=1 TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
           STAGE=$(find iOS27Animations/.theos -type d -path '*/Library/PreferenceBundles/iOS2627AnimsPrefs.bundle' -print -quit)
@@ -88,12 +97,23 @@ jobs:
           test -n "$STAGE" && test -n "$DYLIB"
           STAGE_ROOT="${STAGE%/Library/PreferenceBundles/iOS2627AnimsPrefs.bundle}"
           RESOURCE_ROOT="$STAGE_ROOT/Library/Application Support/iOS27Animations"
-          mkdir -p "$RESOURCE_ROOT" "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/Theseus"
+          mkdir -p "$RESOURCE_ROOT" \
+            "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/Theseus" \
+            "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/KeyboardShell17" \
+            "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/LiquidFlashlight27"
           cp -R "$RUNNER_TEMP/switch-resources/TheseusSwitchResources.bundle" "$RESOURCE_ROOT/"
           cp -R "$RUNNER_TEMP/tabbar-resources/TabBarResources.bundle" "$RESOURCE_ROOT/"
+          cp -R "$RUNNER_TEMP/flashlight-resources/LiquidFlashlight27.bundle" "$RESOURCE_ROOT/"
+          cp "$RUNNER_TEMP/flashlight-resources/LiquidFlashlight27Media.dylib" "$STAGE_ROOT/Library/MobileSubstrate/DynamicLibraries/"
+          cp "$RUNNER_TEMP/flashlight-resources/LiquidFlashlight27Media.plist" "$STAGE_ROOT/Library/MobileSubstrate/DynamicLibraries/"
           cp iOS27Animations/SwitchFeature/LICENSE-Theseus "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/Theseus/LICENSE"
           cp iOS27Animations/SwitchFeature/NOTICE-Theseus "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/Theseus/NOTICE"
           cp iOS27Animations/SwitchFeature/Vendor/manifest.json "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/Theseus/vendor-manifest.json"
+          cp iOS27Animations/KeyboardShell17/THIRD_PARTY/GlassPlatter/LICENSE "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/KeyboardShell17/LICENSE"
+          cp iOS27Animations/KeyboardShell17/THIRD_PARTY/GlassPlatter/NOTICE "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/KeyboardShell17/NOTICE"
+          cp iOS27Animations/FlashlightFeature/Upstream/README.md "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/LiquidFlashlight27/README.md"
+          cp iOS27Animations/FlashlightFeature/Upstream/NOTICE.md "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/LiquidFlashlight27/NOTICE.md"
+          cp iOS27Animations/FlashlightFeature/Upstream/firmware-manifest.json "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/LiquidFlashlight27/firmware-manifest.json"
           PREFS_EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$STAGE/Info.plist")
           PREFS_BIN="$STAGE/$PREFS_EXEC"
           test -f "$PREFS_BIN"
@@ -101,7 +121,7 @@ jobs:
           strip -x "$PREFS_BIN"
           codesign --force --deep --sign - "$STAGE"
           codesign --force --sign - "$DYLIB"
-          make -C iOS27Animations before-package internal-package after-package PACKAGE_VERSION='0.3.37' TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
+          make -C iOS27Animations before-package internal-package after-package PACKAGE_VERSION='0.3.38' TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
       - name: Verify rootless arm64 package and signatures
         env:
           PACKAGE_ARCH: arm64
@@ -118,7 +138,7 @@ jobs:
       - name: Upload arm64 package and verification
         uses: actions/upload-artifact@v4
         with:
-          name: iOS27Animations-0.3.37-universal-rootless
+          name: iOS27Animations-0.3.38-universal-rootless
           path: |
             ${{ runner.temp }}/ios27-rootless/iOS27Animations/packages/*.deb
             ${{ runner.temp }}/ios27-rootless/iOS27Animations/packages/*.json

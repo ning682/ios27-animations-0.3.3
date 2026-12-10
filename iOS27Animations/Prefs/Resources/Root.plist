@@ -162,6 +162,50 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>启用27样式键盘</string>
+			<key>key</key>
+			<string>KeyboardShellEnabled</string>
+			<key>defaults</key>
+			<string>com.ning.ios2627anims</string>
+			<key>default</key>
+			<false/>
+			<key>PostNotification</key>
+			<string>com.ning.ios2627anims/changed</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>CG27KeyboardShell17Controller</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>KeyboardShell17</string>
+			<key>plist</key>
+			<string>KeyboardShell17</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>启用27样式手电筒</string>
+			<key>key</key>
+			<string>Flashlight27Enabled</string>
+			<key>defaults</key>
+			<string>com.ning.ios2627anims</string>
+			<key>default</key>
+			<false/>
+			<key>PostNotification</key>
+			<string>com.ning.ios2627anims/changed</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSGroupCell</string>
 		</dict>
 		<dict>

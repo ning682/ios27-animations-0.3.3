@@ -13,6 +13,8 @@ static inline BOOL NGModeObjectGetter(Class cls,SEL selector) {
 }
 static inline BOOL NGSystemKeyboardMode(void) {
     if(NGInputModeChanging || !NSThread.isMainThread || !NGAllowsApplicationHooks())return NO;
+    Class ks17Gate=NSClassFromString(@"I27KS17RuntimeGate");
+    if(ks17Gate && ((BOOL(*)(id,SEL))objc_msgSend)(ks17Gate,sel_registerName("isEnabled")))return NO;
     @try {
         static Class cls;
         static SEL shared,current,extension;

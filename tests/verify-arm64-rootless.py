@@ -44,7 +44,10 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
         "iOS27Animations_SwitchReadConfig.plist": "/var/mobile/Library/Accessibility/iOS27Animations-switch.plist",
         "KeyboardGlass_ReadConfig.plist": "/var/mobile/Library/Accessibility/KeyboardGlass-preferences.plist",
         "TabBar_ReadConfig.plist": "/var/mobile/Library/Accessibility/iOS27Animations-tabbar.plist",
+        "iOS27Animations_KeyboardShellReadConfig.plist": "/var/mobile/Library/Accessibility/iOS27Animations-keyboardshell.plist",
+        "KeyboardShell17_ReadConfig.plist": "/var/mobile/Library/Accessibility/KeyboardShell17-preferences.plist",
     }
+    assert "postinst" in members and (members["postinst"].mode & 0o111) == 0o111
     for name, allowed in profile_expectations.items():
         profile = dest / "var/jb/Library/libSandy" / name
         assert plistlib.loads(profile.read_bytes()) == {
@@ -55,11 +58,18 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
         assert member.uid == member.gid == 0 and member.mode == 0o644
     prefs = dest / "var/jb/Library/PreferenceBundles/iOS2627AnimsPrefs.bundle"
     main = dest / "var/jb/Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib"
+    media_lib = dest / "var/jb/Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.dylib"
     app = prefs / "iOS2627AnimsPrefs"
     resource = dest / "var/jb/Library/Application Support/iOS27Animations/TheseusSwitchResources.bundle"
-    assert main.is_file() and app.is_file() and (resource / "default.metallib").stat().st_size > 1000
+    lf_bundle = dest / "var/jb/Library/Application Support/iOS27Animations/LiquidFlashlight27.bundle"
+    assert main.is_file() and media_lib.is_file() and app.is_file() and (resource / "default.metallib").stat().st_size > 1000
+    assert (lf_bundle / "Flashlight-Dynamic.ca/main.caml").is_file()
+    assert plistlib.loads((dest / "var/jb/Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.plist").read_bytes()) == {"Filter": {"Executables": ["mediaserverd", "cameracaptured"]}}
     assert plistlib.loads((resource / "Info.plist").read_bytes())["CFBundleVersion"] == "0.3"
-    assert sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*.dylib")) == ["var/jb/Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib"]
+    assert sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*.dylib")) == [
+        "var/jb/Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.dylib",
+        "var/jb/Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib",
+    ]
     prefs_info = plistlib.loads((prefs / "Info.plist").read_bytes())
     assert prefs_info["CFBundleShortVersionString"] == prefs_info["CFBundleVersion"] == fields["Version"]
     entry = plistlib.loads((dest / "var/jb/Library/PreferenceLoader/Preferences/iOS2627AnimsPrefs.plist").read_bytes())["entry"]
@@ -69,6 +79,9 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     assert rows[8]['key']=='BannerAnimationEnabled' and rows[9]['plist']=='BannerAnimation'
     assert rows[11]['key']=='NotificationGlassEnabled'
     assert rows[14]['key']=='KeyboardGlassEnabled' and rows[14]['label']=='启用键盘光影'
+    assert rows[16]['key']=='KeyboardShellEnabled' and rows[16]['label']=='启用27样式键盘' and rows[16]['default'] is False
+    assert rows[17]['plist']=='KeyboardShell17'
+    assert rows[19]['key']=='Flashlight27Enabled' and rows[19]['label']=='启用27样式手电筒' and rows[19]['default'] is False
     assert rows[1]['label']=='启用27动画' and rows[4]['label']=='启用液态开关'
     assert rows[5]==rows[7]=={'cell':'PSGroupCell'}
     assert rows==plistlib.loads((root/'iOS27Animations/Prefs/Resources/Root.plist').read_bytes())['items']
@@ -92,31 +105,39 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     notification_rows=plistlib.loads((prefs/'NotificationGlass.plist').read_bytes())['items']
     assert [row['key'] for row in notification_rows if 'key' in row]==['BlurStyleIndex','BlurIntensityPercent','BlurOpacityPercent','EdgeBrightnessPercent','EdgeThicknessPercent']
     assert (prefs/'zh-Hans.lproj/NotificationGlass.strings').is_file()
+    assert (prefs / "KeyboardShell17.plist").is_file() and (prefs / "zh-Hans.lproj" / "KeyboardShell17.strings").is_file()
+    for doc in ("KeyboardShell17/LICENSE", "KeyboardShell17/NOTICE",
+                "LiquidFlashlight27/README.md", "LiquidFlashlight27/NOTICE.md",
+                "LiquidFlashlight27/firmware-manifest.json"):
+        assert (dest / "var/jb/usr/share/doc/com.ning.ios2627anims" / doc).is_file(), doc
+    if sys.platform == "darwin":
+        media_deps = run("xcrun", "otool", "-L", str(media_lib))
+        assert "/Frameworks/" not in media_deps, media_deps
     for page in prefs.glob('*.plist'):
         controls=plistlib.loads(page.read_bytes()).get('items',[])
         for index,row in enumerate(controls):
             if row.get('cell')=='PSSliderCell':
                 assert index and controls[index-1].get('cell')=='PSStaticTextCell' and controls[index-1].get('label')
-    def slices(binary):
+    def slices(binary, expected_subs=(0,)):
         data = binary.read_bytes()
         if data[:4] == b"\xcf\xfa\xed\xfe":
             cpu, subtype = struct.unpack_from("<II", data, 4)
-            assert cpu == 0x100000c and subtype == 0, (binary, hex(cpu), hex(subtype))
-            return {"0": {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}}
+            assert cpu == 0x100000c and subtype in expected_subs, (binary, hex(cpu), hex(subtype))
+            return {str(subtype): {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}}
         assert data[:4] == b"\xca\xfe\xba\xbe", binary
         _, count = struct.unpack_from(">II", data)
         found = {}
         for i in range(count):
             cpu, subtype, offset, size, align = struct.unpack_from(">IIIII", data, 8 + 20 * i)
-            assert cpu == 0x100000c and subtype == 0, (binary, hex(cpu), hex(subtype))
+            assert cpu == 0x100000c and subtype in expected_subs, (binary, hex(cpu), hex(subtype))
             thin = data[offset:offset + size]
             assert thin[:4] == b"\xcf\xfa\xed\xfe"
             found[subtype] = {"bytes": size, "sha256": hashlib.sha256(thin).hexdigest()}
-        assert set(found) == {0}, (binary, found)
+        assert set(found) == set(expected_subs), (binary, found)
         return found
     binaries = []
-    for binary in (main, app):
-        binaries.append({"path": binary.relative_to(dest).as_posix(), "slices": slices(binary)})
+    for binary, expected_subs in ((main, (0,)), (media_lib, (0, 0x80000002)), (app, (0,))):
+        binaries.append({"path": binary.relative_to(dest).as_posix(), "slices": slices(binary, expected_subs)})
         run("codesign", "--verify", "--strict", "--verbose=4", str(binary))
     report = {
         "status": "passed", "filename": package.name, "bytes": package.stat().st_size,

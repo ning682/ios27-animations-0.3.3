@@ -46,6 +46,8 @@ def machos(data,label):
             name=next(k for k,v in SUB.items() if v==sub)
             out.append({'arch':name,**thin(data[off:off+size],sub,label+':'+name)})
         expected_arch=os.environ.get('EXPECTED_ARCHS','arm64,arm64e').split(',')
+        if os.path.basename(label)=='LiquidFlashlight27Media.dylib' and expected_arch==['arm64']:
+            expected_arch=['arm64','arm64e']
         assert sorted(x['arch'] for x in out)==sorted(expected_arch),(label,out,expected_arch)
         return out
     cpu,sub=struct.unpack_from('<II',data,4)
@@ -58,7 +60,7 @@ def verify(path):
   for p in sorted(d.rglob('*')):
    if p.is_file() and p.read_bytes()[:4] in (b'\xcf\xfa\xed\xfe',b'\xca\xfe\xba\xbe'):
     results.append({'path':p.relative_to(d).as_posix(),'slices':machos(p.read_bytes(),str(p))})
-  assert len(results)==2,results
+  assert len(results)==3,results
  report={'package':path.name,'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'mach_o':results,'status':'passed'}
  arch=os.environ.get('PACKAGE_ARCH','iphoneos-arm64'); (path.parent/f'{arch}-metadata.json').write_text(json.dumps(report,indent=2)+'\n'); print(json.dumps(report,indent=2))
 if __name__=='__main__':

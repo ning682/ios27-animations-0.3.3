@@ -19,6 +19,10 @@ assert control['Version'] == expected_ver and control['Architecture'] == expecte
 assert 'firmware (>= 16.0)' in control['Depends']
 assert 'com.ning.keyboardglass' in control['Conflicts'].split(', ')
 assert 'com.ning.keyboardglass' in control['Replaces'].split(', ')
+assert 'com.keyboardshell17.theme' in control['Conflicts'].split(', ')
+assert 'com.keyboardshell17.theme' in control['Replaces'].split(', ')
+assert 'com.ning.liquidflashlight27' in control['Conflicts'].split(', ')
+assert 'com.ning.liquidflashlight27' in control['Replaces'].split(', ')
 assert 'firmware (>= 16.0)' in control['Depends']
 assert control['Version']==expected_ver
 assert 'Icon' not in control
@@ -53,8 +57,10 @@ banner_runtime = (ROOT / 'iOS27Animations/BannerFeature/NB27Banner.m').read_text
 assert 'com.bazik1337.ios2627anims' not in runtime + banner_runtime + controller + header
 assert 'com.ning.27banneranimation' not in runtime + banner_runtime + controller + header
 workflow = (ROOT / '.github/workflows/build-roothide.yml').read_text()
-assert all(f'usr/share/doc/{NEW}/Theseus' in step for step in workflow.splitlines() if 'usr/share/doc/' in step)
+assert all(f'usr/share/doc/{NEW}/' in step for step in workflow.splitlines() if 'usr/share/doc/' in step)
 assert workflow.count(f'usr/share/doc/{NEW}/Theseus') == 4
+assert workflow.count(f'usr/share/doc/{NEW}/KeyboardShell17') == 3
+assert workflow.count(f'usr/share/doc/{NEW}/LiquidFlashlight27') == 4
 assert 'python3 tests/check-package-identity.py' in workflow
 assert not re.search(r'^\s+(push|pull_request|schedule):', workflow, re.M)
 rootless = (ROOT / '.github/workflows/build-arm64-rootless.yml').read_text()

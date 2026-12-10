@@ -31,6 +31,14 @@ banner_link = {'cell':'PSLinkCell','detail':'CG27PageController','isController':
 kg_toggle = {'cell':'PSSwitchCell','label':'启用键盘光影','key':'KeyboardGlassEnabled',
              'defaults':'com.ning.keyboardglass','default':True,
              'PostNotification':'com.ning.keyboardglass/ReloadPrefs'}
+ks17_toggle = {'cell':'PSSwitchCell','label':'启用27样式键盘','key':'KeyboardShellEnabled',
+               'defaults':'com.ning.ios2627anims','default':False,
+               'PostNotification':'com.ning.ios2627anims/changed'}
+ks17_link = {'cell':'PSLinkCell','detail':'CG27KeyboardShell17Controller','isController':True,
+             'label':'KeyboardShell17','plist':'KeyboardShell17'}
+flashlight_toggle = {'cell':'PSSwitchCell','label':'启用27样式手电筒','key':'Flashlight27Enabled',
+                     'defaults':'com.ning.ios2627anims','default':False,
+                     'PostNotification':'com.ning.ios2627anims/changed'}
 notification_glass_toggle = {'cell':'PSSwitchCell','label':'启用通知卡片玻璃','key':'NotificationGlassEnabled',
                              'defaults':'com.ning.notificationplatterglass','default':False,
                              'PostNotification':'com.ning.notificationplatterglass.preferences-changed'}
@@ -42,7 +50,8 @@ main['items'] = [
     {'cell':'PSGroupCell'}, tabbar_toggle,
     {'cell':'PSGroupCell'}, banner_toggle, banner_link,
     {'cell':'PSGroupCell'}, notification_glass_toggle, notification_glass_link,
-    {'cell':'PSGroupCell'}, kg_toggle, keyboard,
+    {'cell':'PSGroupCell'}, kg_toggle, keyboard, ks17_toggle, ks17_link,
+    {'cell':'PSGroupCell'}, flashlight_toggle,
     {'cell':'PSGroupCell'},
     next(x for x in rows if x.get('action') == 'resetSettings'),
     next(x for x in rows if x.get('action') == 'respring'),

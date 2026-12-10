@@ -2,7 +2,9 @@
 #import <Preferences/PSSpecifier.h>
 #import "../../shared/LiquidSwitchConfiguration.h"
 #import "../../shared/TabBarConfiguration.h"
+#import "../../shared/KeyboardShellConfiguration.h"
 #import "../KeyboardGlass/GlassPreferences.h"
+#import "../KeyboardShell17/KS17Preferences.h"
 #import "CG27PageController.h"
 #include <spawn.h>
 #include <unistd.h>
@@ -109,6 +111,25 @@ static void CG27ApplySliderTint(UIView *view) {
             (__bridge CFStringRef)kCG27BannerChanged, NULL, NULL, YES);
         return;
     }
+    if ([key isEqualToString:@"KeyboardShellEnabled"] &&
+        [[specifier propertyForKey:@"defaults"] isEqualToString:CG27KSDomain]) {
+        BOOL enabled = NO;
+        if (!CG27KSDecodeBoolean(value, &enabled)) return;
+        CFPreferencesSetAppValue((__bridge CFStringRef)CG27KSKey,
+            enabled ? kCFBooleanTrue : kCFBooleanFalse, (__bridge CFStringRef)CG27KSDomain);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)CG27KSDomain);
+        NSError *error = nil;
+        if (!CG27KSPublishValue(enabled, &error))
+            NSLog(@"[iOS27KeyboardShell] Settings publish failed: %@:%ld", error.domain, (long)error.code);
+        return;
+    }
+    if ([key isEqualToString:@"Flashlight27Enabled"] &&
+        [[specifier propertyForKey:@"defaults"] isEqualToString:kCG27Domain]) {
+        CFPreferencesAppSynchronize((__bridge CFStringRef)kCG27Domain);
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+            (__bridge CFStringRef)kCG27BannerChanged, NULL, NULL, YES);
+        return;
+    }
     if ([key isEqualToString:@"KeyboardGlassEnabled"]) {
         NGWriteSettingsValue(@"KeyboardGlassEnabled", @([value boolValue]));
         NSError *error=nil;
@@ -132,6 +153,9 @@ static void CG27ApplySliderTint(UIView *view) {
     NSError *tabBarError = nil;
     if (!CG27TBPublishSavedPreference(&tabBarError))
         NSLog(@"[iOS27TabBar] Settings refresh publish failed: %@:%ld", tabBarError.domain, (long)tabBarError.code);
+    NSError *ksError = nil;
+    if (!CG27KSPublishSavedPreference(&ksError))
+        NSLog(@"[iOS27KeyboardShell] Settings refresh publish failed: %@:%ld", ksError.domain, (long)ksError.code);
     self.navigationController.navigationBar.tintColor = CG27Tint();
 }
 
@@ -207,6 +231,19 @@ static void CG27ApplySliderTint(UIView *view) {
     NSError *keyboardError = nil;
     if (!NGPublishGlobalSnapshot(&keyboardError))
         NSLog(@"[KeyboardGlass Settings] reset publish failed: %@", keyboardError);
+    NSError *ksError = nil;
+    if (!CG27KSPublishValue(NO, &ksError))
+        NSLog(@"[iOS27KeyboardShell] Reset publish failed: %@:%ld", ksError.domain, (long)ksError.code);
+    KS17WriteConfigDictionary(@{
+        @"CustomBaseEnabled": @NO,
+        @"CustomBaseColor": @"#E1E2E6",
+        @"CustomBaseAlpha": @1.0,
+        @"CustomCapEnabled": @NO,
+        @"CustomCapColor": @"#FFFFFF",
+        @"CustomCapAlpha": @1.0,
+        @"CapCornerRadius": @8.5,
+        @"HideCandidateHighlight": @NO,
+    });
     NSError *error = nil;
     if (!CG27LSPublishValue(NO, &error))
         NSLog(@"[iOS27Switch] Reset publish failed: %@:%ld", error.domain, (long)error.code);

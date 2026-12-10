@@ -18,5 +18,5 @@ for path in sorted(RES.glob('*.plist')):
         assert caption['label'] in trans and trans[caption['label']],(path.name,caption['label'],'missing Chinese label')
         assert not {'key','defaults','get','set'} & caption.keys(),'caption must not replace the preference control'
         count+=1
-assert count==19,count
+assert count==20,count
 print('PASS:',count,'native sliders, each immediately preceded by a visible localized caption; no UIKit claim.')

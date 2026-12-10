@@ -33,4 +33,8 @@ replace("iOS27Animations/layout/Library/libSandy/KeyboardGlass_ReadConfig.plist"
         "/rootfs/var/mobile/Library/Accessibility/", "/var/mobile/Library/Accessibility/")
 replace("iOS27Animations/layout/Library/libSandy/TabBar_ReadConfig.plist",
         "/rootfs/var/mobile/Library/Accessibility/", "/var/mobile/Library/Accessibility/")
+replace("iOS27Animations/layout/Library/libSandy/iOS27Animations_KeyboardShellReadConfig.plist",
+        "/rootfs/var/mobile/Library/Accessibility/", "/var/mobile/Library/Accessibility/")
+replace("iOS27Animations/layout/Library/libSandy/KeyboardShell17_ReadConfig.plist",
+        "/rootfs/var/mobile/Library/Accessibility/", "/var/mobile/Library/Accessibility/")
 print(f"prepared version-preserving rootless arm64 tree: {out}")

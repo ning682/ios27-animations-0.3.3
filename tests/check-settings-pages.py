@@ -4,7 +4,7 @@ import hashlib,json,pathlib,plistlib,re
 root=pathlib.Path(__file__).resolve().parents[1]
 res=root/'iOS27Animations/Prefs/Resources'
 fixture=json.loads((root/'tests/fixtures/settings-before-submenus.json').read_text())
-pages={name:plistlib.loads((res/(name+'.plist')).read_bytes()) for name in ('Root','AppAnimations','NotificationCenter','Advanced','KeyboardGlass','BannerAnimation','NotificationGlass')}
+pages={name:plistlib.loads((res/(name+'.plist')).read_bytes()) for name in ('Root','AppAnimations','NotificationCenter','Advanced','KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass')}
 main_all=pages['Root']['items']
 cards=[]
 for row in main_all:
@@ -17,16 +17,25 @@ assert [[r.get('key') or r.get('plist') or r.get('action') for r in card] for ca
     ['Enabled','AppAnimations'], ['LiquidSwitchEnabled'], ['TabBarEnabled'],
     ['BannerAnimationEnabled','BannerAnimation'],
     ['NotificationGlassEnabled','NotificationGlass'],
-    ['KeyboardGlassEnabled','KeyboardGlass'], ['resetSettings','respring']
+    ['KeyboardGlassEnabled','KeyboardGlass','KeyboardShellEnabled','KeyboardShell17'],
+    ['Flashlight27Enabled'],
+    ['resetSettings','respring']
 ], 'card order or independent liquid cards changed'
 assert cards[2]==[{'cell':'PSSwitchCell','label':'启用液态底栏','key':'TabBarEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'}]
 assert cards[0][0]['label']=='启用27动画'
 assert cards[1][0]['label']=='启用液态开关'
 assert cards[5][0]['label']=='启用键盘光影'
-# Compare the established controls after removing only the new tab-bar card.
+assert cards[5][2]=={'cell':'PSSwitchCell','label':'启用27样式键盘','key':'KeyboardShellEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'}
+assert cards[5][3]=={'cell':'PSLinkCell','detail':'CG27KeyboardShell17Controller','isController':True,'label':'KeyboardShell17','plist':'KeyboardShell17'}
+assert cards[6]==[{'cell':'PSSwitchCell','label':'启用27样式手电筒','key':'Flashlight27Enabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'}]
+# Compare the established controls after removing only the new tab-bar, keyboardshell17, and flashlight cards/rows.
 main=[]
 for index,card in enumerate(cards):
-    if index!=2:
+    if index in (2, 6):
+        continue
+    if index == 5:
+        main.extend([{'cell':'PSGroupCell'}, *card[:2]])
+    else:
         main.extend([{'cell':'PSGroupCell'},*card])
 assert main[0]=={'cell':'PSGroupCell'}
 assert main[1]['key']=='Enabled' and main[2]['plist']=='AppAnimations'
@@ -98,7 +107,7 @@ assert not (root/'iOS27Animations/Prefs/Resources/KeyboardGlassEntry.plist').exi
 assert not list((root/'iOS27Animations/Prefs').glob('KeyboardGlass*.dylib'))
 
 expected={'AppAnimations':['AppAnimations','OpenSpeed','CloseSpeed','IconFlyIn','ClearSheet','Intensity','GestureBounce','FlyStrength','GlobalSlow']}
-controls={x['key']:x for name,page in pages.items() if name not in ('KeyboardGlass','BannerAnimation','NotificationGlass') for x in page['items'] if 'key' in x and x['key'] not in ('KeyboardGlassEnabled','BannerAnimationEnabled','NotificationGlassEnabled','TabBarEnabled')}
+controls={x['key']:x for name,page in pages.items() if name not in ('KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass') for x in page['items'] if 'key' in x and x['key'] not in ('KeyboardGlassEnabled','KeyboardShellEnabled','BannerAnimationEnabled','NotificationGlassEnabled','TabBarEnabled','Flashlight27Enabled')}
 legacy_controls={key:dict(value) for key,value in fixture['controls'].items()}
 for value in legacy_controls.values():
     value['defaults']='com.ning.ios2627anims'
@@ -149,6 +158,7 @@ appearance_changed={
     'CG27PageController - (NSArray *)specifiers',
     'CG27PageController - (void)viewDidLoad',
     'CG27PageController - (void)viewWillAppear:(BOOL)animated',
+    'CG27PageController - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier',
     'CG27PageController - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath',
     'CG27RootListController - (void)viewDidLoad',
 }
@@ -160,4 +170,9 @@ assert set(methods)==(set(baseline['methods'])-removed)|set(baseline['added_meth
 for key,digest in baseline['methods'].items():
     if key not in set(baseline['changed_methods'])|appearance_changed|removed:
         assert methods[key]==digest,key
+ks17_ctl=(root/'iOS27Animations/Prefs/KeyboardShell17Controller.m').read_text()
+assert '@interface CG27KeyboardShell17Controller : KS17RootListController' in ks17_ctl
+assert 'loadSpecifiersFromPlistName:@"KeyboardShell17"' in ks17_ctl
+assert 'CG27KeyboardShell17Controller' in (root/'iOS27Animations/Prefs/Makefile').read_text() or 'KeyboardShell17Controller.m' in (root/'iOS27Animations/Prefs/Makefile').read_text()
+assert 'KeyboardShell17/Prefs/KS17RootListController.m' in (root/'iOS27Animations/Prefs/Makefile').read_text()
 print('PASS: three submenus, one card per page, all 10 controls/languages and animation engine unchanged; approved promotion/icon removal and appearance changes only (static only)')

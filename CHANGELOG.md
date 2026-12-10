@@ -1,5 +1,11 @@
 # История изменений
 
+## 0.3.38 — 完整集成 KeyboardShell17 0.9.14 与 27 手电筒 0.1.15
+
+- 完整保留 `iOS27Animations/KeyboardShell17/`（`SorenNing/KeyboardShell17` 0.9.14 `fa1d329`，32 个文件逐字节未修改，SHA-256 清单核验），通过独立集成层 `KeyboardShell17Feature` 与共享配置 `shared/KeyboardShellConfiguration.h` 在键盘设置卡片新增「启用27样式键盘」开关（默认关闭），开启时原生边缘光影 `KeyboardGlass` 自动让路防双重叠加，并提供子页复用完整 `KS17RootListController` 参数。
+- 完整保留 `iOS27Animations/FlashlightFeature/Upstream/`（`SorenNing/LiquidFlashlight27` 0.1.15 `9002d2d`，141 个文件逐字节未修改，SHA-256 清单核验），通过 `FlashlightFeature` 集成层、独立资源包 `LiquidFlashlight27.bundle` 与辅助注入库 `LiquidFlashlight27Media.dylib`（及 `DEBIAN/postinst` 重启 `mediaserverd`/`cameracaptured`）新增手电筒独立设置卡片与「启用27样式手电筒」开关（默认关闭）。
+- 包声明新增与独立版 `com.keyboardshell17.theme`、`com.ning.liquidflashlight27` 的互斥升级关系，同步双架构（RootHide `arm64e` 与普通无根 `arm64`）构建与校验流程。
+
 ## 1.5.9+ningzh1 — withdraw global regression, QQ-only native-owned visuals
 
 - Restore all non-QQ runtime paths to 1.5.7; keep the shared configuration fix and original Clock reuse/replay logic. Remove the 1.5.8 global hit-test/hosting/input changes.

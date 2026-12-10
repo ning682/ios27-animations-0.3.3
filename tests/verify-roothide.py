@@ -38,20 +38,33 @@ with tempfile.TemporaryDirectory() as tmp:
         assert item.stat().st_mode & 0o777 == 0o644
     assert plistlib.loads((d/'Library/PreferenceBundles/iOS2627AnimsPrefs.bundle/KeyboardGlass.plist').read_bytes())['items']
     assert (d/f'Library/PreferenceBundles/iOS2627AnimsPrefs.bundle/zh-Hans.lproj/KeyboardGlass.strings').is_file()
-    for profile_name in ('iOS27Animations_SwitchReadConfig.plist','KeyboardGlass_ReadConfig.plist','TabBar_ReadConfig.plist'):
+    for profile_name in ('iOS27Animations_SwitchReadConfig.plist','KeyboardGlass_ReadConfig.plist','TabBar_ReadConfig.plist','iOS27Animations_KeyboardShellReadConfig.plist','KeyboardShell17_ReadConfig.plist'):
         member=members.get('Library/libSandy/'+profile_name)
         assert member is not None,profile_name
         assert member.uid==member.gid==0 and member.mode==0o644,(member.name,member.uid,member.gid,member.mode)
+    assert 'postinst' in members and (members['postinst'].mode & 0o111) == 0o111
+    ks_read=d/'Library/libSandy/iOS27Animations_KeyboardShellReadConfig.plist'
+    assert plistlib.loads(ks_read.read_bytes())=={'AllowedProcesses':['*'],'Extensions':[{'type':'file','extension_class':'com.apple.app-sandbox.read','path':'/rootfs/var/mobile/Library/Accessibility/iOS27Animations-keyboardshell.plist'}]}
+    ks17_read=d/'Library/libSandy/KeyboardShell17_ReadConfig.plist'
+    assert plistlib.loads(ks17_read.read_bytes())=={'AllowedProcesses':['*'],'Extensions':[{'type':'file','extension_class':'com.apple.app-sandbox.read','path':'/rootfs/var/mobile/Library/Accessibility/KeyboardShell17-preferences.plist'}]}
+    assert plistlib.loads((d/'Library/PreferenceBundles/iOS2627AnimsPrefs.bundle/KeyboardShell17.plist').read_bytes())['items']
+    assert (d/f'Library/PreferenceBundles/iOS2627AnimsPrefs.bundle/zh-Hans.lproj/KeyboardShell17.strings').is_file()
     files=[x.relative_to(d).as_posix() for x in d.rglob('*') if x.is_file()]
     assert not any(x.startswith('var/jb/') for x in files),files
     lib=d/'Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib'
+    media_lib=d/'Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.dylib'
     prefs=d/'Library/PreferenceBundles/iOS2627AnimsPrefs.bundle'
     app=prefs/'iOS2627AnimsPrefs'
-    assert lib.is_file() and app.is_file()
+    assert lib.is_file() and media_lib.is_file() and app.is_file()
+    assert plistlib.loads((d/'Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.plist').read_bytes())=={'Filter':{'Executables':['mediaserverd','cameracaptured']}}
+    media_deps=run('xcrun','otool','-L',str(media_lib)) if sys.platform=='darwin' else ''
+    assert '/Frameworks/' not in media_deps, media_deps
+    lf_bundle=d/'Library/Application Support/iOS27Animations/LiquidFlashlight27.bundle'
+    assert (lf_bundle/'Flashlight-Dynamic.ca/main.caml').is_file()
     resource=d/'Library/Application Support/iOS27Animations/TheseusSwitchResources.bundle'
     assert (resource/'default.metallib').stat().st_size>1000
     assert plistlib.loads((resource/'Info.plist').read_bytes())['CFBundleVersion']=='0.3'
-    assert sorted(x.relative_to(d).as_posix() for x in d.rglob('*.dylib'))==['Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib']
+    assert sorted(x.relative_to(d).as_posix() for x in d.rglob('*.dylib'))==['Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.dylib','Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib']
     switch_rows=plistlib.loads((prefs/'Root.plist').read_bytes())['items']
     assert sum(x.get('key')=='LiquidSwitchEnabled' for x in switch_rows)==1
     assert switch_rows[6].get('key')=='TabBarEnabled' and switch_rows[6].get('default') is False
@@ -60,6 +73,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert switch_rows[11].get('key')=='NotificationGlassEnabled'
     assert switch_rows[14].get('key')=='KeyboardGlassEnabled' and switch_rows[14].get('label')=='启用键盘光影'
     assert switch_rows[14].get('defaults')=='com.ning.keyboardglass'
+    assert switch_rows[16].get('key')=='KeyboardShellEnabled' and switch_rows[16].get('label')=='启用27样式键盘' and switch_rows[16].get('default') is False
+    assert switch_rows[17].get('plist')=='KeyboardShell17'
+    assert switch_rows[19].get('key')=='Flashlight27Enabled' and switch_rows[19].get('label')=='启用27样式手电筒' and switch_rows[19].get('default') is False
     assert switch_rows[1]['label']=='启用27动画' and switch_rows[4]['label']=='启用液态开关'
     assert switch_rows[5]==switch_rows[7]=={'cell':'PSGroupCell'}
     tabbar_resource=d/'Library/Application Support/iOS27Animations/TabBarResources.bundle'
@@ -86,6 +102,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert index and rows[index-1].get('cell')=='PSStaticTextCell' and rows[index-1].get('label')
     for name in ('LICENSE','NOTICE','vendor-manifest.json'):
         assert (d/'usr/share/doc/com.ning.ios2627anims/Theseus'/name).is_file()
+    for name in ('LICENSE','NOTICE'):
+        assert (d/'usr/share/doc/com.ning.ios2627anims/KeyboardShell17'/name).is_file()
+    for name in ('README.md','NOTICE.md','firmware-manifest.json'):
+        assert (d/'usr/share/doc/com.ning.ios2627anims/LiquidFlashlight27'/name).is_file()
     entry=plistlib.loads((d/'Library/PreferenceLoader/Preferences/iOS2627AnimsPrefs.plist').read_bytes())['entry']
     assert entry['icon']=='icon.png' and entry['isController'] is True
     icon_manifest=json.loads((root/'tests/fixtures/settings-icon.json').read_text())
@@ -96,7 +116,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert hashlib.sha256(raw).hexdigest()==expected['sha256'],name
     assert not any(x.startswith('usr/share/icons/') for x in files),'unexpected Sileo package artwork'
     assert switch_rows==plistlib.loads((root/'iOS27Animations/Prefs/Resources/Root.plist').read_bytes())['items']
-    for page in ('Root','AppAnimations','NotificationCenter','Advanced','BannerAnimation','NotificationGlass'):
+    for page in ('Root','AppAnimations','NotificationCenter','Advanced','BannerAnimation','NotificationGlass','KeyboardShell17'):
         assert (prefs/'zh-Hans.lproj'/(page+'.strings')).is_file()
     assert (prefs/'AppAnimations.plist').is_file() and (prefs/'NotificationCenter.plist').is_file()
     assert (prefs/'BannerAnimation.plist').is_file()
@@ -107,7 +127,7 @@ with tempfile.TemporaryDirectory() as tmp:
     prefs_info=plistlib.loads((prefs/'Info.plist').read_bytes())
     assert prefs_info['CFBundleShortVersionString']==prefs_info['CFBundleVersion']==fields['Version']
     out=[]
-    for f in (lib,app):
+    for f in (lib,media_lib,app):
         data=f.read_bytes()
         assert data[:4]==b'\xcf\xfa\xed\xfe',(str(f),data[:4])
         cpu,sub=struct.unpack_from('<II',data,4)
