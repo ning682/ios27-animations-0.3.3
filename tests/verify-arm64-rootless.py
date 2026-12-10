@@ -47,7 +47,10 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
         "iOS27Animations_KeyboardShellReadConfig.plist": "/var/mobile/Library/Accessibility/iOS27Animations-keyboardshell.plist",
         "KeyboardShell17_ReadConfig.plist": "/var/mobile/Library/Accessibility/KeyboardShell17-preferences.plist",
     }
-    assert "postinst" in members and (members["postinst"].mode & 0o111) == 0o111
+    ctrl_raw = subprocess.check_output(["dpkg-deb", "--ctrl-tarfile", str(package)])
+    with tarfile.open(fileobj=io.BytesIO(ctrl_raw)) as ctrl_archive:
+        ctrl_members = {m.name.lstrip("./"): m for m in ctrl_archive.getmembers()}
+    assert "postinst" in ctrl_members and (ctrl_members["postinst"].mode & 0o111) == 0o111
     for name, allowed in profile_expectations.items():
         profile = dest / "var/jb/Library/libSandy" / name
         assert plistlib.loads(profile.read_bytes()) == {

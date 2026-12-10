@@ -11,6 +11,7 @@ for argument in sys.argv[1:]:
     with tempfile.TemporaryDirectory(prefix="27anims-metadata-") as directory:
         subprocess.run(["dpkg-deb", "-x", str(package), directory], check=True)
         checked = 0
+        media_checked = 0
         for binary in Path(directory).rglob("*"):
             if not binary.is_file():
                 continue
@@ -22,6 +23,11 @@ for argument in sys.argv[1:]:
             classes = re.findall(
                 r"^([0-9a-fA-F]+).*\bexternal (_OBJC_(?:META)?CLASS_\$_\S+)$", symbols, re.MULTILINE
             )
+            if binary.name == "LiquidFlashlight27Media.dylib":
+                assert not classes, f"Unexpected Objective-C classes in media helper: {binary}"
+                media_checked += 1
+                print(f"PASS {package.name}: {binary.name}, 0 ObjC classes (media helper)")
+                continue
             fixups = subprocess.check_output(
                 ["xcrun", "dyld_info", "-arch", "arm64e", "-fixups", str(binary)], text=True
             )
@@ -36,4 +42,4 @@ for argument in sys.argv[1:]:
                 assert kind == "rebase", f"{binary.name}: {name} class_ro uses {kind}, expected unsigned rebase"
             checked += 1
             print(f"PASS {package.name}: {binary.name}, {len(classes)} unsigned class_ro pointers")
-        assert checked == 2, f"Expected tweak and preferences binaries in {package}, found {checked}"
+        assert checked == 2 and media_checked == 1, f"Expected 2 ObjC binaries + 1 media helper in {package}, found {checked} + {media_checked}"

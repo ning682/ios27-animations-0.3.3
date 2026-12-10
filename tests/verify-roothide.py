@@ -42,7 +42,10 @@ with tempfile.TemporaryDirectory() as tmp:
         member=members.get('Library/libSandy/'+profile_name)
         assert member is not None,profile_name
         assert member.uid==member.gid==0 and member.mode==0o644,(member.name,member.uid,member.gid,member.mode)
-    assert 'postinst' in members and (members['postinst'].mode & 0o111) == 0o111
+    ctrl_archive=subprocess.check_output(['dpkg-deb','--ctrl-tarfile',str(p)])
+    with tarfile.open(fileobj=io.BytesIO(ctrl_archive)) as ctrl_tar:
+        ctrl_members={x.name.lstrip('./'):x for x in ctrl_tar.getmembers()}
+    assert 'postinst' in ctrl_members and (ctrl_members['postinst'].mode & 0o111) == 0o111
     ks_read=d/'Library/libSandy/iOS27Animations_KeyboardShellReadConfig.plist'
     assert plistlib.loads(ks_read.read_bytes())=={'AllowedProcesses':['*'],'Extensions':[{'type':'file','extension_class':'com.apple.app-sandbox.read','path':'/rootfs/var/mobile/Library/Accessibility/iOS27Animations-keyboardshell.plist'}]}
     ks17_read=d/'Library/libSandy/KeyboardShell17_ReadConfig.plist'
