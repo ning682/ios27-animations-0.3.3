@@ -13,7 +13,6 @@ iOS2627Anims_FILES = $(wildcard $(TABBAR_DIR)/Generated/I27TB_*.m) Tweak.x $(BAN
 iOS2627Anims_SWIFT_FILES = $(wildcard $(TABBAR_DIR)/Generated/I27TB_*.swift) $(shell find $(SWITCH_DIR)/Vendor/Theseus/Sources/Theseus -type f -name '*.swift' -print | sort) $(SWITCH_DIR)/src/TheseusBridge.swift $(SWITCH_DIR)/src/NGQQBridge.swift $(SWITCH_DIR)/src/TheseusBundle.swift
 # Older libobjc runtimes cannot load signed class_ro pointers from new clang.
 iOS2627Anims_CFLAGS = -Oz -fobjc-arc -Wall -Wextra -Wno-deprecated-declarations -fno-ptrauth-objc-class-ro -I$(FLASHLIGHT_GEN_DIR)/backend -I$(FLASHLIGHT_GEN_DIR)/frontend -I$(FLASHLIGHT_GEN_DIR)/integration
-iOS2627Anims_CCFLAGS = -std=c++17
 iOS2627Anims_SWIFTFLAGS = -Osize
 iOS2627Anims_LDFLAGS = -Wl,-dead_strip -lc++
 iOS2627Anims_FRAMEWORKS = UIKit Foundation CoreFoundation QuartzCore CoreGraphics Metal MetalKit CoreVideo IOSurface Accelerate
