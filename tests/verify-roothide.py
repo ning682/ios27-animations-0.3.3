@@ -26,6 +26,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'com.opa334.libsandy' in fields['Depends'],fields
     run('dpkg-deb','-x',str(p),str(d))
     archive=subprocess.check_output(['dpkg-deb','--fsys-tarfile',str(p)])
+    def _no_pax(buf,lbl):
+        o=0
+        while o+512<=len(buf):
+            b=buf[o:o+512]
+            if b==b'\x00'*512:break
+            assert chr(b[156]) not in ('x','g'),f'{lbl}: unsupported PAX header {chr(b[156])!r}'
+            s=b[124:136].rstrip(b'\x00 ').decode('ascii','replace')
+            o+=512+((int(s,8) if s else 0)+511)//512*512
+    _no_pax(archive,'data.tar')
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         members={x.name.lstrip('./'):x for x in tar.getmembers()}
     profile=d/'Library/libSandy/iOS27Animations_SwitchReadConfig.plist'
@@ -43,6 +52,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert member is not None,profile_name
         assert member.uid==member.gid==0 and member.mode==0o644,(member.name,member.uid,member.gid,member.mode)
     ctrl_archive=subprocess.check_output(['dpkg-deb','--ctrl-tarfile',str(p)])
+    _no_pax(ctrl_archive,'control.tar')
     with tarfile.open(fileobj=io.BytesIO(ctrl_archive)) as ctrl_tar:
         ctrl_members={x.name.lstrip('./'):x for x in ctrl_tar.getmembers()}
     assert 'postinst' in ctrl_members and (ctrl_members['postinst'].mode & 0o111) == 0o111

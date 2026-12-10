@@ -40,6 +40,17 @@ def signature(items):
              hashlib.sha256(content).hexdigest() if content is not None else None)
             for m,content in items]
 
+def assert_no_pax_headers(raw_tar,label):
+    offset=0
+    while offset+512<=len(raw_tar):
+        block=raw_tar[offset:offset+512]
+        if block==b'\x00'*512:break
+        tflag=chr(block[156]) if block[156] else ''
+        assert tflag not in ('x','g'),f'{label}: unsupported PAX tar header type {tflag!r}'
+        sz_s=block[124:136].rstrip(b'\x00 ').decode('ascii','replace')
+        sz=int(sz_s,8) if sz_s else 0
+        offset+=512+((sz+511)//512)*512
+
 def normalize(source,destination):
     raw=source.read_bytes();original=members(raw);out=bytearray(b'!<arch>\n');count=0
     for header,name,data in original:
@@ -47,16 +58,18 @@ def normalize(source,destination):
         out_name=name
         if name.startswith(('data.tar.','control.tar.')):
             before=entries(name,data);buffer=io.BytesIO()
-            with tarfile.open(fileobj=buffer,mode='w',format=tarfile.PAX_FORMAT) as tar:
+            # Use GNU tar format (longname 'L') so iOS dpkg never rejects PAX 'x' headers.
+            with tarfile.open(fileobj=buffer,mode='w',format=tarfile.GNU_FORMAT) as tar:
                 for member,content in before:
-                    fixed=copy.copy(member);fixed.pax_headers=dict(member.pax_headers)
-                    for key in ('uid','gid','uname','gname'):fixed.pax_headers.pop(key,None)
+                    fixed=copy.copy(member);fixed.pax_headers={}
                     # Empty names make both dpkg and tar use numeric 0 on Linux and iOS.
                     fixed.uid=fixed.gid=0;fixed.uname=fixed.gname=''
                     tar.addfile(fixed,io.BytesIO(content) if content is not None else None)
             if name.startswith('data.tar.'):
                 out_name='data.tar.xz'
-            body=compress(out_name,buffer.getvalue());after=entries(out_name,body)
+            raw_tar=buffer.getvalue()
+            assert_no_pax_headers(raw_tar,out_name)
+            body=compress(out_name,raw_tar);after=entries(out_name,body)
             assert signature(before)==signature(after),'payload content/structure changed'
             assert all(m.uid==0 and m.gid==0 for m,_ in after)
             count+=len(after)

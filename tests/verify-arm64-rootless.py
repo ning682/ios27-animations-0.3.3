@@ -35,6 +35,16 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     assert "com.opa334.libsandy" in fields["Depends"]
     run("dpkg-deb", "-x", str(package), str(dest))
     raw = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", str(package)])
+    def _no_pax(buf, lbl):
+        o = 0
+        while o + 512 <= len(buf):
+            b = buf[o:o + 512]
+            if b == b"\x00" * 512:
+                break
+            assert chr(b[156]) not in ("x", "g"), f"{lbl}: unsupported PAX header {chr(b[156])!r}"
+            s = b[124:136].rstrip(b"\x00 ").decode("ascii", "replace")
+            o += 512 + (((int(s, 8) if s else 0) + 511) // 512) * 512
+    _no_pax(raw, "data.tar")
     with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
         members = {m.name.lstrip("./"): m for m in archive.getmembers()}
     files = [p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()]
@@ -48,6 +58,7 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
         "KeyboardShell17_ReadConfig.plist": "/var/mobile/Library/Accessibility/KeyboardShell17-preferences.plist",
     }
     ctrl_raw = subprocess.check_output(["dpkg-deb", "--ctrl-tarfile", str(package)])
+    _no_pax(ctrl_raw, "control.tar")
     with tarfile.open(fileobj=io.BytesIO(ctrl_raw)) as ctrl_archive:
         ctrl_members = {m.name.lstrip("./"): m for m in ctrl_archive.getmembers()}
     assert "postinst" in ctrl_members and (ctrl_members["postinst"].mode & 0o111) == 0o111
