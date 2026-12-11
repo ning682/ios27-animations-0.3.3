@@ -159,6 +159,21 @@ func NGSystemTabAttachDouyinSameTabTap(_ glass: UIView, _ bar: UITabBar, _ selec
 }
 var testDouyinGlassDark: Bool? = nil
 var testDouyinRegisteredBar: UITabBar? = nil
+var testQQThemeRevision: UInt = 0
+var testQQHostThemeNotificationNames: [String] = []
+var testQQSelectedTintOverride: UIColor? = nil
+var testQQUnselectedTintOverride: UIColor? = nil
+func NGSystemTabQQThemeRevision() -> UInt { testQQThemeRevision }
+func NGSystemTabBumpQQThemeRevision() { testQQThemeRevision &+= 1 }
+func NGSystemTabHostThemeNotificationNames() -> [String] { testQQHostThemeNotificationNames }
+func NGSystemTabPreferredSelectedTint(_ bar: UITabBar, _ effectiveStyle: Style, _ selectedControl: UIView?) -> UIColor {
+    testQQSelectedTintOverride ?? bar.tintColor
+}
+func NGSystemTabPreferredUnselectedTint(_ bar: UITabBar, _ effectiveStyle: Style) -> UIColor? {
+    if let override = testQQUnselectedTintOverride { return override }
+    if qqHostMode && effectiveStyle == .dark && bar.unselectedItemTintColor === UIColor.black { return nil }
+    return bar.unselectedItemTintColor
+}
 func NGSystemTabStyleDouyinGlass(_ glass: UIView, _ dark: Bool) {
     testDouyinGlassDark = dark
 }

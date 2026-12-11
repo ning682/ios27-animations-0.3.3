@@ -28,7 +28,12 @@ func resetAll() {
     testDouyinHost = false; testDouyinBar = false; testDouyinPlusView = nil
     testDouyinPlusActivations = 0; testDouyinSameTabAttached = 0
     testDouyinGlassDark = nil; testDouyinRegisteredBar = nil
+    qqHostMode = false
     qqEffectiveStyleOverride = nil
+    testQQThemeRevision = 0
+    testQQHostThemeNotificationNames = []
+    testQQSelectedTintOverride = nil
+    testQQUnselectedTintOverride = nil
     testCapturing = false; testDeferred = 0; testNotes.removeAll()
     UIApplication.shared.applicationState = .active
     UIApplication.shared.connectedScenes = []
@@ -350,6 +355,42 @@ do {
     require(SystemTabsBridge.searchOverlayViewForBar(f.bar) == nil &&
             abs(glass.frame.width - 314) < 1.0 && abs(glass.frame.height - 54) < 0.5,
             "hiding douyin + button removes standalone circle and keeps 54pt adaptive centered capsule")
+}
+
+// 11. QQ dark/light mode tracking in both directions (system vs in-app QQ theme) and tint contrast calibration.
+do {
+    resetAll()
+    qqHostMode = true
+    let f = BarFixture()
+    // System Dark + QQ Light -> capsule explicitly follows QQ Light.
+    f.bar.traitCollection.userInterfaceStyle = .dark
+    qqEffectiveStyleOverride = .light
+    SystemTabsBridge.update(f.bar)
+    guard let glass = SystemTabsBridge.overlayViewForBar(f.bar) as? TheseusTabBar else {
+        fatalError("FAIL qq bar should mount")
+    }
+    require(glass.overrideUserInterfaceStyle == .light, "QQ light mode overrides system dark trait")
+
+    // System Light + QQ Dark -> capsule explicitly follows QQ Dark and filters black unselected tint.
+    f.bar.traitCollection.userInterfaceStyle = .light
+    qqEffectiveStyleOverride = .dark
+    let customQQSelected = UIColor()
+    testQQSelectedTintOverride = customQQSelected
+    f.bar.unselectedItemTintColor = UIColor.black
+    NGSystemTabBumpQQThemeRevision()
+    SystemTabsBridge.update(f.bar)
+    require(glass.overrideUserInterfaceStyle == .dark, "QQ dark mode overrides system light trait")
+    require(glass.selectedTintColor === customQQSelected &&
+            glass.unselectedTintColor === TheseusTabBar.nativeUnselectedTint,
+            "QQ dark mode calibrates selected tint and drops conflicting black unselected tint")
+
+    // Switch back to QQ Light -> capsule returns to Light immediately without sticking in Dark.
+    qqEffectiveStyleOverride = .light
+    testQQSelectedTintOverride = nil
+    f.bar.unselectedItemTintColor = nil
+    NGSystemTabBumpQQThemeRevision()
+    SystemTabsBridge.update(f.bar)
+    require(glass.overrideUserInterfaceStyle == .light, "switching QQ back to light returns capsule to light")
 }
 
 resetAll()

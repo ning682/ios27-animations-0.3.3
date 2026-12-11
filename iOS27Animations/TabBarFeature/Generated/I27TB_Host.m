@@ -150,6 +150,21 @@ static UIViewController *I27TBQQNavPopAnimated(UINavigationController *nav, SEL 
 static NSArray<UIViewController *> *I27TBQQNavPopToRootAnimated(UINavigationController *nav, SEL cmd, BOOL animated);
 static NSArray<UIViewController *> *I27TBQQNavPopToVCAnimated(UINavigationController *nav, SEL cmd, UIViewController *vc, BOOL animated);
 static void I27TBQQNavDismissDidEnd(UINavigationController *nav, SEL cmd, BOOL finished, BOOL cancelled);
+static BOOL I27TBQQCallZeroArgBoolMethod(id obj, SEL sel, BOOL *outVal);
+static id I27TBQQCallZeroArgObjectMethod(id obj, SEL sel);
+static BOOL I27TBQQCallZeroArgULongMethod(id obj, SEL sel, unsigned long long *outVal);
+static NSInteger I27TBQQQueryManagersDarkState(void);
+static BOOL I27TBColorRelativeLuminance(UIColor *color, UITraitCollection *traits, CGFloat *outChroma, CGFloat *outLuma);
+static NSInteger I27TBQQInspectVisualDarkState(UITabBar *bar, UIView * _Nullable skin);
+static void I27TBQQClearSkinStyleCache(UIView * _Nullable skin, BOOL includeTabOverride);
+static void I27TBScheduleQQThemeFollowUps(UITabBar *bar);
+static void I27TBTabBarTraitCollectionDidChange(UITabBar *bar, SEL cmd, UITraitCollection *prev);
+static void I27TBQQSkinTraitCollectionDidChange(UIView *skin, SEL cmd, UITraitCollection *prev);
+static void I27TBQQSkinUpdateTitleColor(UIView *skin, SEL cmd, id button, BOOL isDarkTabBar);
+static void I27TBQQSkinHandleBgEffect(UIView *skin, SEL cmd, BOOL isDark);
+static void I27TBQQSkinChangeTabStyle(UIView *skin, SEL cmd);
+static void I27TBQQSkinUpdateBgNeedChange(UIView *skin, SEL cmd, BOOL need);
+static void I27TBQQToolBarHandleThemeChanged(UIView *root, SEL cmd, id note);
 static void I27TBInstallQQHooks(void);
 static Class I27TBDouyinTabBarClass(void);
 static Class I27TBDouyinGeneralButtonClass(void);
@@ -1177,6 +1192,10 @@ void I27TBSystemTabAttachDouyinSameTabTap(UIView *glass,
 
 static char I27TBQQSkinBarAssocKey;
 static char I27TBQQSkinDarkStyleAssocKey;
+static char I27TBQQSkinEffectDarkAssocKey;
+static char I27TBQQSkinTitleDarkAssocKey;
+static _Atomic(NSUInteger) I27TBQQThemeRevisionAtomic = ATOMIC_VAR_INIT(0);
+static NSUInteger I27TBQQThemeFollowUpGen = 0;
 static _Atomic(void *) I27TBQQSkinLayerPtrAtomic = ATOMIC_VAR_INIT(NULL);
 static __weak CALayer *I27TBQQSkinWatchedLayer;
 static CALayer *I27TBQQSkinMaskLayer;
@@ -1823,6 +1842,7 @@ static UIImage *I27TBQQExtractButtonIcon(UIView *control, BOOL selected, CGFloat
     if (@available(iOS 13.0, *)) {
         if (img.symbolImage) return img;
     }
+    if (img.renderingMode == UIImageRenderingModeAlwaysTemplate) return img;
     return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
 }
 
@@ -1984,15 +2004,350 @@ BOOL I27TBSystemTabSecondaryHidden(UITabBar *bar) {
     return opacity <= 0.01;
 }
 
+static BOOL I27TBQQCallZeroArgBoolMethod(id obj, SEL sel, BOOL *outVal) {
+    if (!obj || !sel || ![obj respondsToSelector:sel]) return NO;
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
+    if (!m || method_getNumberOfArguments(m) != 2) return NO;
+    char ret[16] = {0};
+    method_getReturnType(m, ret, sizeof(ret));
+    if (ret[0] != 'B' && ret[0] != 'c') return NO;
+    if (outVal) *outVal = ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel);
+    return YES;
+}
+
+static id I27TBQQCallZeroArgObjectMethod(id obj, SEL sel) {
+    if (!obj || !sel || ![obj respondsToSelector:sel]) return nil;
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
+    if (!m || method_getNumberOfArguments(m) != 2) return nil;
+    char ret[16] = {0};
+    method_getReturnType(m, ret, sizeof(ret));
+    if (ret[0] != '@') return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(obj, sel);
+}
+
+static BOOL I27TBQQCallZeroArgULongMethod(id obj, SEL sel, unsigned long long *outVal) {
+    if (!obj || !sel || ![obj respondsToSelector:sel]) return NO;
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
+    if (!m || method_getNumberOfArguments(m) != 2) return NO;
+    char ret[16] = {0};
+    method_getReturnType(m, ret, sizeof(ret));
+    switch (ret[0]) {
+        case 'Q':
+            if (outVal) *outVal = ((unsigned long long (*)(id, SEL))objc_msgSend)(obj, sel);
+            return YES;
+        case 'L':
+            if (outVal) *outVal = (unsigned long long)((unsigned long (*)(id, SEL))objc_msgSend)(obj, sel);
+            return YES;
+        case 'I':
+            if (outVal) *outVal = (unsigned long long)((unsigned int (*)(id, SEL))objc_msgSend)(obj, sel);
+            return YES;
+        case 'q':
+            if (outVal) *outVal = (unsigned long long)((long long (*)(id, SEL))objc_msgSend)(obj, sel);
+            return YES;
+        case 'l':
+            if (outVal) *outVal = (unsigned long long)((long (*)(id, SEL))objc_msgSend)(obj, sel);
+            return YES;
+        case 'i':
+            if (outVal) *outVal = (unsigned long long)((int (*)(id, SEL))objc_msgSend)(obj, sel);
+            return YES;
+        default:
+            return NO;
+    }
+}
+
+static NSInteger I27TBQQQueryManagersDarkState(void) {
+    BOOL answered = NO;
+    BOOL val = NO;
+
+    Class tmCls = NSClassFromString(@"QQThemeManager");
+    id tm = I27TBQQCallZeroArgObjectMethod(tmCls, NSSelectorFromString(@"getInstance"));
+    if (tm) {
+        static const char *const kDarkSelectors[] = {
+            "isNightSwitchOn",
+            "isNightModeThemeEnabled",
+            "isCommonNightModeThemeEnabled",
+            "isConciseNightModeThemeEnabled",
+        };
+        for (size_t i = 0; i < sizeof(kDarkSelectors) / sizeof(kDarkSelectors[0]); ++i) {
+            SEL s = NSSelectorFromString([NSString stringWithUTF8String:kDarkSelectors[i]]);
+            if (I27TBQQCallZeroArgBoolMethod(tm, s, &val)) {
+                answered = YES;
+                if (val) return 1;
+            }
+        }
+        unsigned long long tid = 0;
+        if (I27TBQQCallZeroArgULongMethod(tm, NSSelectorFromString(@"currThemeId"), &tid) && tid > 0) {
+            SEL nightTidSel = NSSelectorFromString(@"isNightThemeId:");
+            if (nightTidSel && [tm respondsToSelector:nightTidSel]) {
+                Method m = class_getInstanceMethod(object_getClass(tm), nightTidSel);
+                if (m && method_getNumberOfArguments(m) == 3) {
+                    char ret[16] = {0}, a0[16] = {0};
+                    method_getReturnType(m, ret, sizeof(ret));
+                    method_getArgumentType(m, 2, a0, sizeof(a0));
+                    if ((ret[0] == 'B' || ret[0] == 'c') && (a0[0] == 'I' || a0[0] == 'i' || a0[0] == 'Q' || a0[0] == 'q')) {
+                        BOOL isNightTid = (a0[0] == 'Q' || a0[0] == 'q')
+                            ? ((BOOL (*)(id, SEL, unsigned long long))objc_msgSend)(tm, nightTidSel, tid)
+                            : ((BOOL (*)(id, SEL, unsigned int))objc_msgSend)(tm, nightTidSel, (unsigned int)tid);
+                        answered = YES;
+                        if (isNightTid) return 1;
+                    }
+                }
+            }
+        }
+    }
+
+    Class quiCls = NSClassFromString(@"QUIThemeManager");
+    id qui = I27TBQQCallZeroArgObjectMethod(quiCls, NSSelectorFromString(@"sharedInstance"));
+    if (qui) {
+        unsigned long long tid = 0;
+        if (I27TBQQCallZeroArgULongMethod(qui, NSSelectorFromString(@"curThemeID"), &tid)) {
+            SEL themeSel = NSSelectorFromString(@"themeWithThemeID:");
+            if (themeSel && [qui respondsToSelector:themeSel]) {
+                Method m = class_getInstanceMethod(object_getClass(qui), themeSel);
+                if (m && method_getNumberOfArguments(m) == 3) {
+                    char ret[16] = {0}, a0[16] = {0};
+                    method_getReturnType(m, ret, sizeof(ret));
+                    method_getArgumentType(m, 2, a0, sizeof(a0));
+                    if (ret[0] == '@' && (a0[0] == 'Q' || a0[0] == 'L' || a0[0] == 'I' || a0[0] == 'q')) {
+                        id theme = ((id (*)(id, SEL, unsigned long long))objc_msgSend)(qui, themeSel, tid);
+                        if (theme && I27TBQQCallZeroArgBoolMethod(theme, NSSelectorFromString(@"isDarkTheme"), &val)) {
+                            answered = YES;
+                            if (val) return 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Class procCls = NSClassFromString(@"QQThemeDayNightProcessor");
+    id proc = I27TBQQCallZeroArgObjectMethod(procCls, NSSelectorFromString(@"sharedInstance"));
+    if (proc && I27TBQQCallZeroArgBoolMethod(proc, NSSelectorFromString(@"isNightSwitchOn"), &val)) {
+        answered = YES;
+        if (val) return 1;
+    }
+
+    Class gproCls = NSClassFromString(@"QQGProNightModeUtil");
+    if (gproCls && I27TBQQCallZeroArgBoolMethod(gproCls, NSSelectorFromString(@"isNightMode"), &val)) {
+        answered = YES;
+        if (val) return 1;
+    }
+
+    Class hippyCls = NSClassFromString(@"QQHippyNightModeThemeHelper");
+    if (hippyCls && I27TBQQCallZeroArgBoolMethod(hippyCls, NSSelectorFromString(@"isNightModeThemeEnabled"), &val)) {
+        answered = YES;
+        if (val) return 1;
+    }
+
+    return answered ? 0 : -1;
+}
+
+static BOOL I27TBColorRelativeLuminance(UIColor *color, UITraitCollection *traits, CGFloat *outChroma, CGFloat *outLuma) {
+    if (!color) return NO;
+    UIColor *resolved = color;
+    if (traits) {
+        if (@available(iOS 13.0, *)) {
+            resolved = [color resolvedColorWithTraitCollection:traits];
+        }
+    }
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![resolved getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 0;
+        if (![resolved getWhite:&w alpha:&a]) return NO;
+        r = g = b = w;
+    }
+    if (a < 0.15) return NO;
+    if (outChroma) {
+        CGFloat maxC = MAX(r, MAX(g, b));
+        CGFloat minC = MIN(r, MIN(g, b));
+        *outChroma = maxC - minC;
+    }
+    if (outLuma) {
+        *outLuma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    return YES;
+}
+
+static NSInteger I27TBQQInspectVisualDarkState(UITabBar *bar, UIView * _Nullable skin) {
+    NSInteger darkVotes = 0;
+    NSInteger lightVotes = 0;
+    UITraitCollection *traits = skin ? skin.traitCollection : bar.traitCollection;
+    NSArray<UIView *> *controls = I27TBQQTabControls(bar, (NSInteger)bar.items.count);
+    SEL tlSel = NSSelectorFromString(@"titleLabel");
+    for (UIView *ctrl in controls) {
+        if (I27TBSystemTabControlSelected(ctrl)) continue;
+        id tlObj = tlSel ? I27TBQQCallZeroArgObjectMethod(ctrl, tlSel) : nil;
+        if (![tlObj isKindOfClass:UILabel.class]) continue;
+        UILabel *tl = (UILabel *)tlObj;
+        if (tl.hidden || tl.alpha <= 0.01 || tl.text.length == 0) continue;
+        CGFloat luma = 0;
+        if (I27TBColorRelativeLuminance(tl.textColor, traits, NULL, &luma)) {
+            if (luma > 0.60) darkVotes++;
+            else if (luma < 0.40) lightVotes++;
+        }
+    }
+    if (darkVotes != lightVotes) return darkVotes > lightVotes ? 1 : 0;
+
+    if (skin) {
+        CGFloat luma = 0;
+        if (I27TBColorRelativeLuminance(skin.backgroundColor, traits, NULL, &luma)) {
+            if (luma < 0.35) return 1;
+            if (luma > 0.65) return 0;
+        }
+        Ivar bgIv = class_getInstanceVariable(object_getClass(skin), "_bgImageEffectView");
+        const char *enc = bgIv ? ivar_getTypeEncoding(bgIv) : NULL;
+        if (enc && enc[0] == '@') {
+            id bgEffect = object_getIvar(skin, bgIv);
+            if ([bgEffect isKindOfClass:UIView.class]) {
+                UIView *ev = (UIView *)bgEffect;
+                if (!ev.hidden && ev.alpha > 0.25 && I27TBColorRelativeLuminance(ev.backgroundColor, traits, NULL, &luma)) {
+                    if (luma < 0.35) return 1;
+                    if (luma > 0.65) return 0;
+                }
+            }
+        }
+    }
+    return -1;
+}
+
+static void I27TBQQClearSkinStyleCache(UIView * _Nullable skin, BOOL includeTabOverride) {
+    if (!skin || !pthread_main_np()) return;
+    if (includeTabOverride) {
+        objc_setAssociatedObject(skin, &I27TBQQSkinDarkStyleAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    objc_setAssociatedObject(skin, &I27TBQQSkinEffectDarkAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(skin, &I27TBQQSkinTitleDarkAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+NSUInteger I27TBSystemTabQQThemeRevision(void) {
+    return atomic_load_explicit(&I27TBQQThemeRevisionAtomic, memory_order_acquire);
+}
+
+void I27TBSystemTabBumpQQThemeRevision(void) {
+    atomic_fetch_add_explicit(&I27TBQQThemeRevisionAtomic, 1, memory_order_acq_rel);
+}
+
+NSArray<NSString *> *I27TBSystemTabHostThemeNotificationNames(void) {
+    if (!I27TBSystemTabIsQQHost()) return @[];
+    static NSArray<NSString *> *cached;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableOrderedSet<NSString *> *names = [NSMutableOrderedSet orderedSetWithArray:@[
+            @"kQQThemeChangeNotification",
+            @"QQThemeChangeNotification",
+            @"QQThemeChangedNotification",
+            @"QUIThemeChangeNotification",
+            @"QQNightModeChangeNotification",
+            @"kQQNightModeChangeNotification",
+            @"QQSkinTabBarRefreshNotification",
+            @"kQQSkinTabBarRefreshNotification",
+        ]];
+        const char *const kClsNames[] = {
+            "QQTheme.QQThemeDayNightManager",
+            "_TtC7QQTheme22QQThemeDayNightManager",
+        };
+        const char *const kSelNames[] = {
+            "darkModeChangedNotification",
+            "followSystemChangedNotification",
+        };
+        for (size_t c = 0; c < sizeof(kClsNames) / sizeof(kClsNames[0]); ++c) {
+            Class dnCls = NSClassFromString([NSString stringWithUTF8String:kClsNames[c]]);
+            if (!dnCls) continue;
+            for (size_t s = 0; s < sizeof(kSelNames) / sizeof(kSelNames[0]); ++s) {
+                id val = I27TBQQCallZeroArgObjectMethod(dnCls, NSSelectorFromString([NSString stringWithUTF8String:kSelNames[s]]));
+                if ([val isKindOfClass:NSString.class] && [val length] > 0) {
+                    [names addObject:val];
+                }
+            }
+        }
+        cached = [names array];
+    });
+    return cached ?: @[];
+}
+
 UIUserInterfaceStyle I27TBSystemTabEffectiveStyle(UITabBar *bar, UIUserInterfaceStyle baseStyle) {
     if (I27TBSystemTabIsDouyinBar(bar)) return I27TBDouyinEffectiveStyle(bar, baseStyle);
     if (!I27TBSystemTabIsQQHost() || !bar) return baseStyle;
     UIView *skin = I27TBFindQQSkinTabBar(bar);
     if (skin) {
-        NSNumber *darkStyle = objc_getAssociatedObject(skin, &I27TBQQSkinDarkStyleAssocKey);
-        if (darkStyle != nil && darkStyle.boolValue) return UIUserInterfaceStyleDark;
+        NSNumber *tabDark = objc_getAssociatedObject(skin, &I27TBQQSkinDarkStyleAssocKey);
+        if (tabDark != nil && tabDark.boolValue) return UIUserInterfaceStyleDark;
     }
+
+    NSInteger mgrDark = I27TBQQQueryManagersDarkState();
+    if (mgrDark == 1) return UIUserInterfaceStyleDark;
+
+    NSInteger skinDark = -1;
+    if (skin) {
+        NSNumber *effDark = objc_getAssociatedObject(skin, &I27TBQQSkinEffectDarkAssocKey);
+        NSNumber *titleDark = objc_getAssociatedObject(skin, &I27TBQQSkinTitleDarkAssocKey);
+        if ((effDark != nil && effDark.boolValue) || (titleDark != nil && titleDark.boolValue)) {
+            skinDark = 1;
+        } else if (effDark != nil || titleDark != nil) {
+            skinDark = 0;
+        }
+    }
+
+    NSInteger visDark = I27TBQQInspectVisualDarkState(bar, skin);
+    if (mgrDark == 0) {
+        // QQ theme managers explicitly report Light mode: only stay Dark if live
+        // visual cues confirm a dark-styled sub-tab; never let a stale skin flag
+        // trap the bar in Dark mode after switching back to Light.
+        if (visDark == 1) return UIUserInterfaceStyleDark;
+        return UIUserInterfaceStyleLight;
+    }
+    if (skinDark == 1) return UIUserInterfaceStyleDark;
+    if (visDark == 1) return UIUserInterfaceStyleDark;
+    if (visDark == 0 || skinDark == 0) return UIUserInterfaceStyleLight;
+
+    if (baseStyle != UIUserInterfaceStyleUnspecified) return baseStyle;
+    UIUserInterfaceStyle barStyle = bar.traitCollection.userInterfaceStyle;
+    if (barStyle != UIUserInterfaceStyleUnspecified) return barStyle;
     return baseStyle;
+}
+
+UIColor *I27TBSystemTabPreferredSelectedTint(UITabBar *bar, UIUserInterfaceStyle effectiveStyle, UIView * _Nullable selectedControl) {
+    UIColor *fallback = bar.tintColor ?: UIColor.systemBlueColor;
+    if (!I27TBSystemTabIsQQHost() || !bar) return fallback;
+    BOOL isDark = (effectiveStyle == UIUserInterfaceStyleDark) ||
+        (effectiveStyle == UIUserInterfaceStyleUnspecified && bar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    UITraitCollection *traits = [UITraitCollection traitCollectionWithUserInterfaceStyle:
+        (isDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight)];
+
+    if (selectedControl) {
+        id tlObj = I27TBQQCallZeroArgObjectMethod(selectedControl, NSSelectorFromString(@"titleLabel"));
+        if ([tlObj isKindOfClass:UILabel.class]) {
+            UILabel *tl = (UILabel *)tlObj;
+            CGFloat chroma = 0, luma = 0;
+            if (!tl.hidden && tl.alpha > 0.01 && tl.textColor &&
+                I27TBColorRelativeLuminance(tl.textColor, traits, &chroma, &luma)) {
+                BOOL ok = isDark ? ((chroma > 0.18 && luma >= 0.15) || luma >= 0.45) : (luma <= 0.78);
+                if (ok) return [tl.textColor resolvedColorWithTraitCollection:traits];
+            }
+        }
+    }
+
+    CGFloat chroma = 0, luma = 0;
+    if (bar.tintColor && I27TBColorRelativeLuminance(bar.tintColor, traits, &chroma, &luma)) {
+        BOOL ok = isDark ? ((chroma > 0.18 && luma >= 0.15) || luma >= 0.45) : (luma <= 0.78);
+        if (ok) return [bar.tintColor resolvedColorWithTraitCollection:traits];
+    }
+    return isDark ? [UIColor.systemBlueColor resolvedColorWithTraitCollection:traits] : fallback;
+}
+
+UIColor * _Nullable I27TBSystemTabPreferredUnselectedTint(UITabBar *bar, UIUserInterfaceStyle effectiveStyle) {
+    if (!I27TBSystemTabIsQQHost() || !bar) return bar.unselectedItemTintColor;
+    UIColor *raw = bar.unselectedItemTintColor;
+    if (!raw) return nil;
+    BOOL isDark = (effectiveStyle == UIUserInterfaceStyleDark) ||
+        (effectiveStyle == UIUserInterfaceStyleUnspecified && bar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    UITraitCollection *traits = [UITraitCollection traitCollectionWithUserInterfaceStyle:
+        (isDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight)];
+    CGFloat luma = 0;
+    if (!I27TBColorRelativeLuminance(raw, traits, NULL, &luma)) return nil;
+    if (isDark && luma < 0.55) return nil;
+    if (!isDark && luma > 0.55) return nil;
+    return [raw resolvedColorWithTraitCollection:traits];
 }
 
 static char I27TBQQExtraSkinMaskKey;
@@ -3397,6 +3752,32 @@ static void I27TBUserInteraction(UITabBar *bar, SEL cmd, BOOL enabled) {
         [I27TBSystemTabsBridge wakePresentation:bar];
 }
 
+static void (*I27TBOrigTabBarTraitDidChange)(UITabBar *, SEL, UITraitCollection *);
+
+static void I27TBTabBarTraitCollectionDidChange(UITabBar *bar, SEL cmd, UITraitCollection *prev) {
+    if (I27TBSystemTabIsQQHost() && pthread_main_np()) {
+        I27TBQQClearSkinStyleCache(I27TBFindQQSkinTabBar(bar), YES);
+    }
+    if (I27TBOrigTabBarTraitDidChange) I27TBOrigTabBarTraitDidChange(bar, cmd, prev);
+    if (!pthread_main_np() || !I27TBIsEnabled() || I27TBSystemTabIsCapturing() || !I27TBIsBaseBar(bar)) return;
+    BOOL appearanceChanged = NO;
+    if (@available(iOS 13.0, *)) {
+        appearanceChanged = [bar.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:prev];
+    } else {
+        appearanceChanged = (bar.traitCollection.userInterfaceStyle != prev.userInterfaceStyle);
+    }
+    if (appearanceChanged) {
+        if (I27TBSystemTabIsQQHost()) {
+            I27TBSystemTabBumpQQThemeRevision();
+            I27TBScheduleQQThemeFollowUps(bar);
+        }
+        [I27TBSystemTabsBridge update:bar];
+        if ([I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+            I27TBWakeBarForHost(bar, 0.35);
+        }
+    }
+}
+
 static void I27TBInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs) {
     Method method = class_getInstanceMethod(cls, sel);
     if (*original || !method || method_getNumberOfArguments(method) != nargs) return;
@@ -3638,6 +4019,12 @@ static void (*I27TBOrigQQSkinNotifyRefresh)(UIView *, SEL);
 static void (*I27TBOrigQQSkinNotifyTheme)(UIView *, SEL);
 static void (*I27TBOrigQQSkinNotifyHidden)(UIView *, SEL, id);
 static void (*I27TBOrigQQSkinNotifyHiddenPrivate)(UIView *, SEL, id);
+static void (*I27TBOrigQQSkinTraitDidChange)(UIView *, SEL, UITraitCollection *);
+static void (*I27TBOrigQQSkinUpdateTitleColor)(UIView *, SEL, id, BOOL);
+static void (*I27TBOrigQQSkinHandleBgEffect)(UIView *, SEL, BOOL);
+static void (*I27TBOrigQQSkinChangeTabStyle)(UIView *, SEL);
+static void (*I27TBOrigQQSkinUpdateBgNeedChange)(UIView *, SEL, BOOL);
+static void (*I27TBOrigQQToolBarHandleTheme)(UIView *, SEL, id);
 static void (*I27TBOrigQQSkinSetFrame)(UIView *, SEL, CGRect);
 static void (*I27TBOrigQQSkinSetCenter)(UIView *, SEL, CGPoint);
 static void (*I27TBOrigQQSkinSetTransform)(UIView *, SEL, CGAffineTransform);
@@ -3884,11 +4271,35 @@ static void I27TBQQSkinSetAlpha(UIView *skin, SEL cmd, CGFloat alpha) {
     }
 }
 
+static void I27TBScheduleQQThemeFollowUps(UITabBar *bar) {
+    if (!pthread_main_np() || !I27TBSystemTabIsQQHost() || !bar || !I27TBIsEnabled()) return;
+    NSUInteger gen = ++I27TBQQThemeFollowUpGen;
+    __weak UITabBar *weakBar = bar;
+    static const double kDelays[] = {0.05, 0.25, 0.60};
+    for (size_t i = 0; i < sizeof(kDelays) / sizeof(kDelays[0]); ++i) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kDelays[i] * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (gen != I27TBQQThemeFollowUpGen) return;
+            UITabBar *strongBar = weakBar;
+            if (!I27TBIsEnabled() || !strongBar || I27TBSystemTabIsCapturing()) return;
+            I27TBSystemTabBumpQQThemeRevision();
+            [I27TBSystemTabsBridge update:strongBar];
+            if ([I27TBSystemTabsBridge hasPresentedOverlay:strongBar]) {
+                [I27TBSystemTabsBridge wakeTransition:strongBar duration:0.35];
+            }
+        });
+    }
+}
+
 static void I27TBQQSkinRefreshIcon(UIView *skin, SEL cmd, BOOL flag, BOOL fontChange) {
     I27TBOrigQQSkinRefreshIcon(skin, cmd, flag, fontChange);
     if (pthread_main_np() && !I27TBSystemTabIsCapturing()) {
+        I27TBSystemTabBumpQQThemeRevision();
         UITabBar *bar = I27TBFindQQBarForSkin(skin);
-        if (bar) I27TBQQScheduleBarUpdate(bar, NO);
+        if (bar) {
+            [I27TBSystemTabsBridge update:bar];
+            I27TBScheduleQQThemeFollowUps(bar);
+        }
     }
 }
 
@@ -3896,22 +4307,126 @@ static void I27TBQQSkinChangeStyle(UIView *skin, SEL cmd, BOOL isDark, id item) 
     I27TBOrigQQSkinChangeStyle(skin, cmd, isDark, item);
     if (pthread_main_np()) {
         objc_setAssociatedObject(skin, &I27TBQQSkinDarkStyleAssocKey, @(isDark), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        I27TBSystemTabBumpQQThemeRevision();
         if (!I27TBSystemTabIsCapturing()) {
             UITabBar *bar = I27TBFindQQBarForSkin(skin);
-            if (bar) I27TBQQScheduleBarUpdate(bar, YES);
+            if (bar) {
+                [I27TBSystemTabsBridge update:bar];
+                I27TBQQScheduleBarUpdate(bar, YES);
+            }
         }
     }
 }
 
 static void I27TBQQSkinNotifyRefresh(UIView *skin, SEL cmd) {
-    if (cmd == NSSelectorFromString(@"handleThemeChangeNotification")) {
+    BOOL isTheme = (cmd == NSSelectorFromString(@"handleThemeChangeNotification"));
+    if (isTheme && pthread_main_np()) {
+        I27TBQQClearSkinStyleCache(skin, YES);
+    }
+    if (isTheme) {
         if (I27TBOrigQQSkinNotifyTheme) I27TBOrigQQSkinNotifyTheme(skin, cmd);
     } else if (I27TBOrigQQSkinNotifyRefresh) {
         I27TBOrigQQSkinNotifyRefresh(skin, cmd);
     }
     if (pthread_main_np() && !I27TBSystemTabIsCapturing()) {
+        I27TBSystemTabBumpQQThemeRevision();
         UITabBar *bar = I27TBFindQQBarForSkin(skin);
-        if (bar) I27TBQQScheduleBarUpdate(bar, NO);
+        if (bar) {
+            [I27TBSystemTabsBridge update:bar];
+            I27TBScheduleQQThemeFollowUps(bar);
+        }
+    }
+}
+
+static void I27TBQQSkinTraitCollectionDidChange(UIView *skin, SEL cmd, UITraitCollection *prev) {
+    if (pthread_main_np()) {
+        I27TBQQClearSkinStyleCache(skin, YES);
+    }
+    if (I27TBOrigQQSkinTraitDidChange) I27TBOrigQQSkinTraitDidChange(skin, cmd, prev);
+    if (!pthread_main_np() || !I27TBIsEnabled() || I27TBSystemTabIsCapturing()) return;
+    BOOL appearanceChanged = NO;
+    if (@available(iOS 13.0, *)) {
+        appearanceChanged = [skin.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:prev];
+    } else {
+        appearanceChanged = (skin.traitCollection.userInterfaceStyle != prev.userInterfaceStyle);
+    }
+    if (appearanceChanged) {
+        I27TBSystemTabBumpQQThemeRevision();
+        UITabBar *bar = I27TBFindQQBarForSkin(skin);
+        if (bar) {
+            [I27TBSystemTabsBridge update:bar];
+            I27TBScheduleQQThemeFollowUps(bar);
+        }
+    }
+}
+
+static void I27TBQQSkinUpdateTitleColor(UIView *skin, SEL cmd, id button, BOOL isDarkTabBar) {
+    if (I27TBOrigQQSkinUpdateTitleColor) I27TBOrigQQSkinUpdateTitleColor(skin, cmd, button, isDarkTabBar);
+    if (pthread_main_np()) {
+        NSNumber *prev = objc_getAssociatedObject(skin, &I27TBQQSkinTitleDarkAssocKey);
+        objc_setAssociatedObject(skin, &I27TBQQSkinTitleDarkAssocKey, @(isDarkTabBar), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (prev == nil || prev.boolValue != isDarkTabBar) {
+            I27TBSystemTabBumpQQThemeRevision();
+            if (!I27TBSystemTabIsCapturing()) {
+                UITabBar *bar = I27TBFindQQBarForSkin(skin);
+                if (bar) I27TBQQScheduleBarUpdate(bar, YES);
+            }
+        }
+    }
+}
+
+static void I27TBQQSkinHandleBgEffect(UIView *skin, SEL cmd, BOOL isDark) {
+    if (I27TBOrigQQSkinHandleBgEffect) I27TBOrigQQSkinHandleBgEffect(skin, cmd, isDark);
+    if (pthread_main_np()) {
+        NSNumber *prev = objc_getAssociatedObject(skin, &I27TBQQSkinEffectDarkAssocKey);
+        objc_setAssociatedObject(skin, &I27TBQQSkinEffectDarkAssocKey, @(isDark), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (prev == nil || prev.boolValue != isDark) {
+            I27TBSystemTabBumpQQThemeRevision();
+            if (!I27TBSystemTabIsCapturing()) {
+                UITabBar *bar = I27TBFindQQBarForSkin(skin);
+                if (bar) I27TBQQScheduleBarUpdate(bar, YES);
+            }
+        }
+    }
+}
+
+static void I27TBQQSkinChangeTabStyle(UIView *skin, SEL cmd) {
+    if (pthread_main_np()) {
+        I27TBQQClearSkinStyleCache(skin, NO);
+    }
+    if (I27TBOrigQQSkinChangeTabStyle) I27TBOrigQQSkinChangeTabStyle(skin, cmd);
+    if (pthread_main_np() && !I27TBSystemTabIsCapturing()) {
+        I27TBSystemTabBumpQQThemeRevision();
+        UITabBar *bar = I27TBFindQQBarForSkin(skin);
+        if (bar) {
+            [I27TBSystemTabsBridge update:bar];
+            I27TBScheduleQQThemeFollowUps(bar);
+        }
+    }
+}
+
+static void I27TBQQSkinUpdateBgNeedChange(UIView *skin, SEL cmd, BOOL need) {
+    if (I27TBOrigQQSkinUpdateBgNeedChange) I27TBOrigQQSkinUpdateBgNeedChange(skin, cmd, need);
+    if (need && pthread_main_np() && !I27TBSystemTabIsCapturing()) {
+        I27TBSystemTabBumpQQThemeRevision();
+        UITabBar *bar = I27TBFindQQBarForSkin(skin);
+        if (bar) I27TBQQScheduleBarUpdate(bar, YES);
+    }
+}
+
+static void I27TBQQToolBarHandleThemeChanged(UIView *root, SEL cmd, id note) {
+    UITabBar *preBar = pthread_main_np() ? I27TBFindQQBarForView(root) : nil;
+    if (preBar) {
+        I27TBQQClearSkinStyleCache(I27TBFindQQSkinTabBar(preBar), YES);
+    }
+    if (I27TBOrigQQToolBarHandleTheme) I27TBOrigQQToolBarHandleTheme(root, cmd, note);
+    if (pthread_main_np() && !I27TBSystemTabIsCapturing()) {
+        I27TBSystemTabBumpQQThemeRevision();
+        UITabBar *bar = preBar ?: I27TBFindQQBarForView(root);
+        if (bar) {
+            [I27TBSystemTabsBridge update:bar];
+            I27TBScheduleQQThemeFollowUps(bar);
+        }
     }
 }
 
@@ -4386,10 +4901,38 @@ static void I27TBInstallQQHooks(void) {
         if (hidNoti) I27TBInstall(skinCls, hidNoti, (IMP)I27TBQQSkinNotifyHidden, (IMP *)&I27TBOrigQQSkinNotifyHidden, 3);
         SEL hidPriv = NSSelectorFromString(@"p_handleQQTabBarControllerHidden:");
         if (hidPriv) I27TBInstall(skinCls, hidPriv, (IMP)I27TBQQSkinNotifyHidden, (IMP *)&I27TBOrigQQSkinNotifyHiddenPrivate, 3);
+        I27TBInstall(skinCls, @selector(traitCollectionDidChange:), (IMP)I27TBQQSkinTraitCollectionDidChange, (IMP *)&I27TBOrigQQSkinTraitDidChange, 3);
+        SEL titleColSel = NSSelectorFromString(@"updateTitleColorWithButton:isDarkTabBar:");
+        if (titleColSel && !I27TBOrigQQSkinUpdateTitleColor) {
+            Method m = class_getInstanceMethod(skinCls, titleColSel);
+            if (m && method_getNumberOfArguments(m) == 4) {
+                char ret[8] = {0}, a0[16] = {0}, a1[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                method_getArgumentType(m, 3, a1, sizeof(a1));
+                if (ret[0] == 'v' && a0[0] == '@' && strcmp(a1, @encode(BOOL)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)I27TBQQSkinUpdateTitleColor) {
+                        I27TBOrigQQSkinUpdateTitleColor = (void (*)(UIView *, SEL, id, BOOL))orig;
+                        if (!class_addMethod(skinCls, titleColSel, (IMP)I27TBQQSkinUpdateTitleColor, method_getTypeEncoding(m))) {
+                            I27TBOrigQQSkinUpdateTitleColor = (void (*)(UIView *, SEL, id, BOOL))method_setImplementation(m, (IMP)I27TBQQSkinUpdateTitleColor);
+                        }
+                    }
+                }
+            }
+        }
+        SEL bgEffSel = NSSelectorFromString(@"handleBgEffectViewWhileChangeTabStyle:");
+        if (bgEffSel) I27TBInstallArg(skinCls, bgEffSel, (IMP)I27TBQQSkinHandleBgEffect, (IMP *)&I27TBOrigQQSkinHandleBgEffect, @encode(BOOL));
+        SEL chStyleSel = NSSelectorFromString(@"changeTabStyle");
+        if (chStyleSel) I27TBInstall(skinCls, chStyleSel, (IMP)I27TBQQSkinChangeTabStyle, (IMP *)&I27TBOrigQQSkinChangeTabStyle, 2);
+        SEL updBgSel = NSSelectorFromString(@"updateBackgroundViewNeedChangeStyle:");
+        if (updBgSel) I27TBInstallArg(skinCls, updBgSel, (IMP)I27TBQQSkinUpdateBgNeedChange, (IMP *)&I27TBOrigQQSkinUpdateBgNeedChange, @encode(BOOL));
     }
 
     Class rootCls = I27TBQQToolBarRootViewClass();
     if (rootCls) {
+        SEL themeChangedSel = NSSelectorFromString(@"handleQQThemeChangedNotification:");
+        if (themeChangedSel) I27TBInstall(rootCls, themeChangedSel, (IMP)I27TBQQToolBarHandleThemeChanged, (IMP *)&I27TBOrigQQToolBarHandleTheme, 3);
         SEL u1 = NSSelectorFromString(@"displayWithUnreadCount:");
         if (u1) I27TBInstallArg(rootCls, u1, (IMP)I27TBQQRootDisplayUnread, (IMP *)&I27TBOrigQQRootDisplayUnread, @encode(NSUInteger));
         SEL u2 = NSSelectorFromString(@"displayWithUnreadCount:traceInfo:");
@@ -4992,10 +5535,9 @@ static NSArray *I27TBSearchCircleEdgeImages(CGSize size, CGFloat scale, BOOL isD
         activeIcon = [UIImage systemImageNamed:@"magnifyingglass" withConfiguration:symCfg];
     }
     UIColor *resolvedSelected = _selectedTint ?: UIColor.systemBlueColor;
-    if (!dark) {
-        resolvedSelected = [resolvedSelected resolvedColorWithTraitCollection:
-            [UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleLight]];
-    }
+    UIUserInterfaceStyle targetStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    resolvedSelected = [resolvedSelected resolvedColorWithTraitCollection:
+        [UITraitCollection traitCollectionWithUserInterfaceStyle:targetStyle]];
     UIColor *resolvedUnselected = dark
         ? [UIColor colorWithWhite:1.0 alpha:0.92]
         : [UIColor colorWithWhite:0.0 alpha:0.86];
@@ -5501,6 +6043,7 @@ static void I27TBInstallAll(void) {
     I27TBInstallArg(cls, @selector(setAlpha:), (IMP)I27TBAlpha, (IMP *)&I27TBOrigAlpha, @encode(CGFloat));
     I27TBInstallArg(cls, @selector(setTransform:), (IMP)I27TBTransform, (IMP *)&I27TBOrigTransform, @encode(CGAffineTransform));
     I27TBInstallArg(cls, @selector(setUserInteractionEnabled:), (IMP)I27TBUserInteraction, (IMP *)&I27TBOrigUserInteraction, @encode(BOOL));
+    I27TBInstall(cls, @selector(traitCollectionDidChange:), (IMP)I27TBTabBarTraitCollectionDidChange, (IMP *)&I27TBOrigTabBarTraitDidChange, 3);
     I27TBInstallSnapshotHooks(cls);
     I27TBInstallLayerHooks();
     I27TBInstallPortalHooks();

@@ -134,4 +134,20 @@ check(all(tok in bridge for tok in [
     "NGSystemTabAttachDouyinSameTabTap", "isDouyinPlusAction",
     "NGSystemTabStyleDouyinGlass", "NGSystemTabRegisterDouyinBar",
 ]), "Douyin 54pt height B, standalone + circle button, dark glass styling and bar registration bridge logic present in Bridge.swift")
+check(all(tok in host for tok in [
+    "NGSystemTabQQThemeRevision", "NGSystemTabBumpQQThemeRevision",
+    "NGSystemTabHostThemeNotificationNames", "NGSystemTabPreferredSelectedTint",
+    "NGSystemTabPreferredUnselectedTint", "NGQQQueryManagersDarkState",
+    "NGQQInspectVisualDarkState", "NGQQClearSkinStyleCache",
+    "NGTabBarTraitCollectionDidChange", "NGQQSkinTraitCollectionDidChange",
+    "NGQQSkinUpdateTitleColor", "NGQQSkinHandleBgEffect",
+    "NGQQSkinChangeTabStyle", "NGQQSkinUpdateBgNeedChange",
+    "NGQQToolBarHandleThemeChanged", "QQThemeManager", "QUIThemeManager",
+]), "QQ multi-source dark/light mode detection, theme hooks, and tint calibration present in Host.m")
+check(all(tok in bridge for tok in [
+    "ngEffectiveIsDark", "NGSystemTabQQThemeRevision",
+    "NGSystemTabBumpQQThemeRevision", "hostThemeNotifications",
+    "NGSystemTabHostThemeNotificationNames", "NGSystemTabPreferredSelectedTint",
+    "NGSystemTabPreferredUnselectedTint",
+]), "QQ dark/light mode sync, revision tracking, notification subscription, and tint calibration present in Bridge.swift")
 print("\n%d source checks passed. No linking/build/injection/runtime execution performed." % checks)

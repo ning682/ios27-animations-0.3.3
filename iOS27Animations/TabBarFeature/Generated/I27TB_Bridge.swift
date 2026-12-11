@@ -69,6 +69,12 @@ private struct I27TBTabBarAdaptiveLayout {
     }
 }
 
+@MainActor private func I27TBngEffectiveIsDark(for bar: UITabBar) -> Bool {
+    let resolved = I27TBSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
+    if resolved != .unspecified { return resolved == .dark }
+    return bar.traitCollection.userInterfaceStyle == .dark
+}
+
 private struct I27TBTabData: Equatable {
     let identity: ObjectIdentifier
     let title: String?
@@ -83,7 +89,7 @@ private struct I27TBTabData: Equatable {
 
     @MainActor init(_ item: UITabBarItem, _ control: UIView, in bar: UITabBar, index: Int, count: Int, selected: Bool, previous: I27TBTabData?) {
         identity = ObjectIdentifier(item)
-        let dark = bar.traitCollection.userInterfaceStyle == .dark
+        let dark = I27TBngEffectiveIsDark(for: bar)
         isDark = dark
         let prev = previous?.isDark == dark ? previous : nil
         // Keep only metadata from this exact item if UIKit is rebuilding its button.
@@ -197,6 +203,7 @@ private struct I27TBTabData: Equatable {
     private var lastPeriodicTint: UIColor?
     private var lastPeriodicUnselectedTint: UIColor?
     private var lastPeriodicDark = false
+    private var lastPeriodicQQThemeRevision: UInt = 0
     private var lastPeriodicItemSnapshot: [(id: ObjectIdentifier, title: String?, badge: String?, badgeColor: UIColor?, accessibility: String?, enabled: Bool, image: ObjectIdentifier?, selectedImage: ObjectIdentifier?)] = []
 
     init(_ bar: UITabBar) {
@@ -871,7 +878,8 @@ private struct I27TBTabData: Equatable {
         lastPeriodicSelected = bar.selectedItem.map(ObjectIdentifier.init)
         lastPeriodicTint = bar.tintColor
         lastPeriodicUnselectedTint = bar.unselectedItemTintColor
-        lastPeriodicDark = bar.traitCollection.userInterfaceStyle == .dark
+        lastPeriodicDark = I27TBngEffectiveIsDark(for: bar)
+        lastPeriodicQQThemeRevision = I27TBSystemTabQQThemeRevision()
         if I27TBSystemTabIsDouyinBar(bar) {
             let buttons = I27TBSystemTabControls(bar, 0) ?? []
             let selIdx = I27TBSystemTabSelectedIndex(bar, buttons)
@@ -957,7 +965,8 @@ private struct I27TBTabData: Equatable {
            bar.isCustomizing != lastPeriodicCustomizing ||
            bar.isUserInteractionEnabled != lastPeriodicUserInteraction { return true }
         if bar.tintColor !== lastPeriodicTint || bar.unselectedItemTintColor !== lastPeriodicUnselectedTint { return true }
-        if (bar.traitCollection.userInterfaceStyle == .dark) != lastPeriodicDark { return true }
+        if I27TBngEffectiveIsDark(for: bar) != lastPeriodicDark { return true }
+        if I27TBSystemTabQQThemeRevision() != lastPeriodicQQThemeRevision { return true }
         if glass.overrideUserInterfaceStyle != I27TBSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle) { return true }
         if glass.effectiveUserInterfaceLayoutDirection != bar.effectiveUserInterfaceLayoutDirection { return true }
         if I27TBSystemTabIsDouyinBar(bar) {
@@ -1324,16 +1333,25 @@ private struct I27TBTabData: Equatable {
         }
         syncAppearance(from: bar)
         let effectiveStyle = I27TBSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
-        let isDark = effectiveStyle == .dark || (effectiveStyle == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
+        let isDark = I27TBngEffectiveIsDark(for: bar)
+        let selectedControl: UIView? = {
+            guard I27TBSystemTabIsQQHost(), let controls = I27TBSystemTabControls(bar, bar.items?.count ?? 0),
+                  index >= 0, index < controls.count else { return nil }
+            return controls[index]
+        }()
         let selectedTint: UIColor
         let unselected: UIColor
         if isDouyin {
             selectedTint = I27TBSystemTabDouyinTintColor(true, isDark)
             unselected = I27TBSystemTabDouyinTintColor(false, isDark)
+        } else if I27TBngIsWeChatHost {
+            selectedTint = bar.traitCollection.userInterfaceStyle == .dark ? .white : .black
+            unselected = bar.unselectedItemTintColor ?? I27TBTheseusTabBar.nativeUnselectedTint
+        } else if I27TBSystemTabIsQQHost() {
+            selectedTint = I27TBSystemTabPreferredSelectedTint(bar, effectiveStyle, selectedControl)
+            unselected = I27TBSystemTabPreferredUnselectedTint(bar, effectiveStyle) ?? I27TBTheseusTabBar.nativeUnselectedTint
         } else {
-            selectedTint = I27TBngIsWeChatHost
-                ? (bar.traitCollection.userInterfaceStyle == .dark ? .white : .black)
-                : bar.tintColor
+            selectedTint = bar.tintColor
             unselected = bar.unselectedItemTintColor ?? I27TBTheseusTabBar.nativeUnselectedTint
         }
         if glass.selectedTintColor != selectedTint { glass.selectedTintColor = selectedTint }
@@ -1557,34 +1575,41 @@ private struct I27TBTabData: Equatable {
     private static let states = NSMapTable<UITabBar, I27TBSystemTabsState>.weakToStrongObjects()
     private static let observed = NSHashTable<UITabBar>.weakObjects()
     private static var refreshGeneration: UInt64 = 0
-    private static let lifecycle: [NSObjectProtocol] = [UIApplication.didBecomeActiveNotification,
-        UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataDidBecomeAvailableNotification,
-        UIAccessibility.voiceOverStatusDidChangeNotification,
-        UIAccessibility.reduceTransparencyStatusDidChangeNotification].map { name in
-        NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
-            let isBackground = note.name == UIApplication.didEnterBackgroundNotification
-            let isForeground = note.name == UIApplication.didBecomeActiveNotification
-                || note.name == UIApplication.protectedDataDidBecomeAvailableNotification
-            MainActor.assumeIsolated {
-                let generation = refreshGeneration
-                DispatchQueue.main.async {
-                    guard generation == refreshGeneration else { return }
-                    guard I27TBIsEnabled() else { return }
-                    guard !I27TBSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
-                    if isBackground {
-                        let owned = states.objectEnumerator()?.allObjects as? [I27TBSystemTabsState] ?? []
-                        for state in owned { state.pauseForBackground() }
-                        return
+    private static let hostThemeNotifications: [Notification.Name] = I27TBSystemTabHostThemeNotificationNames().map(Notification.Name.init)
+    private static let lifecycle: [NSObjectProtocol] = {
+        let hostThemeSet = Set(hostThemeNotifications)
+        let names = [UIApplication.didBecomeActiveNotification,
+            UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataDidBecomeAvailableNotification,
+            UIAccessibility.voiceOverStatusDidChangeNotification,
+            UIAccessibility.reduceTransparencyStatusDidChangeNotification] + Array(hostThemeSet)
+        return names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
+                let isBackground = note.name == UIApplication.didEnterBackgroundNotification
+                let isForeground = note.name == UIApplication.didBecomeActiveNotification
+                    || note.name == UIApplication.protectedDataDidBecomeAvailableNotification
+                let isHostTheme = hostThemeSet.contains(note.name)
+                MainActor.assumeIsolated {
+                    let generation = refreshGeneration
+                    if isHostTheme { I27TBSystemTabBumpQQThemeRevision() }
+                    DispatchQueue.main.async {
+                        guard generation == refreshGeneration else { return }
+                        guard I27TBIsEnabled() else { return }
+                        guard !I27TBSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
+                        if isBackground {
+                            let owned = states.objectEnumerator()?.allObjects as? [I27TBSystemTabsState] ?? []
+                            for state in owned { state.pauseForBackground() }
+                            return
+                        }
+                        if isForeground {
+                            let owned = states.objectEnumerator()?.allObjects as? [I27TBSystemTabsState] ?? []
+                            for state in owned { state.resumeFromBackground() }
+                        }
+                        for bar in observed.allObjects.prefix(128) { update(bar) }
                     }
-                    if isForeground {
-                        let owned = states.objectEnumerator()?.allObjects as? [I27TBSystemTabsState] ?? []
-                        for state in owned { state.resumeFromBackground() }
-                    }
-                    for bar in observed.allObjects.prefix(128) { update(bar) }
                 }
             }
         }
-    }
+    }()
 
     @objc(wakePresentation:) static func wakePresentation(_ bar: UITabBar) {
         guard Thread.isMainThread, I27TBIsEnabled(), !I27TBSystemTabIsCapturing() else { return }
