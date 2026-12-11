@@ -25,6 +25,9 @@ final class BarFixture {
 
 func resetAll() {
     testEnabled = true; testStandaloneSearch = false; testAdaptiveWidth = false
+    testDouyinHost = false; testDouyinBar = false; testDouyinPlusView = nil
+    testDouyinPlusActivations = 0; testDouyinSameTabAttached = 0
+    qqEffectiveStyleOverride = nil
     testCapturing = false; testDeferred = 0; testNotes.removeAll()
     UIApplication.shared.applicationState = .active
     UIApplication.shared.connectedScenes = []
@@ -292,8 +295,11 @@ do {
     testDouyinSameTabAttached = 0
     testStandaloneSearch = false
     testAdaptiveWidth = false
-    qqEffectiveStyleOverride = .dark
-    let f = makeFixture()
+    qqEffectiveStyleOverride = Style.dark
+    let f = BarFixture()
+    f.win.bounds = CGRect(x: 0, y: 0, width: 393, height: 852)
+    f.bar.frame = CGRect(x: 0, y: 769, width: 393, height: 83)
+    f.bar.bounds = CGRect(x: 0, y: 0, width: 393, height: 83)
     f.bar.items = nil
     f.bar.selectedItem = nil
     let labels = ["首页", "朋友", "消息", "我"]
@@ -317,7 +323,7 @@ do {
             "douyin uses Height B (54pt slim capsule)")
     require(abs(glass.frame.width - 301) < 1.0 && abs(plusBtn.frame.width - 54) < 0.5 && abs(plusBtn.frame.height - 54) < 0.5,
             "douyin 393pt screen splits into 301pt main capsule + 10pt gap + 54x54 plus circle button")
-    require(glass.overrideUserInterfaceStyle == .dark && plusBtn.configuredDark && plusBtn.configuredAccessibility == "拍摄",
+    require(glass.overrideUserInterfaceStyle == Style.dark && plusBtn.configuredDark && plusBtn.configuredAccessibility == "拍摄",
             "douyin video feed defaults to dark glass style on both main capsule and + button")
     require(testDouyinSameTabAttached == 1, "douyin same-tab tap handler attached once")
 
@@ -327,10 +333,11 @@ do {
             "tapping douyin + button triggers camera action without altering main selectedIndex")
 
     // Switch to light inbox tab ("消息") -> style updates to light and selection advances.
-    qqEffectiveStyleOverride = .light
-    _ = glass.ngActivateNative?(2)
+    qqEffectiveStyleOverride = Style.light
+    require(glass.ngActivateNative?(2) == 2, "douyin tab 2 activation returns index 2")
+    drain(0.01)
     SystemTabsBridge.update(f.bar)
-    require(glass.selectedIndex == 2 && glass.overrideUserInterfaceStyle == .light && !plusBtn.configuredDark,
+    require(glass.selectedIndex == 2 && glass.overrideUserInterfaceStyle == Style.light && !plusBtn.configuredDark,
             "switching to light inbox tab updates Douyin glass and + button to light style")
 
     // Hide + button (e.g. DYYYHidePlusButton) with adaptive width ON -> tears down + button and narrows 4-tab capsule.
@@ -340,11 +347,6 @@ do {
     require(SystemTabsBridge.searchOverlayViewForBar(f.bar) == nil &&
             abs(glass.frame.width - 314) < 1.0 && abs(glass.frame.height - 54) < 0.5,
             "hiding douyin + button removes standalone circle and keeps 54pt adaptive centered capsule")
-
-    testDouyinHost = false
-    testDouyinBar = false
-    testDouyinPlusView = nil
-    qqEffectiveStyleOverride = nil
 }
 
 resetAll()
