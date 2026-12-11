@@ -1047,6 +1047,12 @@ private struct TabData: Equatable {
         CATransaction.commit()
         NGSystemTabWatchBarLayer(bar, nativeMask)
         NGSystemTabSyncSecondaryMask(bar, true)
+        if NGSystemTabIsDouyinBar(bar) {
+            NGSystemTabRegisterDouyinBar(bar)
+            let eff = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
+            let dark = eff == .dark || (eff == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
+            NGSystemTabStyleDouyinGlass(glass, dark)
+        }
         glass.isUserInteractionEnabled = true
         glass.accessibilityElementsHidden = false
     }
@@ -1057,6 +1063,10 @@ private struct TabData: Equatable {
         let style = bar.overrideUserInterfaceStyle
         let resolved = NGSystemTabEffectiveStyle(bar, style)
         if glass.overrideUserInterfaceStyle != resolved { glass.overrideUserInterfaceStyle = resolved }
+        if NGSystemTabIsDouyinBar(bar) {
+            let dark = resolved == .dark || (resolved == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
+            NGSystemTabStyleDouyinGlass(glass, dark)
+        }
     }
 
     func preserveReplacement(_ bar: UITabBar) {
@@ -1263,6 +1273,9 @@ private struct TabData: Equatable {
         if let bar = native {
             NGSystemTabUnwatchBarLayer(bar)
             NGSystemTabSyncSecondaryMask(bar, false)
+            if NGSystemTabIsDouyinBar(bar) {
+                NGSystemTabRegisterDouyinBar(nil)
+            }
             if bar.layer.mask === nativeMask {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
@@ -1288,6 +1301,7 @@ private struct TabData: Equatable {
         lastStandaloneSearchSetting = I27TBStandaloneSearchEnabled()
         lastAdaptiveWidthSetting = I27TBAdaptiveWidthEnabled()
         let isDouyin = NGSystemTabIsDouyinBar(bar)
+        if isDouyin { NGSystemTabRegisterDouyinBar(bar) }
         let targetHeight = isDouyin ? NGTabBarAdaptiveLayout.douyinBarHeight : NGTabBarAdaptiveLayout.barHeight
         if glass.barHeight != targetHeight { glass.barHeight = targetHeight }
         if glass.superview == nil || glass.superview === bar.superview {

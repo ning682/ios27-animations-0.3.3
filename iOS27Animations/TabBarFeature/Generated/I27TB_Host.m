@@ -1,4 +1,5 @@
 #import "I27TB_Host.h"
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <objc/runtime.h>
 #import <dispatch/dispatch.h>
 #import <dlfcn.h>
@@ -153,9 +154,13 @@ static void I27TBInstallQQHooks(void);
 static Class I27TBDouyinTabBarClass(void);
 static Class I27TBDouyinGeneralButtonClass(void);
 static Class I27TBDouyinPlusButtonClass(void);
+static Class I27TBDouyinPlusInnerButtonClass(void);
 static Class I27TBDouyinTextViewClass(void);
 static Class I27TBDouyinBadgeContainerClass(void);
 static Class I27TBDouyinDUXBadgeClass(void);
+static BOOL I27TBDouyinViewIsBackgroundChrome(UIView *view);
+static BOOL I27TBDouyinViewIsPlusCandidate(UIView *view);
+static BOOL I27TBDouyinViewHasInteractiveAction(UIView *view);
 static UITabBar *I27TBFindDouyinBarForView(UIView *view);
 static NSArray<UIView *> *I27TBDouyinTabControls(UITabBar *bar);
 static NSInteger I27TBDouyinButtonStatus(UIView *control);
@@ -163,8 +168,13 @@ static NSString *I27TBDouyinButtonTitle(UIView *control, NSString *badgeValue);
 static NSString *I27TBDouyinBadgeValue(UIView *control);
 static UIUserInterfaceStyle I27TBDouyinEffectiveStyle(UITabBar *bar, UIUserInterfaceStyle baseStyle);
 static BOOL I27TBColorLuminance(UIColor *color, CGFloat *outLuminance);
+static UIControlEvents I27TBDouyinActivationEvents(UIControl *control);
 static BOOL I27TBInvokeTapGestureTargets(UIView *root);
 static BOOL I27TBDouyinActivateControl(UITabBar *bar, UIView *control, NSInteger index);
+static void I27TBDouyinAttachTouchShield(UIView *view);
+static BOOL I27TBDouyinViewIsAboveBar(UIView *candidate, UITabBar *bar, UIView *overlay, UIView *searchOverlay);
+static UIView *I27TBDouyinWindowHit(UIWindow *window, SEL cmd, CGPoint pt, UIEvent *event);
+static void I27TBDouyinLogTreeOnce(UITabBar *bar, NSArray<UIView *> *controls, UIView *plus);
 static void I27TBDouyinScheduleBarUpdate(UITabBar *bar);
 static UIView *I27TBDouyinBarHit(UITabBar *bar, SEL cmd, CGPoint pt, UIEvent *event);
 static void I27TBDouyinBarLayout(UITabBar *bar, SEL cmd);
@@ -311,6 +321,13 @@ static Class I27TBDouyinPlusButtonClass(void) {
     return cached;
 }
 
+static Class I27TBDouyinPlusInnerButtonClass(void) {
+    static Class cached;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cached = NSClassFromString(@"AWENormalModeTabBarGeneralPlusInnerButton"); });
+    return cached;
+}
+
 static Class I27TBDouyinTextViewClass(void) {
     static Class cached;
     static dispatch_once_t once;
@@ -330,6 +347,76 @@ static Class I27TBDouyinDUXBadgeClass(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{ cached = NSClassFromString(@"DUXBadge"); });
     return cached;
+}
+
+static BOOL I27TBDouyinViewIsBackgroundChrome(UIView *view) {
+    if (!view) return NO;
+    const char *cname = class_getName([view class]);
+    if (!cname) return NO;
+    return strstr(cname, "_UIBarBackground") != NULL ||
+           strstr(cname, "TabBarSkin") != NULL ||
+           strstr(cname, "TabBarBlur") != NULL ||
+           strstr(cname, "Theseus") != NULL ||
+           strstr(cname, "NGSystemTabSearchButton") != NULL;
+}
+
+static BOOL I27TBDouyinViewIsPlusCandidate(UIView *view) {
+    if (!view) return NO;
+    Class plusCls = I27TBDouyinPlusButtonClass();
+    if (plusCls && [view isKindOfClass:plusCls]) return YES;
+    Class innerCls = I27TBDouyinPlusInnerButtonClass();
+    if (innerCls && [view isKindOfClass:innerCls]) return YES;
+    const char *cname = class_getName([view class]);
+    if (cname && strcasestr(cname, "tabbar") != NULL && strcasestr(cname, "plus") != NULL) {
+        return YES;
+    }
+    if (![view isKindOfClass:UILabel.class] && ![view isKindOfClass:UIImageView.class]) {
+        NSString *a11y = [view.accessibilityLabel stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (a11y.length > 0 && a11y.length <= 8) {
+            if ([a11y isEqualToString:@"拍摄"] || [a11y isEqualToString:@"发布"] ||
+                [a11y isEqualToString:@"创作"] || [a11y isEqualToString:@"加号"] ||
+                [a11y containsString:@"拍摄"] || [a11y containsString:@"发布"]) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static BOOL I27TBDouyinViewHasInteractiveAction(UIView *view) {
+    if (!view) return NO;
+    if (view.userInteractionEnabled) {
+        if ([view isKindOfClass:UIControl.class] && ((UIControl *)view).enabled) return YES;
+        for (UIGestureRecognizer *gr in view.gestureRecognizers) {
+            if (gr.enabled && [gr isKindOfClass:UITapGestureRecognizer.class]) return YES;
+        }
+    }
+    NSMutableArray<UIView *> *q = [view.subviews mutableCopy];
+    for (NSUInteger i = 0; i < q.count && i < 32; ++i) {
+        UIView *sub = q[i];
+        if (sub.hidden || sub.alpha <= 0.01) continue;
+        if (sub.userInteractionEnabled) {
+            if ([sub isKindOfClass:UIControl.class] && ((UIControl *)sub).enabled) return YES;
+            for (UIGestureRecognizer *gr in sub.gestureRecognizers) {
+                if (gr.enabled && [gr isKindOfClass:UITapGestureRecognizer.class]) return YES;
+            }
+        }
+        if (q.count + sub.subviews.count <= 32) [q addObjectsFromArray:sub.subviews];
+    }
+    return view.userInteractionEnabled;
+}
+
+static __weak UITabBar *I27TBDouyinActiveBar;
+
+void I27TBSystemTabRegisterDouyinBar(UITabBar * _Nullable bar) {
+    if (!NSThread.isMainThread) return;
+    if (!bar) {
+        I27TBDouyinActiveBar = nil;
+        return;
+    }
+    if (I27TBSystemTabIsDouyinBar(bar)) {
+        I27TBDouyinActiveBar = bar;
+    }
 }
 
 BOOL I27TBSystemTabIsDouyinHost(void) {
@@ -360,51 +447,100 @@ static UITabBar *I27TBFindDouyinBarForView(UIView *view) {
     return nil;
 }
 
+static void I27TBDouyinLogTreeOnce(UITabBar *bar, NSArray<UIView *> *controls, UIView *plus) {
+    static BOOL gLogged = NO;
+    if (gLogged || !bar) return;
+    gLogged = YES;
+    UIView *parent = bar.superview;
+    NSUInteger barIdx = parent ? [parent.subviews indexOfObjectIdenticalTo:bar] : NSNotFound;
+    NSUInteger sibCount = parent ? parent.subviews.count : 0;
+    NSString *superName = parent ? NSStringFromClass(object_getClass(parent)) : @"nil";
+    NSString *plusName = plus ? NSStringFromClass(object_getClass(plus)) : @"none";
+    NSMutableArray<NSString *> *subNames = [NSMutableArray array];
+    for (UIView *sub in bar.subviews) {
+        if (sub.hidden || sub.alpha <= 0.01) continue;
+        NSString *cn = NSStringFromClass(object_getClass(sub));
+        if (cn.length > 0 && subNames.count < 8) [subNames addObject:cn];
+    }
+    NSString *note = [NSString stringWithFormat:@"douyin-tree:tabs=%lu,plus=%d,plusCls=%@,super=%@,barIdx=%lu/%lu,subs=%@",
+                      (unsigned long)controls.count, plus != nil ? 1 : 0, plusName, superName,
+                      (unsigned long)(barIdx == NSNotFound ? 999 : barIdx), (unsigned long)sibCount,
+                      [subNames componentsJoinedByString:@"|"]];
+    I27TBSystemTabNote(note, bar);
+}
+
 static NSArray<UIView *> *I27TBDouyinTabControls(UITabBar *bar) {
     if (!I27TBSystemTabIsDouyinBar(bar) || !bar.window) return nil;
     Class btnCls = I27TBDouyinGeneralButtonClass();
-    Class plusCls = I27TBDouyinPlusButtonClass();
     Class sysBtnCls = I27TBTabBarButtonClass();
     if (!btnCls) return nil;
     NSMutableArray<UIView *> *controls = [NSMutableArray arrayWithCapacity:5];
     NSMutableArray<UIView *> *queue = [bar.subviews mutableCopy];
-    for (NSUInteger i = 0; i < queue.count && i < 64; ++i) {
+    for (NSUInteger i = 0; i < queue.count && i < 192; ++i) {
         UIView *sub = queue[i];
         if (sub.hidden || sub.alpha <= 0.01) continue;
+        if (I27TBDouyinViewIsBackgroundChrome(sub) || (sysBtnCls && [sub isKindOfClass:sysBtnCls])) {
+            continue;
+        }
+        // Check plus candidate BEFORE general button class so a plus subclass is never misread as a tab.
+        if (I27TBDouyinViewIsPlusCandidate(sub)) {
+            continue;
+        }
         if ([sub isKindOfClass:btnCls]) {
             if (!CGRectIsEmpty(sub.bounds)) [controls addObject:sub];
             continue;
         }
-        if ((plusCls && [sub isKindOfClass:plusCls]) || (sysBtnCls && [sub isKindOfClass:sysBtnCls])) {
-            continue;
-        }
-        if (queue.count + sub.subviews.count <= 64) {
+        if (queue.count + sub.subviews.count <= 192) {
             [queue addObjectsFromArray:sub.subviews];
         }
     }
     if (controls.count < 2 || controls.count > 5) return nil;
-    return I27TBValidatedControls(bar, controls, controls.count);
+    NSArray<UIView *> *validated = I27TBValidatedControls(bar, controls, controls.count);
+    if (validated) {
+        I27TBDouyinLogTreeOnce(bar, validated, I27TBSystemTabDouyinPlusButton(bar));
+    }
+    return validated;
 }
 
 UIView *I27TBSystemTabDouyinPlusButton(UITabBar *bar) {
     if (!I27TBSystemTabIsDouyinBar(bar) || !bar.window) return nil;
-    Class plusCls = I27TBDouyinPlusButtonClass();
     Class btnCls = I27TBDouyinGeneralButtonClass();
     Class sysBtnCls = I27TBTabBarButtonClass();
-    if (!plusCls) return nil;
+    // 1. Search inside AWENormalModeTabBar (skipping background/skin/blur chrome).
     NSMutableArray<UIView *> *queue = [bar.subviews mutableCopy];
-    for (NSUInteger i = 0; i < queue.count && i < 64; ++i) {
+    for (NSUInteger i = 0; i < queue.count && i < 192; ++i) {
         UIView *sub = queue[i];
         if (sub.hidden || sub.alpha <= 0.01) continue;
-        if ([sub isKindOfClass:plusCls]) {
-            if (sub.userInteractionEnabled && !CGRectIsEmpty(sub.bounds)) return sub;
-            return nil;
-        }
-        if ((btnCls && [sub isKindOfClass:btnCls]) || (sysBtnCls && [sub isKindOfClass:sysBtnCls])) {
+        if (I27TBDouyinViewIsBackgroundChrome(sub) || (sysBtnCls && [sub isKindOfClass:sysBtnCls])) {
             continue;
         }
-        if (queue.count + sub.subviews.count <= 64) {
+        if (I27TBDouyinViewIsPlusCandidate(sub)) {
+            if (!CGRectIsEmpty(sub.bounds) && I27TBDouyinViewHasInteractiveAction(sub)) {
+                return sub;
+            }
+            if (queue.count + sub.subviews.count <= 192) {
+                [queue addObjectsFromArray:sub.subviews];
+            }
+            continue;
+        }
+        if (btnCls && [sub isKindOfClass:btnCls]) {
+            continue;
+        }
+        if (queue.count + sub.subviews.count <= 192) {
             [queue addObjectsFromArray:sub.subviews];
+        }
+    }
+    // 2. Fallback: sibling of bar inside bar.superview overlapping the bottom bar band.
+    UIView *parent = bar.superview;
+    if (parent) {
+        CGRect barBand = CGRectInset(bar.frame, -8.0, -24.0);
+        for (UIView *sib in parent.subviews) {
+            if (sib == bar || sib.hidden || sib.alpha <= 0.01) continue;
+            if (I27TBDouyinViewIsBackgroundChrome(sib)) continue;
+            if (!CGRectIntersectsRect(barBand, sib.frame)) continue;
+            if (I27TBDouyinViewIsPlusCandidate(sib) && !CGRectIsEmpty(sib.bounds) && I27TBDouyinViewHasInteractiveAction(sib)) {
+                return sib;
+            }
         }
     }
     return nil;
@@ -667,9 +803,83 @@ UIImage *I27TBSystemTabDouyinPlusIcon(UITabBar *bar) {
 
 UIColor *I27TBSystemTabDouyinTintColor(BOOL selected, BOOL dark) {
     if (dark) {
-        return selected ? UIColor.whiteColor : [UIColor colorWithWhite:1.0 alpha:0.58];
+        return selected ? UIColor.whiteColor : [UIColor colorWithWhite:1.0 alpha:0.62];
     }
     return selected ? UIColor.blackColor : [UIColor colorWithWhite:0.0 alpha:0.54];
+}
+
+static char I27TBDouyinPlatterModeKey;
+
+void I27TBSystemTabStyleDouyinGlass(UIView *glass, BOOL dark) {
+    if (!glass || !I27TBSystemTabIsDouyinHost()) return;
+    BOOL reduce = UIAccessibilityIsReduceTransparencyEnabled();
+    NSNumber *targetMode = @(dark ? (reduce ? 3 : 2) : (reduce ? 1 : 0));
+
+    UIVisualEffectView *platter = nil;
+    UIView *selectionPill = nil;
+    NSMutableArray<UIView *> *queue = [glass.subviews mutableCopy];
+    for (NSUInteger i = 0; i < queue.count && i < 48; ++i) {
+        UIView *v = queue[i];
+        if (!platter && [v isKindOfClass:UIVisualEffectView.class]) {
+            platter = (UIVisualEffectView *)v;
+            continue;
+        }
+        if (!selectionPill && !v.userInteractionEnabled) {
+            const char *cname = class_getName([v class]);
+            if (cname && strstr(cname, "TheseusView") != NULL && v.backgroundColor != nil) {
+                selectionPill = v;
+                continue;
+            }
+        }
+        if (queue.count + v.subviews.count <= 48) {
+            [queue addObjectsFromArray:v.subviews];
+        }
+    }
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (platter) {
+        [platter.contentView.layer removeAnimationForKey:@"ngHosted.backgroundColor"];
+        NSNumber *prevMode = objc_getAssociatedObject(platter, &I27TBDouyinPlatterModeKey);
+        if (dark) {
+            if (!prevMode || prevMode.integerValue != targetMode.integerValue) {
+                platter.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+                platter.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+                objc_setAssociatedObject(platter, &I27TBDouyinPlatterModeKey, targetMode, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            UIColor *darkTint = [UIColor colorWithWhite:0.06 alpha:(reduce ? 0.90 : 0.14)];
+            platter.contentView.layer.backgroundColor = darkTint.CGColor;
+        } else {
+            if (!prevMode || prevMode.integerValue != targetMode.integerValue) {
+                platter.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+                platter.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialLight];
+                objc_setAssociatedObject(platter, &I27TBDouyinPlatterModeKey, targetMode, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            UIColor *lightTint = [UIColor colorWithWhite:1.0 alpha:(reduce ? 1.0 : 0.22)];
+            platter.contentView.layer.backgroundColor = lightTint.CGColor;
+        }
+    }
+    if (selectionPill) {
+        [selectionPill.layer removeAnimationForKey:@"ngPillAppearance"];
+        UIColor *pillFill = dark
+            ? [UIColor colorWithWhite:1.0 alpha:(reduce ? 0.28 : 0.16)]
+            : [UIColor colorWithWhite:0.88 alpha:1.0];
+        if (![selectionPill.backgroundColor isEqual:pillFill]) {
+            selectionPill.backgroundColor = pillFill;
+        }
+    }
+    [CATransaction commit];
+}
+
+static UIControlEvents I27TBDouyinActivationEvents(UIControl *control) {
+    if (!control) return 0;
+    UIControlEvents events = control.allControlEvents;
+    if (events & UIControlEventPrimaryActionTriggered) return UIControlEventPrimaryActionTriggered;
+    if (events & UIControlEventTouchUpInside) return UIControlEventTouchUpInside;
+    if (events & UIControlEventTouchDown) return UIControlEventTouchDown;
+    UIControlEvents touchMask = (events & UIControlEventAllTouchEvents);
+    if (touchMask != 0) return touchMask;
+    return 0;
 }
 
 static BOOL I27TBInvokeTapGestureTargets(UIView *root) {
@@ -716,20 +926,65 @@ static BOOL I27TBInvokeTapGestureTargets(UIView *root) {
 }
 
 static BOOL I27TBDouyinActivateControl(UITabBar *bar, UIView *control, NSInteger index) {
-    (void)index;
     if (!I27TBSystemTabIsDouyinBar(bar) || !control) return NO;
     if (!control.userInteractionEnabled) return NO;
+    BOOL wasSelected = (I27TBDouyinButtonStatus(control) == 2);
+    BOOL fired = NO;
+    // 1. Direct UIControl target-action on button itself (PrimaryAction / TouchUpInside / TouchDown / AllTouch).
     if ([control isKindOfClass:UIControl.class]) {
         UIControl *button = (UIControl *)control;
         if (!button.enabled) return NO;
-        UIControlEvents nativeEvent = I27TBActivationEvent(button);
+        UIControlEvents nativeEvent = I27TBDouyinActivationEvents(button);
         if (nativeEvent) {
             [button sendActionsForControlEvents:nativeEvent];
-            I27TBDouyinScheduleBarUpdate(bar);
-            return YES;
+            fired = YES;
         }
     }
-    if (I27TBInvokeTapGestureTargets(control)) {
+    // 2. Inner UIControl subviews if the outer button had no registered touch targets.
+    if (!fired) {
+        NSMutableArray<UIView *> *q = [control.subviews mutableCopy];
+        for (NSUInteger i = 0; i < q.count && i < 32; ++i) {
+            UIView *sub = q[i];
+            if (sub.hidden || sub.alpha <= 0.01) continue;
+            if ([sub isKindOfClass:UIControl.class]) {
+                UIControl *btn = (UIControl *)sub;
+                if (btn.enabled && btn.userInteractionEnabled) {
+                    UIControlEvents ev = I27TBDouyinActivationEvents(btn);
+                    if (ev) {
+                        [btn sendActionsForControlEvents:ev];
+                        fired = YES;
+                        break;
+                    }
+                }
+            }
+            if (q.count + sub.subviews.count <= 32) [q addObjectsFromArray:sub.subviews];
+        }
+    }
+    // 3. Single-tap gesture recognizer targets on button or its subtree.
+    if (!fired && I27TBInvokeTapGestureTargets(control)) {
+        fired = YES;
+    }
+    // 4. Fallback: Douyin tabBarController selectedIndex when switching to a different tab.
+    if (!fired || (!wasSelected && I27TBDouyinButtonStatus(control) != 2)) {
+        UIResponder *r = bar.nextResponder;
+        UITabBarController *tbc = nil;
+        for (int hop = 0; r && hop < 8; ++hop) {
+            if ([r isKindOfClass:UITabBarController.class]) { tbc = (UITabBarController *)r; break; }
+            r = r.nextResponder;
+        }
+        if (!tbc) {
+            SEL yySel = NSSelectorFromString(@"yy_viewController");
+            if (yySel && [bar respondsToSelector:yySel]) {
+                id vc = ((id (*)(id, SEL))objc_msgSend)(bar, yySel);
+                if ([vc isKindOfClass:UITabBarController.class]) tbc = (UITabBarController *)vc;
+            }
+        }
+        if (tbc && index >= 0 && (NSUInteger)index < tbc.viewControllers.count) {
+            tbc.selectedIndex = (NSUInteger)index;
+            fired = YES;
+        }
+    }
+    if (fired) {
         I27TBDouyinScheduleBarUpdate(bar);
         return YES;
     }
@@ -739,13 +994,13 @@ static BOOL I27TBDouyinActivateControl(UITabBar *bar, UIView *control, NSInteger
 BOOL I27TBActivateDouyinPlusButton(UITabBar *bar) {
     if (!NSThread.isMainThread || I27TBSystemTabIsCapturing() || !I27TBSystemTabIsDouyinBar(bar)) return NO;
     UIView *plus = I27TBSystemTabDouyinPlusButton(bar);
-    if (!plus || !plus.window || !plus.userInteractionEnabled) return NO;
+    if (!plus || !plus.window) return NO;
 
     // 1. Direct UIControl target-action on plus container itself.
-    if ([plus isKindOfClass:UIControl.class]) {
+    if ([plus isKindOfClass:UIControl.class] && plus.userInteractionEnabled) {
         UIControl *ctrl = (UIControl *)plus;
         if (ctrl.enabled) {
-            UIControlEvents ev = I27TBActivationEvent(ctrl);
+            UIControlEvents ev = I27TBDouyinActivationEvents(ctrl);
             if (ev) {
                 [ctrl sendActionsForControlEvents:ev];
                 return YES;
@@ -754,25 +1009,96 @@ BOOL I27TBActivateDouyinPlusButton(UITabBar *bar) {
     }
     // 2. Inner UIControl (e.g. AWENormalModeTabBarGeneralPlusInnerButton / UIButton).
     NSMutableArray<UIView *> *queue = [plus.subviews mutableCopy];
-    for (NSUInteger i = 0; i < queue.count && i < 32; ++i) {
+    for (NSUInteger i = 0; i < queue.count && i < 48; ++i) {
         UIView *sub = queue[i];
         if (sub.hidden || sub.alpha <= 0.01) continue;
         if ([sub isKindOfClass:UIControl.class]) {
             UIControl *ctrl = (UIControl *)sub;
             if (ctrl.enabled && ctrl.userInteractionEnabled) {
-                UIControlEvents ev = I27TBActivationEvent(ctrl);
+                UIControlEvents ev = I27TBDouyinActivationEvents(ctrl);
                 if (ev) {
                     [ctrl sendActionsForControlEvents:ev];
                     return YES;
                 }
             }
         }
-        if (queue.count + sub.subviews.count <= 32) [queue addObjectsFromArray:sub.subviews];
+        if (queue.count + sub.subviews.count <= 48) [queue addObjectsFromArray:sub.subviews];
     }
     // 3. Single-tap gesture recognizer on plus button or its inner button.
     if (I27TBInvokeTapGestureTargets(plus)) return YES;
     I27TBSystemTabNote(@"douyin-plus-no-action", bar);
     return NO;
+}
+
+@interface I27TBDouyinTouchShieldGesture : UIGestureRecognizer <UIGestureRecognizerDelegate>
+@end
+
+@implementation I27TBDouyinTouchShieldGesture
+- (instancetype)init {
+    self = [super initWithTarget:nil action:nil];
+    if (self) {
+        self.cancelsTouchesInView = NO;
+        self.delaysTouchesBegan = NO;
+        self.delaysTouchesEnded = NO;
+        self.delegate = self;
+    }
+    return self;
+}
+
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)preventedGestureRecognizer {
+    (void)preventedGestureRecognizer;
+    return NO;
+}
+
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)preventingGestureRecognizer {
+    (void)preventingGestureRecognizer;
+    return NO;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    (void)gestureRecognizer;
+    UIView *v = self.view;
+    UIView *ov = otherGestureRecognizer.view;
+    return (v != nil && ov != nil && (ov == v || [ov isDescendantOfView:v]));
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    (void)gestureRecognizer;
+    UIView *v = self.view;
+    UIView *ov = otherGestureRecognizer.view;
+    if (!v || !ov) return NO;
+    return (ov != v && ![ov isDescendantOfView:v]);
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesBegan:touches withEvent:event];
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesMoved:touches withEvent:event];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesEnded:touches withEvent:event];
+    self.state = UIGestureRecognizerStateEnded;
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesCancelled:touches withEvent:event];
+    self.state = UIGestureRecognizerStateFailed;
+}
+@end
+
+static char I27TBDouyinTouchShieldKey;
+
+static void I27TBDouyinAttachTouchShield(UIView *view) {
+    if (!view || !I27TBSystemTabIsDouyinHost()) return;
+    if (objc_getAssociatedObject(view, &I27TBDouyinTouchShieldKey) != nil) return;
+    I27TBDouyinTouchShieldGesture *shield = [[I27TBDouyinTouchShieldGesture alloc] init];
+    [view addGestureRecognizer:shield];
+    objc_setAssociatedObject(view, &I27TBDouyinTouchShieldKey, shield, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 @interface I27TBDouyinSameTabTapHandler : NSObject <UIGestureRecognizerDelegate>
@@ -833,6 +1159,7 @@ void I27TBSystemTabAttachDouyinSameTabTap(UIView *glass,
                                        NSInteger (^selectedIndexProvider)(void),
                                        BOOL (^isDraggingProvider)(void)) {
     if (!I27TBSystemTabIsDouyinBar(bar) || !glass) return;
+    I27TBDouyinAttachTouchShield(glass);
     if (objc_getAssociatedObject(glass, &I27TBDouyinSameTabHandlerKey) != nil) return;
     I27TBDouyinSameTabTapHandler *handler = [[I27TBDouyinSameTabTapHandler alloc] init];
     handler.bar = bar;
@@ -4621,10 +4948,26 @@ static NSArray *I27TBSearchCircleEdgeImages(CGSize size, CGFloat scale, BOOL isD
 - (void)ngSyncVisualLayers {
     BOOL dark = _ngDark;
     BOOL reduce = UIAccessibilityIsReduceTransparencyEnabled();
-    UIColor *tint = [UIColor colorWithWhite:(dark ? 0.04 : 1.0) alpha:(reduce ? 1.0 : (dark ? 0.76 : 0.22))];
-    _platterView.contentView.layer.backgroundColor = tint.CGColor;
-    _shadowLayer.shadowOpacity = dark ? 0.24f : 0.12f;
-    _selectionDisc.backgroundColor = [UIColor colorWithWhite:(dark ? 0.26 : 0.88) alpha:1.0];
+    BOOL douyinDark = (dark && I27TBSystemTabIsDouyinHost());
+    if (douyinDark) {
+        if (_platterView.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) {
+            _platterView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+            _platterView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+        }
+        UIColor *tint = [UIColor colorWithWhite:0.06 alpha:(reduce ? 0.90 : 0.14)];
+        _platterView.contentView.layer.backgroundColor = tint.CGColor;
+        _shadowLayer.shadowOpacity = 0.20f;
+        _selectionDisc.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(reduce ? 0.28 : 0.16)];
+    } else {
+        if (_platterView.overrideUserInterfaceStyle != UIUserInterfaceStyleLight) {
+            _platterView.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+            _platterView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialLight];
+        }
+        UIColor *tint = [UIColor colorWithWhite:(dark ? 0.04 : 1.0) alpha:(reduce ? 1.0 : (dark ? 0.76 : 0.22))];
+        _platterView.contentView.layer.backgroundColor = tint.CGColor;
+        _shadowLayer.shadowOpacity = dark ? 0.24f : 0.12f;
+        _selectionDisc.backgroundColor = [UIColor colorWithWhite:(dark ? 0.26 : 0.88) alpha:1.0];
+    }
     _selectionDisc.hidden = !_ngSelected;
 
     CGFloat scale = self.traitCollection.displayScale;
@@ -4740,9 +5083,10 @@ static NSArray *I27TBSearchCircleEdgeImages(CGSize size, CGFloat scale, BOOL isD
     sh.shadowPath = _shadowLayer.shadowPath;
     [snap.layer addSublayer:sh];
 
+    BOOL douyinDark = (_ngDark && I27TBSystemTabIsDouyinHost());
     UIVisualEffectView *platter = [[UIVisualEffectView alloc] initWithEffect:
-        [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialLight]];
-    platter.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+        [UIBlurEffect effectWithStyle:(douyinDark ? UIBlurEffectStyleSystemUltraThinMaterialDark : UIBlurEffectStyleSystemChromeMaterialLight)]];
+    platter.overrideUserInterfaceStyle = douyinDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
     platter.userInteractionEnabled = NO;
     platter.clipsToBounds = YES;
     platter.frame = _platterView.frame;
@@ -4789,6 +5133,7 @@ static NSArray *I27TBSearchCircleEdgeImages(CGSize size, CGFloat scale, BOOL isD
 UIView *I27TBSystemTabCreateSearchButton(void (^onTap)(void)) {
     I27TBSystemTabSearchButton *btn = [[I27TBSystemTabSearchButton alloc] initWithFrame:CGRectZero];
     btn.onTap = onTap;
+    if (I27TBSystemTabIsDouyinHost()) I27TBDouyinAttachTouchShield(btn);
     return btn;
 }
 
@@ -4888,10 +5233,89 @@ static void I27TBDouyinScheduleBarUpdate(UITabBar *bar) {
 }
 
 static I27TBHitIMP I27TBOrigDouyinBarHit;
+static UIView *(*I27TBOrigDouyinWindowHit)(UIWindow *, SEL, CGPoint, UIEvent *);
+static BOOL I27TBDouyinInWindowHit;
 static void (*I27TBOrigDouyinBarLayout)(UITabBar *, SEL);
 static void (*I27TBOrigDouyinBarSetHidden)(UITabBar *, SEL, BOOL);
 static void (*I27TBOrigDouyinButtonSetStatus)(UIView *, SEL, NSInteger);
 static void (*I27TBOrigDouyinBadgeLayout)(UIView *, SEL);
+
+static BOOL I27TBDouyinViewIsAboveBar(UIView *candidate, UITabBar *bar, UIView *overlay, UIView *searchOverlay) {
+    if (!candidate || !bar || candidate == bar || [candidate isDescendantOfView:bar]) return NO;
+    if ([bar isDescendantOfView:candidate]) return NO;
+    if (overlay && (candidate == overlay || [candidate isDescendantOfView:overlay])) return NO;
+    if (searchOverlay && (candidate == searchOverlay || [candidate isDescendantOfView:searchOverlay])) return NO;
+
+    NSMutableArray<UIView *> *barChain = [NSMutableArray arrayWithCapacity:16];
+    for (UIView *v = bar; v != nil && barChain.count < 32; v = v.superview) {
+        [barChain addObject:v];
+    }
+    NSMutableArray<UIView *> *candChain = [NSMutableArray arrayWithCapacity:16];
+    for (UIView *v = candidate; v != nil && candChain.count < 32; v = v.superview) {
+        [candChain addObject:v];
+    }
+    for (NSUInteger ci = 0; ci < candChain.count; ++ci) {
+        UIView *ancestor = candChain[ci];
+        NSUInteger bi = [barChain indexOfObjectIdenticalTo:ancestor];
+        if (bi != NSNotFound) {
+            if (ci == 0 || bi == 0) return NO;
+            UIView *candBranch = candChain[ci - 1];
+            UIView *barBranch = barChain[bi - 1];
+            if (candBranch == barBranch) return NO;
+            NSArray<UIView *> *subs = ancestor.subviews;
+            NSUInteger cIdx = [subs indexOfObjectIdenticalTo:candBranch];
+            NSUInteger bIdx = [subs indexOfObjectIdenticalTo:barBranch];
+            if (cIdx != NSNotFound && bIdx != NSNotFound) {
+                return cIdx > bIdx;
+            }
+            return NO;
+        }
+    }
+    return NO;
+}
+
+static UIView *I27TBDouyinWindowHit(UIWindow *window, SEL cmd, CGPoint pt, UIEvent *event) {
+    UIView *origHit = I27TBOrigDouyinWindowHit(window, cmd, pt, event);
+    if (I27TBDouyinInWindowHit || !pthread_main_np() || !I27TBIsEnabled() || I27TBSystemTabIsCapturing()) {
+        return origHit;
+    }
+    UITabBar *bar = I27TBDouyinActiveBar;
+    if (!bar || bar.window != window || bar.hidden || bar.alpha <= 0.01 || !bar.userInteractionEnabled) {
+        return origHit;
+    }
+    if (![I27TBSystemTabsBridge usesOverlay:bar]) return origHit;
+
+    UIView *searchOverlay = [I27TBSystemTabsBridge searchOverlayForHitTest:bar];
+    UIView *overlay = [I27TBSystemTabsBridge overlayForHitTest:bar];
+    if (!overlay && !searchOverlay) return origHit;
+
+    if (origHit && ((overlay && [origHit isDescendantOfView:overlay]) ||
+                    (searchOverlay && [origHit isDescendantOfView:searchOverlay]))) {
+        return origHit;
+    }
+    if (origHit && origHit != window && I27TBDouyinViewIsAboveBar(origHit, bar, overlay, searchOverlay)) {
+        return origHit;
+    }
+
+    I27TBDouyinInWindowHit = YES;
+    UIView *routed = nil;
+    if (searchOverlay && searchOverlay.window == window && !searchOverlay.hidden &&
+        searchOverlay.alpha > 0.01 && searchOverlay.userInteractionEnabled) {
+        CGPoint mapped = [window convertPoint:pt toView:searchOverlay];
+        if ([searchOverlay pointInside:mapped withEvent:event]) {
+            routed = [searchOverlay hitTest:mapped withEvent:event] ?: searchOverlay;
+        }
+    }
+    if (!routed && overlay && overlay.window == window && !overlay.hidden &&
+        overlay.alpha > 0.01 && overlay.userInteractionEnabled) {
+        CGPoint mapped = [window convertPoint:pt toView:overlay];
+        if ([overlay pointInside:mapped withEvent:event]) {
+            routed = [overlay hitTest:mapped withEvent:event] ?: overlay;
+        }
+    }
+    I27TBDouyinInWindowHit = NO;
+    return routed ?: origHit;
+}
 
 static UIView *I27TBDouyinBarHit(UITabBar *bar, SEL cmd, CGPoint pt, UIEvent *event) {
     if (pthread_main_np() && I27TBIsEnabled() && !I27TBSystemTabIsCapturing() &&
@@ -4923,6 +5347,7 @@ static UIView *I27TBDouyinBarHit(UITabBar *bar, SEL cmd, CGPoint pt, UIEvent *ev
 static void I27TBDouyinBarLayout(UITabBar *bar, SEL cmd) {
     I27TBOrigDouyinBarLayout(bar, cmd);
     if (I27TBIsBaseBar(bar) && I27TBSystemTabIsDouyinBar(bar)) {
+        I27TBSystemTabRegisterDouyinBar(bar);
         [I27TBSystemTabsBridge update:bar];
     }
 }
@@ -5032,6 +5457,26 @@ static void I27TBInstallDouyinHooks(void) {
                 I27TBOrigDouyinBadgeLayout = (void (*)(UIView *, SEL))cur;
                 if (!class_addMethod(badgeCls, @selector(layoutSubviews), (IMP)I27TBDouyinBadgeLayout, method_getTypeEncoding(bm))) {
                     I27TBOrigDouyinBadgeLayout = (void (*)(UIView *, SEL))method_setImplementation(bm, (IMP)I27TBDouyinBadgeLayout);
+                }
+            }
+        }
+    }
+
+    // Window-level hit-test passthrough (strictly Douyin-only, modal-safe LCA z-order check)
+    // so touches on the floating liquid capsule & standalone + button are never swallowed by
+    // Douyin container views before reaching the overlay.
+    Method winHitM = class_getInstanceMethod(UIWindow.class, @selector(hitTest:withEvent:));
+    if (winHitM && method_getNumberOfArguments(winHitM) == 4 && !I27TBOrigDouyinWindowHit) {
+        char ret[8] = {0}, ptEnc[64] = {0}, evEnc[8] = {0};
+        method_getReturnType(winHitM, ret, sizeof(ret));
+        method_getArgumentType(winHitM, 2, ptEnc, sizeof(ptEnc));
+        method_getArgumentType(winHitM, 3, evEnc, sizeof(evEnc));
+        if (ret[0] == '@' && strcmp(ptEnc, @encode(CGPoint)) == 0 && evEnc[0] == '@') {
+            IMP cur = method_getImplementation(winHitM);
+            if (cur && cur != (IMP)I27TBDouyinWindowHit) {
+                I27TBOrigDouyinWindowHit = (UIView *(*)(UIWindow *, SEL, CGPoint, UIEvent *))cur;
+                if (!class_addMethod(UIWindow.class, @selector(hitTest:withEvent:), (IMP)I27TBDouyinWindowHit, method_getTypeEncoding(winHitM))) {
+                    I27TBOrigDouyinWindowHit = (UIView *(*)(UIWindow *, SEL, CGPoint, UIEvent *))method_setImplementation(winHitM, (IMP)I27TBDouyinWindowHit);
                 }
             }
         }

@@ -1,5 +1,11 @@
 # История изменений
 
+## 0.3.44 — 抖音液态底栏三项根治（深色真通透玻璃 + 独立拍摄 `+` 探测增强 + 全链路触摸与拖动修复）
+
+- **深色视频流真通透玻璃（`NGSystemTabStyleDouyinGlass`）**：解决 `0.3.43` 复用 `systemChromeMaterialLight` 叠 `0.76` 黑底导致在纯黑视频流上呈死灰砖块的问题；抖音深色页自动切换为 `UIBlurEffectStyleSystemUltraThinMaterialDark`（`white:0.06 alpha:0.14`）与半透白选中胶囊（`white:1.0 alpha:0.16`），独立 `+` 圆钮同步采用同款深色通透玻璃，浅色页自动还原浅色通透材质并清除遗留渐变动画防止回跳。
+- **独立拍摄 `+` 按钮探测与点击增强（`NGDouyinViewIsPlusCandidate` / `NGSystemTabDouyinPlusButton`）**：扩大 `AWENormalModeTabBar` BFS 遍历上限（`64 -> 192`）并跳过背景/皮肤/模糊层，优先匹配 `AWENormalModeTabBarGeneralPlusButton`、`AWENormalModeTabBarGeneralPlusInnerButton`、`TabBar+Plus` 类名与无障碍标签（拍摄/发布/创作/加号），不因外层容器 `userInteractionEnabled == NO` 提前丢弃，并支持外挂同级父视图探测；首次探测写入单次 `douyin-tree` 诊断日志便于真机核验。
+- **点击切页与 120Hz 拖动全链路修复（`NGDouyinWindowHit` / `NGDouyinTouchShieldGesture` / `NGDouyinActivateControl`）**：在抖音进程挂载模态安全的 `UIWindow -hitTest:withEvent:`（通过 LCA 视图层级比对确保评论/分享/弹窗等高 z-order 浮层不被拦截）直通液态底栏与 `+` 圆钮；挂载 `NGDouyinTouchShieldGesture` 阻断抖音视频流父级手势抢占点击与长按拖动；扩展控件激活至 `TouchDown` / 内层子控件及 `UITabBarController.selectedIndex` 兜底。
+
 ## 0.3.43 — 液态底栏定向适配抖音（方案 A 独立拍摄圆钮 + 高度 B 54pt 轻薄胶囊）
 
 - 新增严格隔离的抖音宿主适配分支（`NGSystemTabIsDouyinHost` / `NGSystemTabIsDouyinBar`，仅在存在 `AWENormalModeTabBar` 与 `AWENormalModeTabBarGeneralButton` 的抖音进程生效，对非抖音 App 零改动）。

@@ -1047,6 +1047,12 @@ private struct I27TBTabData: Equatable {
         CATransaction.commit()
         I27TBSystemTabWatchBarLayer(bar, nativeMask)
         I27TBSystemTabSyncSecondaryMask(bar, true)
+        if I27TBSystemTabIsDouyinBar(bar) {
+            I27TBSystemTabRegisterDouyinBar(bar)
+            let eff = I27TBSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
+            let dark = eff == .dark || (eff == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
+            I27TBSystemTabStyleDouyinGlass(glass, dark)
+        }
         glass.isUserInteractionEnabled = true
         glass.accessibilityElementsHidden = false
     }
@@ -1057,6 +1063,10 @@ private struct I27TBTabData: Equatable {
         let style = bar.overrideUserInterfaceStyle
         let resolved = I27TBSystemTabEffectiveStyle(bar, style)
         if glass.overrideUserInterfaceStyle != resolved { glass.overrideUserInterfaceStyle = resolved }
+        if I27TBSystemTabIsDouyinBar(bar) {
+            let dark = resolved == .dark || (resolved == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
+            I27TBSystemTabStyleDouyinGlass(glass, dark)
+        }
     }
 
     func preserveReplacement(_ bar: UITabBar) {
@@ -1263,6 +1273,9 @@ private struct I27TBTabData: Equatable {
         if let bar = native {
             I27TBSystemTabUnwatchBarLayer(bar)
             I27TBSystemTabSyncSecondaryMask(bar, false)
+            if I27TBSystemTabIsDouyinBar(bar) {
+                I27TBSystemTabRegisterDouyinBar(nil)
+            }
             if bar.layer.mask === nativeMask {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
@@ -1288,6 +1301,7 @@ private struct I27TBTabData: Equatable {
         lastStandaloneSearchSetting = I27TBStandaloneSearchEnabled()
         lastAdaptiveWidthSetting = I27TBAdaptiveWidthEnabled()
         let isDouyin = I27TBSystemTabIsDouyinBar(bar)
+        if isDouyin { I27TBSystemTabRegisterDouyinBar(bar) }
         let targetHeight = isDouyin ? I27TBTabBarAdaptiveLayout.douyinBarHeight : I27TBTabBarAdaptiveLayout.barHeight
         if glass.barHeight != targetHeight { glass.barHeight = targetHeight }
         if glass.superview == nil || glass.superview === bar.superview {

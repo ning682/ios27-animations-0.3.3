@@ -34,6 +34,8 @@ BOOL I27TBActivateDouyinPlusButton(UITabBar *bar);
 UIImage * _Nullable I27TBSystemTabDouyinTextIcon(UITabBar *bar, NSString * _Nullable title);
 UIImage * _Nullable I27TBSystemTabDouyinPlusIcon(UITabBar *bar);
 UIColor *I27TBSystemTabDouyinTintColor(BOOL selected, BOOL dark);
+void I27TBSystemTabStyleDouyinGlass(UIView *glass, BOOL dark);
+void I27TBSystemTabRegisterDouyinBar(UITabBar * _Nullable bar);
 void I27TBSystemTabAttachDouyinSameTabTap(UIView *glass,
                                        UITabBar *bar,
                                        NSInteger (^selectedIndexProvider)(void),

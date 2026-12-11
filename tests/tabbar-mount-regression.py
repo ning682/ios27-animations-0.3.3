@@ -157,6 +157,14 @@ func NGSystemTabDouyinTintColor(_ selected: Bool, _ dark: Bool) -> UIColor {
 func NGSystemTabAttachDouyinSameTabTap(_ glass: UIView, _ bar: UITabBar, _ selectedIndexProvider: @escaping () -> Int, _ isDraggingProvider: @escaping () -> Bool) {
     testDouyinSameTabAttached += 1
 }
+var testDouyinGlassDark: Bool? = nil
+var testDouyinRegisteredBar: UITabBar? = nil
+func NGSystemTabStyleDouyinGlass(_ glass: UIView, _ dark: Bool) {
+    testDouyinGlassDark = dark
+}
+func NGSystemTabRegisterDouyinBar(_ bar: UITabBar?) {
+    testDouyinRegisteredBar = bar
+}
 func NGSystemTabItemIsSearch(_ item: UITabBarItem, _ control: UIView, _ title: String?) -> Bool {
     let raw = (title ?? item.title ?? item.accessibilityLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     return raw == "搜索" || raw == "search"

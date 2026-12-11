@@ -121,12 +121,17 @@ check(all(tok in host for tok in [
     "NGActivateDouyinPlusButton", "NGSystemTabDouyinTextIcon",
     "NGSystemTabDouyinPlusIcon", "NGSystemTabDouyinTintColor",
     "NGSystemTabAttachDouyinSameTabTap", "NGInstallDouyinHooks",
-]), "Douyin host adaptation (Scheme A standalone + button, text icon raster, DUXBadge, dark/light theme, hooks) present in Host.m")
+    "NGSystemTabStyleDouyinGlass", "NGSystemTabRegisterDouyinBar",
+    "NGDouyinTouchShieldGesture", "NGDouyinWindowHit",
+    "NGDouyinViewIsPlusCandidate", "NGDouyinViewIsAboveBar",
+    "UIBlurEffectStyleSystemUltraThinMaterialDark", "AWENormalModeTabBarGeneralPlusInnerButton",
+]), "Douyin host adaptation (Scheme A standalone + button, dark translucent glass, touch shield, window hitTest, hooks) present in Host.m")
 check(all(tok in bridge for tok in [
     "douyinBarHeight: CGFloat = 54", "douyinSearchGap: CGFloat = 10",
     "NGSystemTabIsDouyinBar", "NGSystemTabDouyinPlusButton",
     "NGActivateDouyinPlusButton", "NGSystemTabDouyinTextIcon",
     "NGSystemTabDouyinPlusIcon", "NGSystemTabDouyinTintColor",
     "NGSystemTabAttachDouyinSameTabTap", "isDouyinPlusAction",
-]), "Douyin 54pt height B and standalone + circle button bridge logic present in Bridge.swift")
+    "NGSystemTabStyleDouyinGlass", "NGSystemTabRegisterDouyinBar",
+]), "Douyin 54pt height B, standalone + circle button, dark glass styling and bar registration bridge logic present in Bridge.swift")
 print("\n%d source checks passed. No linking/build/injection/runtime execution performed." % checks)

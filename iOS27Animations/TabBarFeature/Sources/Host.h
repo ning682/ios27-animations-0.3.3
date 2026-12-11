@@ -34,6 +34,8 @@ BOOL NGActivateDouyinPlusButton(UITabBar *bar);
 UIImage * _Nullable NGSystemTabDouyinTextIcon(UITabBar *bar, NSString * _Nullable title);
 UIImage * _Nullable NGSystemTabDouyinPlusIcon(UITabBar *bar);
 UIColor *NGSystemTabDouyinTintColor(BOOL selected, BOOL dark);
+void NGSystemTabStyleDouyinGlass(UIView *glass, BOOL dark);
+void NGSystemTabRegisterDouyinBar(UITabBar * _Nullable bar);
 void NGSystemTabAttachDouyinSameTabTap(UIView *glass,
                                        UITabBar *bar,
                                        NSInteger (^selectedIndexProvider)(void),
