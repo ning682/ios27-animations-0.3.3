@@ -98,6 +98,10 @@ static NSArray<UIView *> *I27TBQQTabControls(UITabBar *bar, NSInteger expectedCo
 static UIImage *I27TBQQExtractButtonIcon(UIView *control, BOOL selected, CGFloat scale);
 static BOOL I27TBQQActivateControl(UITabBar *bar, UIView *control, NSInteger index);
 static void I27TBQQScheduleBarUpdate(UITabBar *bar, BOOL wake);
+static void I27TBQQMaskSecondarySkin(UIView *skin, UITabBar *bar);
+static void I27TBQQRestoreMaskedTransViews(void);
+static BOOL I27TBQQViewLooksLikeTransitionTabBar(UIView *view, UIView *container, CGFloat winW, Class skinCls, Class rootCls, Class btnCls);
+static void I27TBQQSuppressTransitionBars(UITabBar *bar);
 static UIView *I27TBQQSkinHit(UIView *skin, SEL cmd, CGPoint pt, UIEvent *event);
 static void I27TBQQSkinLayout(UIView *skin, SEL cmd);
 static void I27TBQQSkinSetFrame(UIView *skin, SEL cmd, CGRect frame);
@@ -107,7 +111,11 @@ static void I27TBQQSkinSuperview(UIView *skin, SEL cmd);
 static void I27TBQQSkinSetHidden(UIView *skin, SEL cmd, BOOL hidden);
 static void I27TBQQSkinSetAlpha(UIView *skin, SEL cmd, CGFloat alpha);
 static UIView *I27TBQQSkinSnapshotView(UIView *skin, SEL cmd, BOOL afterUpdates);
+static UIView *I27TBQQSkinSnapshotViewZeroArg(UIView *skin, SEL cmd);
+static UIView *I27TBQQSkinPrivateSnapshotView(UIView *skin, SEL cmd, BOOL afterUpdates);
 static UIView *I27TBQQSkinResizableSnapshotView(UIView *skin, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets);
+static UIView *I27TBQQSkinPrivateResizableSnapshotView(UIView *skin, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets);
+static UIView *I27TBQQSkinLegacyResizableSnapshotView(UIView *skin, SEL cmd, CGRect rect, UIEdgeInsets capInsets);
 static BOOL I27TBQQSkinDrawHierarchy(UIView *skin, SEL cmd, CGRect rect, BOOL afterUpdates);
 static void I27TBQQSkinRefreshIcon(UIView *skin, SEL cmd, BOOL flag, BOOL fontChange);
 static void I27TBQQSkinChangeStyle(UIView *skin, SEL cmd, BOOL isDark, id item);
@@ -128,6 +136,9 @@ static void I27TBQQNavWillShow(UINavigationController *nav, SEL cmd, UINavigatio
 static void I27TBQQNavDidShow(UINavigationController *nav, SEL cmd, UINavigationController *nc, UIViewController *vc, BOOL animated);
 static void I27TBQQNavBeginInteractive(UINavigationController *nav, SEL cmd);
 static void I27TBQQNavWillPopArg(UINavigationController *nav, SEL cmd, id vc);
+static UIViewController *I27TBQQNavPopAnimated(UINavigationController *nav, SEL cmd, BOOL animated);
+static NSArray<UIViewController *> *I27TBQQNavPopToRootAnimated(UINavigationController *nav, SEL cmd, BOOL animated);
+static NSArray<UIViewController *> *I27TBQQNavPopToVCAnimated(UINavigationController *nav, SEL cmd, UIViewController *vc, BOOL animated);
 static void I27TBQQNavDismissDidEnd(UINavigationController *nav, SEL cmd, BOOL finished, BOOL cancelled);
 static void I27TBInstallQQHooks(void);
 static void I27TBInstallAll(void);
@@ -1052,10 +1063,202 @@ UIUserInterfaceStyle I27TBSystemTabEffectiveStyle(UITabBar *bar, UIUserInterface
     return baseStyle;
 }
 
+static char I27TBQQExtraSkinMaskKey;
+static char I27TBQQTransBarMaskKey;
+#define I27TB_MAX_QQ_MASKED_TRANS 16
+static __weak UIView *I27TBQQMaskedTransViews[I27TB_MAX_QQ_MASKED_TRANS];
+static __weak CALayer *I27TBQQMaskedTransMasks[I27TB_MAX_QQ_MASKED_TRANS];
+static NSUInteger I27TBQQMaskedTransCount;
+
+static void I27TBQQRestoreMaskedTransViews(void) {
+    if (!pthread_main_np() || I27TBQQMaskedTransCount == 0) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (NSUInteger i = 0; i < I27TBQQMaskedTransCount; ++i) {
+        UIView *v = I27TBQQMaskedTransViews[i];
+        CALayer *m = I27TBQQMaskedTransMasks[i];
+        if (v && m && v.layer.mask == m) {
+            v.layer.mask = nil;
+        }
+        I27TBQQMaskedTransViews[i] = nil;
+        I27TBQQMaskedTransMasks[i] = nil;
+    }
+    I27TBQQMaskedTransCount = 0;
+    [CATransaction commit];
+}
+
+static void I27TBQQMaskSecondarySkin(UIView *skin, UITabBar *bar) {
+    if (!I27TBSystemTabIsQQHost() || !pthread_main_np() || !skin || !bar) return;
+    if (![I27TBSystemTabsBridge hasPresentedOverlay:bar]) return;
+    CALayer *layer = skin.layer;
+    if (!layer) return;
+    UIView *primary = I27TBFindQQSkinTabBar(bar);
+    if (!primary || primary == skin) {
+        I27TBSystemTabSyncSecondaryMask(bar, YES);
+        return;
+    }
+    CALayer *extraMask = objc_getAssociatedObject(skin, &I27TBQQExtraSkinMaskKey);
+    if (!extraMask) {
+        extraMask = [CALayer layer];
+        extraMask.backgroundColor = UIColor.clearColor.CGColor;
+        objc_setAssociatedObject(skin, &I27TBQQExtraSkinMaskKey, extraMask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (layer.mask != extraMask || !CGRectEqualToRect(extraMask.frame, skin.bounds)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        extraMask.frame = skin.bounds;
+        if (layer.mask != extraMask) layer.mask = extraMask;
+        [CATransaction commit];
+    }
+    // Track so detach restores cleanly if this view persists.
+    BOOL tracked = NO;
+    for (NSUInteger i = 0; i < I27TBQQMaskedTransCount; ) {
+        UIView *ev = I27TBQQMaskedTransViews[i];
+        if (!ev) {
+            NSUInteger last = I27TBQQMaskedTransCount - 1;
+            I27TBQQMaskedTransViews[i] = I27TBQQMaskedTransViews[last];
+            I27TBQQMaskedTransMasks[i] = I27TBQQMaskedTransMasks[last];
+            I27TBQQMaskedTransViews[last] = nil;
+            I27TBQQMaskedTransMasks[last] = nil;
+            I27TBQQMaskedTransCount = last;
+            continue;
+        }
+        if (ev == skin) { tracked = YES; break; }
+        ++i;
+    }
+    if (!tracked && I27TBQQMaskedTransCount < I27TB_MAX_QQ_MASKED_TRANS) {
+        I27TBQQMaskedTransViews[I27TBQQMaskedTransCount] = skin;
+        I27TBQQMaskedTransMasks[I27TBQQMaskedTransCount] = extraMask;
+        I27TBQQMaskedTransCount++;
+    }
+}
+
+static BOOL I27TBQQViewLooksLikeTransitionTabBar(UIView *view, UIView *container, CGFloat winW,
+                                              Class skinCls, Class rootCls, Class btnCls) {
+    if (!view || !container || view.hidden || view.alpha <= 0.01) return NO;
+    CGRect f = view.frame;
+    if (!isfinite(f.size.width) || !isfinite(f.size.height) || !isfinite(f.origin.y)) return NO;
+    if (f.size.width < winW * 0.90 || f.size.height < 40.0 || f.size.height > 116.0) return NO;
+    if (CGRectGetMaxY(f) < container.bounds.size.height - 16.0) return NO;
+    if (skinCls && [view isKindOfClass:skinCls]) return YES;
+    if ([view isKindOfClass:UIImageView.class]) return YES;
+    const char *cname = class_getName([view class]);
+    if (cname && (strstr(cname, "Snapshot") || strstr(cname, "Replicant") ||
+                  strstr(cname, "Portal") || strstr(cname, "TabBar") ||
+                  strstr(cname, "ToolBar"))) {
+        return YES;
+    }
+    // Bounded check (max 16 descendants) for wrapper views hosting QQSkinTabBar/QQButton/UITabBar.
+    NSMutableArray<UIView *> *q = [view.subviews mutableCopy];
+    for (NSUInteger i = 0; i < q.count && i < 16; ++i) {
+        UIView *sub = q[i];
+        if ([sub isKindOfClass:UITabBar.class] ||
+            (skinCls && [sub isKindOfClass:skinCls]) ||
+            (rootCls && [sub isKindOfClass:rootCls]) ||
+            (btnCls && [sub isKindOfClass:btnCls])) {
+            return YES;
+        }
+        if (q.count + sub.subviews.count <= 16) [q addObjectsFromArray:sub.subviews];
+    }
+    return NO;
+}
+
+static void I27TBQQSuppressTransitionBars(UITabBar *bar) {
+    if (!I27TBSystemTabIsQQHost() || !pthread_main_np() || !bar || I27TBSystemTabIsCapturing()) return;
+    if (![I27TBSystemTabsBridge hasPresentedOverlay:bar]) return;
+    if (!I27TBSystemTabPreferredHostView(bar)) return;
+    UIView *overlay = [I27TBSystemTabsBridge overlayViewForBar:bar];
+    UIWindow *win = bar.window ?: overlay.window;
+    if (!win) return;
+    CGFloat winW = win.bounds.size.width;
+    if (!isfinite(winW) || winW < 260.0) return;
+
+    Class skinCls = I27TBQQSkinTabBarClass();
+    Class rootCls = I27TBQQToolBarRootViewClass();
+    Class btnCls = I27TBQQButtonClass();
+    UITabBarController *tbc = I27TBFindQQTabBarController(bar);
+
+    NSMutableArray<UIView *> *containers = [NSMutableArray arrayWithCapacity:8];
+    void (^addContainer)(UIView *) = ^(UIView *c) {
+        if (!c || c == overlay || [containers containsObject:c]) return;
+        [containers addObject:c];
+    };
+    addContainer(bar.superview);
+    if (tbc) {
+        addContainer(tbc.viewIfLoaded);
+        UIViewController *selVC = tbc.selectedViewController;
+        if ([selVC isKindOfClass:UINavigationController.class]) {
+            addContainer(selVC.viewIfLoaded);
+        }
+        if (tbc.navigationController) {
+            addContainer(tbc.navigationController.viewIfLoaded);
+        }
+    }
+    // Expand 1 level into UIKit transition / layout container views.
+    NSUInteger baseCount = containers.count;
+    for (NSUInteger ci = 0; ci < baseCount && containers.count < 12; ++ci) {
+        UIView *c = containers[ci];
+        for (UIView *sub in c.subviews) {
+            const char *cname = class_getName([sub class]);
+            if (cname && (strstr(cname, "TransitionView") || strstr(cname, "LayoutContainer"))) {
+                addContainer(sub);
+                if (containers.count >= 12) break;
+            }
+        }
+    }
+
+    NSUInteger scanned = 0;
+    for (UIView *container in containers) {
+        for (UIView *sub in container.subviews) {
+            if (++scanned > 48) return;
+            if (sub == bar || sub == overlay) continue;
+            if (overlay && ([overlay isDescendantOfView:sub] || [sub isDescendantOfView:overlay])) continue;
+            if (!I27TBQQViewLooksLikeTransitionTabBar(sub, container, winW, skinCls, rootCls, btnCls)) continue;
+            CALayer *layer = sub.layer;
+            if (!layer) continue;
+            if (I27TBQQSkinWatchedLayer == layer && I27TBQQSkinMaskLayer && layer.mask == I27TBQQSkinMaskLayer) continue;
+            CALayer *tMask = objc_getAssociatedObject(sub, &I27TBQQTransBarMaskKey);
+            if (!tMask) {
+                tMask = [CALayer layer];
+                tMask.backgroundColor = UIColor.clearColor.CGColor;
+                objc_setAssociatedObject(sub, &I27TBQQTransBarMaskKey, tMask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (layer.mask != tMask || !CGRectEqualToRect(tMask.frame, sub.bounds)) {
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                tMask.frame = sub.bounds;
+                if (layer.mask != tMask) layer.mask = tMask;
+                [CATransaction commit];
+                I27TBSystemTabNote([NSString stringWithFormat:@"qq-trans-bar-masked:%s", class_getName([sub class])], bar);
+            }
+            BOOL tracked = NO;
+            for (NSUInteger i = 0; i < I27TBQQMaskedTransCount; ) {
+                UIView *ev = I27TBQQMaskedTransViews[i];
+                if (!ev) {
+                    NSUInteger last = I27TBQQMaskedTransCount - 1;
+                    I27TBQQMaskedTransViews[i] = I27TBQQMaskedTransViews[last];
+                    I27TBQQMaskedTransMasks[i] = I27TBQQMaskedTransMasks[last];
+                    I27TBQQMaskedTransViews[last] = nil;
+                    I27TBQQMaskedTransMasks[last] = nil;
+                    I27TBQQMaskedTransCount = last;
+                    continue;
+                }
+                if (ev == sub) { tracked = YES; break; }
+                ++i;
+            }
+            if (!tracked && I27TBQQMaskedTransCount < I27TB_MAX_QQ_MASKED_TRANS) {
+                I27TBQQMaskedTransViews[I27TBQQMaskedTransCount] = sub;
+                I27TBQQMaskedTransMasks[I27TBQQMaskedTransCount] = tMask;
+                I27TBQQMaskedTransCount++;
+            }
+        }
+    }
+}
+
 void I27TBSystemTabSyncSecondaryMask(UITabBar *bar, BOOL presented) {
     if (!I27TBSystemTabIsQQHost() || !pthread_main_np()) return;
     UIView *skin = bar ? I27TBFindQQSkinTabBar(bar) : nil;
-    if (!presented || !skin || [skin isDescendantOfView:bar]) {
+    if (!presented || !skin) {
         CALayer *prev = I27TBQQSkinWatchedLayer;
         if (prev && I27TBQQSkinMaskLayer && prev.mask == I27TBQQSkinMaskLayer) {
             [CATransaction begin];
@@ -1065,6 +1268,7 @@ void I27TBSystemTabSyncSecondaryMask(UITabBar *bar, BOOL presented) {
         }
         I27TBQQSkinWatchedLayer = nil;
         atomic_store_explicit(&I27TBQQSkinLayerPtrAtomic, NULL, memory_order_release);
+        if (!presented) I27TBQQRestoreMaskedTransViews();
         return;
     }
     CALayer *layer = skin.layer;
@@ -1090,6 +1294,9 @@ void I27TBSystemTabSyncSecondaryMask(UITabBar *bar, BOOL presented) {
         I27TBQQSkinMaskLayer.frame = skin.bounds;
         if (layer.mask != I27TBQQSkinMaskLayer) layer.mask = I27TBQQSkinMaskLayer;
         [CATransaction commit];
+    }
+    if (I27TBSystemTabTransitionState(bar) == 1) {
+        I27TBQQSuppressTransitionBars(bar);
     }
 }
 
@@ -1623,13 +1830,18 @@ static UIView *I27TBMakeOverlaySnapshotView(UITabBar *bar, CGRect rect, BOOL aft
     UIView *overlay = [I27TBSystemTabsBridge overlayViewForBar:bar];
     CGRect frameInBar = [I27TBSystemTabsBridge overlayFrameInBar:bar];
     if (!overlay || CGRectIsEmpty(frameInBar) || CGRectIsEmpty(rect)) return nil;
-    I27TBInOverlaySnapshot = YES;
-    CGRect shifted = CGRectOffset(frameInBar, -rect.origin.x, -rect.origin.y);
     UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, rect.size.width, rect.size.height)];
     wrap.backgroundColor = UIColor.clearColor;
     wrap.opaque = NO;
     wrap.clipsToBounds = NO;
     wrap.userInteractionEnabled = NO;
+    if (I27TBSystemTabIsQQHost() && I27TBSystemTabPreferredHostView(bar) != nil) {
+        I27TBSystemTabNote(@"qq-snapshot-suppressed", bar);
+        I27TBWakeBarForHost(bar, 0.65);
+        return wrap;
+    }
+    I27TBInOverlaySnapshot = YES;
+    CGRect shifted = CGRectOffset(frameInBar, -rect.origin.x, -rect.origin.y);
     UIView *snap = nil;
     SEL liveSel = NSSelectorFromString(@"ngMakeLiveSnapshotView");
     if (liveSel && [overlay respondsToSelector:liveSel]) {
@@ -1684,6 +1896,11 @@ static void I27TBClearPortalOverlay(CALayer *portalLayer) {
 
 static void I27TBApplyPortalOverlay(CALayer *portalLayer, UITabBar *bar) {
     if (!portalLayer || !bar) return;
+    if (I27TBSystemTabIsQQHost() && I27TBSystemTabPreferredHostView(bar) != nil) {
+        I27TBClearPortalOverlay(portalLayer);
+        I27TBSystemTabNote(@"qq-portal-suppressed", bar);
+        return;
+    }
     UIView *overlay = [I27TBSystemTabsBridge overlayViewForBar:bar];
     CGRect frameInBar = [I27TBSystemTabsBridge overlayFrameInBar:bar];
     if (!overlay || CGRectIsEmpty(frameInBar)) {
@@ -1910,6 +2127,10 @@ static UIView *I27TBLegacyResizableSnapshotView(UITabBar *bar, SEL cmd, CGRect r
 
 static BOOL I27TBDrawHierarchy(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates) {
     if (!I27TBInOverlaySnapshot && I27TBIsBaseBar(bar) && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+        if (I27TBSystemTabIsQQHost() && I27TBSystemTabPreferredHostView(bar) != nil) {
+            I27TBSystemTabNote(@"qq-draw-suppressed", bar);
+            return YES;
+        }
         UIView *overlay = [I27TBSystemTabsBridge overlayViewForBar:bar];
         CGRect frameInBar = [I27TBSystemTabsBridge overlayFrameInBar:bar];
         CGRect bounds = bar.bounds;
@@ -1996,6 +2217,10 @@ static void I27TBRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx) {
         UITabBar *directBar = I27TBFindWatchedBarForLayer(layer, &exact);
         if (directBar && [I27TBSystemTabsBridge hasPresentedOverlay:directBar]) {
             if (!exact) return;
+            if (I27TBSystemTabIsQQHost() && I27TBSystemTabPreferredHostView(directBar) != nil) {
+                I27TBSystemTabNote(@"qq-render-suppressed", directBar);
+                return;
+            }
             UIView *overlay = [I27TBSystemTabsBridge overlayViewForBar:directBar];
             CGRect frameInBar = [I27TBSystemTabsBridge overlayFrameInBar:directBar];
             if (overlay && !CGRectIsEmpty(frameInBar)) {
@@ -2472,7 +2697,11 @@ static void (*I27TBOrigQQSkinSetCenter)(UIView *, SEL, CGPoint);
 static void (*I27TBOrigQQSkinSetTransform)(UIView *, SEL, CGAffineTransform);
 static void (*I27TBOrigQQSkinSuperview)(UIView *, SEL);
 static UIView *(*I27TBOrigQQSkinSnapshotView)(UIView *, SEL, BOOL);
+static UIView *(*I27TBOrigQQSkinSnapshotViewZeroArg)(UIView *, SEL);
+static UIView *(*I27TBOrigQQSkinPrivateSnapshotView)(UIView *, SEL, BOOL);
 static UIView *(*I27TBOrigQQSkinResizableSnapshotView)(UIView *, SEL, CGRect, BOOL, UIEdgeInsets);
+static UIView *(*I27TBOrigQQSkinPrivateResizableSnapshotView)(UIView *, SEL, CGRect, BOOL, UIEdgeInsets);
+static UIView *(*I27TBOrigQQSkinLegacyResizableSnapshotView)(UIView *, SEL, CGRect, UIEdgeInsets);
 static BOOL (*I27TBOrigQQSkinDrawHierarchy)(UIView *, SEL, CGRect, BOOL);
 static void (*I27TBOrigQQRootDisplayUnread)(UIView *, SEL, NSUInteger);
 static void (*I27TBOrigQQRootDisplayUnreadTrace)(UIView *, SEL, NSUInteger, id);
@@ -2489,6 +2718,9 @@ static void (*I27TBOrigQQNavWillShow)(UINavigationController *, SEL, UINavigatio
 static void (*I27TBOrigQQNavDidShow)(UINavigationController *, SEL, UINavigationController *, UIViewController *, BOOL);
 static void (*I27TBOrigQQNavWillPop)(UINavigationController *, SEL, id);
 static void (*I27TBOrigQQNavWillPopToRoot)(UINavigationController *, SEL, id);
+static UIViewController *(*I27TBOrigQQNavPopAnimated)(UINavigationController *, SEL, BOOL);
+static NSArray<UIViewController *> *(*I27TBOrigQQNavPopToRootAnimated)(UINavigationController *, SEL, BOOL);
+static NSArray<UIViewController *> *(*I27TBOrigQQNavPopToVCAnimated)(UINavigationController *, SEL, UIViewController *, BOOL);
 static void (*I27TBOrigQQNavDidPop)(UINavigationController *, SEL);
 static void (*I27TBOrigQQNavBeginInteractive)(UINavigationController *, SEL);
 static void (*I27TBOrigQQNavDismissDidEnd)(UINavigationController *, SEL, BOOL, BOOL);
@@ -2540,7 +2772,10 @@ static void I27TBQQSkinLayout(UIView *skin, SEL cmd) {
     I27TBOrigQQSkinLayout(skin, cmd);
     if (pthread_main_np() && !I27TBSystemTabIsCapturing()) {
         UITabBar *bar = I27TBFindQQBarForSkin(skin);
-        if (bar) I27TBQQScheduleBarUpdate(bar, NO);
+        if (bar) {
+            I27TBQQMaskSecondarySkin(skin, bar);
+            I27TBQQScheduleBarUpdate(bar, NO);
+        }
     }
 }
 
@@ -2550,6 +2785,7 @@ static void I27TBQQSkinSetFrame(UIView *skin, SEL cmd, CGRect frame) {
     if ((changed || skin.layer.animationKeys.count > 0) && pthread_main_np() && !I27TBSystemTabIsCapturing()) {
         UITabBar *bar = I27TBFindQQBarForSkin(skin);
         if (bar && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+            I27TBQQMaskSecondarySkin(skin, bar);
             [I27TBSystemTabsBridge wakeTransition:bar duration:0.65];
         }
     }
@@ -2561,6 +2797,7 @@ static void I27TBQQSkinSetCenter(UIView *skin, SEL cmd, CGPoint center) {
     if ((changed || skin.layer.animationKeys.count > 0) && pthread_main_np() && !I27TBSystemTabIsCapturing()) {
         UITabBar *bar = I27TBFindQQBarForSkin(skin);
         if (bar && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+            I27TBQQMaskSecondarySkin(skin, bar);
             [I27TBSystemTabsBridge wakeTransition:bar duration:0.65];
         }
     }
@@ -2572,6 +2809,7 @@ static void I27TBQQSkinSetTransform(UIView *skin, SEL cmd, CGAffineTransform tra
     if ((changed || skin.layer.animationKeys.count > 0) && pthread_main_np() && !I27TBSystemTabIsCapturing()) {
         UITabBar *bar = I27TBFindQQBarForSkin(skin);
         if (bar && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+            I27TBQQMaskSecondarySkin(skin, bar);
             [I27TBSystemTabsBridge wakeTransition:bar duration:0.65];
         }
     }
@@ -2581,7 +2819,10 @@ static void I27TBQQSkinSuperview(UIView *skin, SEL cmd) {
     I27TBOrigQQSkinSuperview(skin, cmd);
     if (pthread_main_np() && !I27TBSystemTabIsCapturing()) {
         UITabBar *bar = I27TBFindQQBarForSkin(skin);
-        if (bar) I27TBQQScheduleBarUpdate(bar, YES);
+        if (bar) {
+            I27TBQQMaskSecondarySkin(skin, bar);
+            I27TBQQScheduleBarUpdate(bar, YES);
+        }
     }
 }
 
@@ -2598,6 +2839,32 @@ static UIView *I27TBQQSkinSnapshotView(UIView *skin, SEL cmd, BOOL afterUpdates)
     return I27TBOrigQQSkinSnapshotView(skin, cmd, afterUpdates);
 }
 
+static UIView *I27TBQQSkinSnapshotViewZeroArg(UIView *skin, SEL cmd) {
+    if (!I27TBInOverlaySnapshot && pthread_main_np() && !I27TBSystemTabIsCapturing()) {
+        UITabBar *bar = I27TBFindQQBarForSkin(skin);
+        if (bar && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+            CGRect rectInBar = [skin convertRect:skin.bounds toView:bar];
+            if (CGRectIsEmpty(rectInBar)) rectInBar = bar.bounds;
+            UIView *wrap = I27TBMakeOverlaySnapshotView(bar, rectInBar, NO);
+            if (wrap) return wrap;
+        }
+    }
+    return I27TBOrigQQSkinSnapshotViewZeroArg(skin, cmd);
+}
+
+static UIView *I27TBQQSkinPrivateSnapshotView(UIView *skin, SEL cmd, BOOL afterUpdates) {
+    if (!I27TBInOverlaySnapshot && pthread_main_np() && !I27TBSystemTabIsCapturing()) {
+        UITabBar *bar = I27TBFindQQBarForSkin(skin);
+        if (bar && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+            CGRect rectInBar = [skin convertRect:skin.bounds toView:bar];
+            if (CGRectIsEmpty(rectInBar)) rectInBar = bar.bounds;
+            UIView *wrap = I27TBMakeOverlaySnapshotView(bar, rectInBar, afterUpdates);
+            if (wrap) return wrap;
+        }
+    }
+    return I27TBOrigQQSkinPrivateSnapshotView(skin, cmd, afterUpdates);
+}
+
 static UIView *I27TBQQSkinResizableSnapshotView(UIView *skin, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets) {
     if (!I27TBInOverlaySnapshot && pthread_main_np() && !I27TBSystemTabIsCapturing()) {
         UITabBar *bar = I27TBFindQQBarForSkin(skin);
@@ -2609,6 +2876,32 @@ static UIView *I27TBQQSkinResizableSnapshotView(UIView *skin, SEL cmd, CGRect re
         }
     }
     return I27TBOrigQQSkinResizableSnapshotView(skin, cmd, rect, afterUpdates, capInsets);
+}
+
+static UIView *I27TBQQSkinPrivateResizableSnapshotView(UIView *skin, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets) {
+    if (!I27TBInOverlaySnapshot && pthread_main_np() && !I27TBSystemTabIsCapturing()) {
+        UITabBar *bar = I27TBFindQQBarForSkin(skin);
+        if (bar && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+            CGRect rectInBar = [skin convertRect:rect toView:bar];
+            if (CGRectIsEmpty(rectInBar)) rectInBar = bar.bounds;
+            UIView *wrap = I27TBMakeOverlaySnapshotView(bar, rectInBar, afterUpdates);
+            if (wrap) return wrap;
+        }
+    }
+    return I27TBOrigQQSkinPrivateResizableSnapshotView(skin, cmd, rect, afterUpdates, capInsets);
+}
+
+static UIView *I27TBQQSkinLegacyResizableSnapshotView(UIView *skin, SEL cmd, CGRect rect, UIEdgeInsets capInsets) {
+    if (!I27TBInOverlaySnapshot && pthread_main_np() && !I27TBSystemTabIsCapturing()) {
+        UITabBar *bar = I27TBFindQQBarForSkin(skin);
+        if (bar && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+            CGRect rectInBar = [skin convertRect:rect toView:bar];
+            if (CGRectIsEmpty(rectInBar)) rectInBar = bar.bounds;
+            UIView *wrap = I27TBMakeOverlaySnapshotView(bar, rectInBar, NO);
+            if (wrap) return wrap;
+        }
+    }
+    return I27TBOrigQQSkinLegacyResizableSnapshotView(skin, cmd, rect, capInsets);
 }
 
 static BOOL I27TBQQSkinDrawHierarchy(UIView *skin, SEL cmd, CGRect rect, BOOL afterUpdates) {
@@ -2626,7 +2919,10 @@ static void I27TBQQSkinSetHidden(UIView *skin, SEL cmd, BOOL hidden) {
     I27TBOrigQQSkinSetHidden(skin, cmd, hidden);
     if (changed && pthread_main_np() && !I27TBSystemTabIsCapturing()) {
         UITabBar *bar = I27TBFindQQBarForSkin(skin);
-        if (bar) I27TBQQScheduleBarUpdate(bar, YES);
+        if (bar) {
+            I27TBQQMaskSecondarySkin(skin, bar);
+            I27TBQQScheduleBarUpdate(bar, YES);
+        }
     }
 }
 
@@ -2635,7 +2931,10 @@ static void I27TBQQSkinSetAlpha(UIView *skin, SEL cmd, CGFloat alpha) {
     I27TBOrigQQSkinSetAlpha(skin, cmd, alpha);
     if (changed && pthread_main_np() && !I27TBSystemTabIsCapturing()) {
         UITabBar *bar = I27TBFindQQBarForSkin(skin);
-        if (bar) I27TBQQScheduleBarUpdate(bar, YES);
+        if (bar) {
+            I27TBQQMaskSecondarySkin(skin, bar);
+            I27TBQQScheduleBarUpdate(bar, YES);
+        }
     }
 }
 
@@ -2790,6 +3089,8 @@ static void I27TBQQNavWillShow(UINavigationController *nav, SEL cmd, UINavigatio
         UITabBar *bar = I27TBFindQQBarForNav(nc ?: nav);
         if (bar) {
             if ([I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+                I27TBSystemTabSyncSecondaryMask(bar, YES);
+                I27TBQQSuppressTransitionBars(bar);
                 [I27TBSystemTabsBridge wakeTransition:bar duration:animated ? 0.85 : 0.30];
             }
             I27TBQQScheduleBarUpdate(bar, YES);
@@ -2804,6 +3105,7 @@ static void I27TBQQNavDidShow(UINavigationController *nav, SEL cmd, UINavigation
         if (bar) {
             [I27TBSystemTabsBridge update:bar];
             if ([I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+                I27TBSystemTabSyncSecondaryMask(bar, YES);
                 [I27TBSystemTabsBridge wakeTransition:bar duration:0.35];
             }
             I27TBQQScheduleBarUpdate(bar, YES);
@@ -2822,6 +3124,8 @@ static void I27TBQQNavBeginInteractive(UINavigationController *nav, SEL cmd) {
         if (bar) {
             [I27TBSystemTabsBridge update:bar];
             if ([I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+                I27TBSystemTabSyncSecondaryMask(bar, YES);
+                I27TBQQSuppressTransitionBars(bar);
                 [I27TBSystemTabsBridge wakeTransition:bar duration:0.85];
             }
             I27TBQQScheduleBarUpdate(bar, YES);
@@ -2830,6 +3134,12 @@ static void I27TBQQNavBeginInteractive(UINavigationController *nav, SEL cmd) {
 }
 
 static void I27TBQQNavWillPopArg(UINavigationController *nav, SEL cmd, id vc) {
+    if (pthread_main_np() && !I27TBSystemTabIsCapturing()) {
+        UITabBar *preBar = I27TBFindQQBarForNav(nav);
+        if (preBar && [I27TBSystemTabsBridge hasPresentedOverlay:preBar]) {
+            I27TBSystemTabSyncSecondaryMask(preBar, YES);
+        }
+    }
     if (cmd == NSSelectorFromString(@"willPopToRootViewController:")) {
         if (I27TBOrigQQNavWillPopToRoot) I27TBOrigQQNavWillPopToRoot(nav, cmd, vc);
     } else if (I27TBOrigQQNavWillPop) {
@@ -2839,11 +3149,67 @@ static void I27TBQQNavWillPopArg(UINavigationController *nav, SEL cmd, id vc) {
         UITabBar *bar = I27TBFindQQBarForNav(nav);
         if (bar) {
             if ([I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+                I27TBSystemTabSyncSecondaryMask(bar, YES);
+                I27TBQQSuppressTransitionBars(bar);
                 [I27TBSystemTabsBridge wakeTransition:bar duration:0.85];
             }
             I27TBQQScheduleBarUpdate(bar, YES);
         }
     }
+}
+
+static UIViewController *I27TBQQNavPopAnimated(UINavigationController *nav, SEL cmd, BOOL animated) {
+    UITabBar *preBar = (pthread_main_np() && !I27TBSystemTabIsCapturing()) ? I27TBFindQQBarForNav(nav) : nil;
+    if (preBar && [I27TBSystemTabsBridge hasPresentedOverlay:preBar]) {
+        I27TBSystemTabSyncSecondaryMask(preBar, YES);
+    }
+    UIViewController *popped = I27TBOrigQQNavPopAnimated(nav, cmd, animated);
+    if (pthread_main_np() && !I27TBSystemTabIsCapturing()) {
+        UITabBar *bar = preBar ?: I27TBFindQQBarForNav(nav);
+        if (bar && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+            I27TBSystemTabSyncSecondaryMask(bar, YES);
+            I27TBQQSuppressTransitionBars(bar);
+            [I27TBSystemTabsBridge wakeTransition:bar duration:animated ? 0.85 : 0.30];
+            I27TBQQScheduleBarUpdate(bar, YES);
+        }
+    }
+    return popped;
+}
+
+static NSArray<UIViewController *> *I27TBQQNavPopToRootAnimated(UINavigationController *nav, SEL cmd, BOOL animated) {
+    UITabBar *preBar = (pthread_main_np() && !I27TBSystemTabIsCapturing()) ? I27TBFindQQBarForNav(nav) : nil;
+    if (preBar && [I27TBSystemTabsBridge hasPresentedOverlay:preBar]) {
+        I27TBSystemTabSyncSecondaryMask(preBar, YES);
+    }
+    NSArray<UIViewController *> *popped = I27TBOrigQQNavPopToRootAnimated(nav, cmd, animated);
+    if (pthread_main_np() && !I27TBSystemTabIsCapturing()) {
+        UITabBar *bar = preBar ?: I27TBFindQQBarForNav(nav);
+        if (bar && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+            I27TBSystemTabSyncSecondaryMask(bar, YES);
+            I27TBQQSuppressTransitionBars(bar);
+            [I27TBSystemTabsBridge wakeTransition:bar duration:animated ? 0.85 : 0.30];
+            I27TBQQScheduleBarUpdate(bar, YES);
+        }
+    }
+    return popped;
+}
+
+static NSArray<UIViewController *> *I27TBQQNavPopToVCAnimated(UINavigationController *nav, SEL cmd, UIViewController *vc, BOOL animated) {
+    UITabBar *preBar = (pthread_main_np() && !I27TBSystemTabIsCapturing()) ? I27TBFindQQBarForNav(nav) : nil;
+    if (preBar && [I27TBSystemTabsBridge hasPresentedOverlay:preBar]) {
+        I27TBSystemTabSyncSecondaryMask(preBar, YES);
+    }
+    NSArray<UIViewController *> *popped = I27TBOrigQQNavPopToVCAnimated(nav, cmd, vc, animated);
+    if (pthread_main_np() && !I27TBSystemTabIsCapturing()) {
+        UITabBar *bar = preBar ?: I27TBFindQQBarForNav(nav);
+        if (bar && [I27TBSystemTabsBridge hasPresentedOverlay:bar]) {
+            I27TBSystemTabSyncSecondaryMask(bar, YES);
+            I27TBQQSuppressTransitionBars(bar);
+            [I27TBSystemTabsBridge wakeTransition:bar duration:animated ? 0.85 : 0.30];
+            I27TBQQScheduleBarUpdate(bar, YES);
+        }
+    }
+    return popped;
 }
 
 static void I27TBQQNavDismissDidEnd(UINavigationController *nav, SEL cmd, BOOL finished, BOOL cancelled) {
@@ -2912,6 +3278,41 @@ static void I27TBInstallQQHooks(void) {
                 }
             }
         }
+        if (!I27TBOrigQQSkinSnapshotViewZeroArg) {
+            SEL sel = NSSelectorFromString(@"snapshotView");
+            Method m = sel ? class_getInstanceMethod(skinCls, sel) : NULL;
+            if (m && method_getNumberOfArguments(m) == 2) {
+                char ret[8] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                if (ret[0] == '@') {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)I27TBQQSkinSnapshotViewZeroArg) {
+                        I27TBOrigQQSkinSnapshotViewZeroArg = (UIView *(*)(UIView *, SEL))orig;
+                        if (!class_addMethod(skinCls, sel, (IMP)I27TBQQSkinSnapshotViewZeroArg, method_getTypeEncoding(m))) {
+                            I27TBOrigQQSkinSnapshotViewZeroArg = (UIView *(*)(UIView *, SEL))method_setImplementation(m, (IMP)I27TBQQSkinSnapshotViewZeroArg);
+                        }
+                    }
+                }
+            }
+        }
+        if (!I27TBOrigQQSkinPrivateSnapshotView) {
+            SEL sel = NSSelectorFromString(@"_snapshotViewAfterScreenUpdates:");
+            Method m = sel ? class_getInstanceMethod(skinCls, sel) : NULL;
+            if (m && method_getNumberOfArguments(m) == 3) {
+                char ret[8] = {0}, a0[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                if (ret[0] == '@' && strcmp(a0, @encode(BOOL)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)I27TBQQSkinPrivateSnapshotView) {
+                        I27TBOrigQQSkinPrivateSnapshotView = (UIView *(*)(UIView *, SEL, BOOL))orig;
+                        if (!class_addMethod(skinCls, sel, (IMP)I27TBQQSkinPrivateSnapshotView, method_getTypeEncoding(m))) {
+                            I27TBOrigQQSkinPrivateSnapshotView = (UIView *(*)(UIView *, SEL, BOOL))method_setImplementation(m, (IMP)I27TBQQSkinPrivateSnapshotView);
+                        }
+                    }
+                }
+            }
+        }
         if (!I27TBOrigQQSkinResizableSnapshotView) {
             SEL sel = @selector(resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:);
             Method m = class_getInstanceMethod(skinCls, sel);
@@ -2928,6 +3329,46 @@ static void I27TBInstallQQHooks(void) {
                         I27TBOrigQQSkinResizableSnapshotView = (UIView *(*)(UIView *, SEL, CGRect, BOOL, UIEdgeInsets))orig;
                         if (!class_addMethod(skinCls, sel, (IMP)I27TBQQSkinResizableSnapshotView, method_getTypeEncoding(m))) {
                             I27TBOrigQQSkinResizableSnapshotView = (UIView *(*)(UIView *, SEL, CGRect, BOOL, UIEdgeInsets))method_setImplementation(m, (IMP)I27TBQQSkinResizableSnapshotView);
+                        }
+                    }
+                }
+            }
+        }
+        if (!I27TBOrigQQSkinPrivateResizableSnapshotView) {
+            SEL sel = NSSelectorFromString(@"_resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:");
+            Method m = sel ? class_getInstanceMethod(skinCls, sel) : NULL;
+            if (m && method_getNumberOfArguments(m) == 5) {
+                char ret[8] = {0}, a0[64] = {0}, a1[16] = {0}, a2[64] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                method_getArgumentType(m, 3, a1, sizeof(a1));
+                method_getArgumentType(m, 4, a2, sizeof(a2));
+                if (ret[0] == '@' && strcmp(a0, @encode(CGRect)) == 0 &&
+                    strcmp(a1, @encode(BOOL)) == 0 && strcmp(a2, @encode(UIEdgeInsets)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)I27TBQQSkinPrivateResizableSnapshotView) {
+                        I27TBOrigQQSkinPrivateResizableSnapshotView = (UIView *(*)(UIView *, SEL, CGRect, BOOL, UIEdgeInsets))orig;
+                        if (!class_addMethod(skinCls, sel, (IMP)I27TBQQSkinPrivateResizableSnapshotView, method_getTypeEncoding(m))) {
+                            I27TBOrigQQSkinPrivateResizableSnapshotView = (UIView *(*)(UIView *, SEL, CGRect, BOOL, UIEdgeInsets))method_setImplementation(m, (IMP)I27TBQQSkinPrivateResizableSnapshotView);
+                        }
+                    }
+                }
+            }
+        }
+        if (!I27TBOrigQQSkinLegacyResizableSnapshotView) {
+            SEL sel = NSSelectorFromString(@"resizableSnapshotFromRect:withCapInsets:");
+            Method m = sel ? class_getInstanceMethod(skinCls, sel) : NULL;
+            if (m && method_getNumberOfArguments(m) == 4) {
+                char ret[8] = {0}, a0[64] = {0}, a1[64] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                method_getArgumentType(m, 3, a1, sizeof(a1));
+                if (ret[0] == '@' && strcmp(a0, @encode(CGRect)) == 0 && strcmp(a1, @encode(UIEdgeInsets)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)I27TBQQSkinLegacyResizableSnapshotView) {
+                        I27TBOrigQQSkinLegacyResizableSnapshotView = (UIView *(*)(UIView *, SEL, CGRect, UIEdgeInsets))orig;
+                        if (!class_addMethod(skinCls, sel, (IMP)I27TBQQSkinLegacyResizableSnapshotView, method_getTypeEncoding(m))) {
+                            I27TBOrigQQSkinLegacyResizableSnapshotView = (UIView *(*)(UIView *, SEL, CGRect, UIEdgeInsets))method_setImplementation(m, (IMP)I27TBQQSkinLegacyResizableSnapshotView);
                         }
                     }
                 }
@@ -3109,6 +3550,61 @@ static void I27TBInstallQQHooks(void) {
         if (willPopSel) I27TBInstall(navCls, willPopSel, (IMP)I27TBQQNavWillPopArg, (IMP *)&I27TBOrigQQNavWillPop, 3);
         SEL willPopRootSel = NSSelectorFromString(@"willPopToRootViewController:");
         if (willPopRootSel) I27TBInstall(navCls, willPopRootSel, (IMP)I27TBQQNavWillPopArg, (IMP *)&I27TBOrigQQNavWillPopToRoot, 3);
+        if (!I27TBOrigQQNavPopAnimated) {
+            SEL sel = @selector(popViewControllerAnimated:);
+            Method m = class_getInstanceMethod(navCls, sel);
+            if (m && method_getNumberOfArguments(m) == 3) {
+                char ret[8] = {0}, a0[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                if (ret[0] == '@' && strcmp(a0, @encode(BOOL)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)I27TBQQNavPopAnimated) {
+                        I27TBOrigQQNavPopAnimated = (UIViewController *(*)(UINavigationController *, SEL, BOOL))orig;
+                        if (!class_addMethod(navCls, sel, (IMP)I27TBQQNavPopAnimated, method_getTypeEncoding(m))) {
+                            I27TBOrigQQNavPopAnimated = (UIViewController *(*)(UINavigationController *, SEL, BOOL))method_setImplementation(m, (IMP)I27TBQQNavPopAnimated);
+                        }
+                    }
+                }
+            }
+        }
+        if (!I27TBOrigQQNavPopToRootAnimated) {
+            SEL sel = @selector(popToRootViewControllerAnimated:);
+            Method m = class_getInstanceMethod(navCls, sel);
+            if (m && method_getNumberOfArguments(m) == 3) {
+                char ret[8] = {0}, a0[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                if (ret[0] == '@' && strcmp(a0, @encode(BOOL)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)I27TBQQNavPopToRootAnimated) {
+                        I27TBOrigQQNavPopToRootAnimated = (NSArray<UIViewController *> *(*)(UINavigationController *, SEL, BOOL))orig;
+                        if (!class_addMethod(navCls, sel, (IMP)I27TBQQNavPopToRootAnimated, method_getTypeEncoding(m))) {
+                            I27TBOrigQQNavPopToRootAnimated = (NSArray<UIViewController *> *(*)(UINavigationController *, SEL, BOOL))method_setImplementation(m, (IMP)I27TBQQNavPopToRootAnimated);
+                        }
+                    }
+                }
+            }
+        }
+        if (!I27TBOrigQQNavPopToVCAnimated) {
+            SEL sel = @selector(popToViewController:animated:);
+            Method m = class_getInstanceMethod(navCls, sel);
+            if (m && method_getNumberOfArguments(m) == 4) {
+                char ret[8] = {0}, a0[16] = {0}, a1[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                method_getArgumentType(m, 3, a1, sizeof(a1));
+                if (ret[0] == '@' && a0[0] == '@' && strcmp(a1, @encode(BOOL)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)I27TBQQNavPopToVCAnimated) {
+                        I27TBOrigQQNavPopToVCAnimated = (NSArray<UIViewController *> *(*)(UINavigationController *, SEL, UIViewController *, BOOL))orig;
+                        if (!class_addMethod(navCls, sel, (IMP)I27TBQQNavPopToVCAnimated, method_getTypeEncoding(m))) {
+                            I27TBOrigQQNavPopToVCAnimated = (NSArray<UIViewController *> *(*)(UINavigationController *, SEL, UIViewController *, BOOL))method_setImplementation(m, (IMP)I27TBQQNavPopToVCAnimated);
+                        }
+                    }
+                }
+            }
+        }
         SEL didPopSel = NSSelectorFromString(@"didPopViewControllers");
         if (didPopSel) I27TBInstall(navCls, didPopSel, (IMP)I27TBQQNavBeginInteractive, (IMP *)&I27TBOrigQQNavDidPop, 2);
         SEL beginInterSel = NSSelectorFromString(@"beginInteractiveTransition");

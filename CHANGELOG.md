@@ -1,5 +1,11 @@
 # История изменений
 
+## 0.3.40 — 修复 QQ 二级页返回时闪现原生扁平底栏
+
+- 在 `TabBarFeature/Sources/Host.m` 中常驻遮罩 `QQSkinTabBar.layer`（不再因 `[skin isDescendantOfView:bar]` 跳过），并在 `QQSkinTabBar` 布局/移入父视图/帧变化时同步兜底补罩，避免直接抓屏或临时移出 `UITabBar` 时暴露原底栏。
+- 补齐 `QQSkinTabBar` 全部 7 个快照/私有快照钩子（新增 `snapshotView`、`_snapshotViewAfterScreenUpdates:`、`_resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:`、`resizableSnapshotFromRect:withCapInsets:`）；QQ 固定宿主模式（`NGSystemTabPreferredHostView != nil`）下底栏快照/Portal/层级绘制返回透明占位，避免盖住或重影下方已就位的液态胶囊（非 QQ 宿主如微信零行为变化）。
+- 挂接 `QQNavigationController` 标准 `popViewControllerAnimated:` / `popToRootViewControllerAnimated:` / `popToViewController:animated:` 并在转场期扫描抑制转场容器内的底部原生扁平底栏/快照视图（`NGQQSuppressTransitionBars`，关闭开关 `detach` 时自动还原）。
+
 ## 0.3.39 — 完整原样同步 27TabBar 0.6.7 + 修复 deb GNU tar 打包格式
 
 - 完整保留 `iOS27Animations/TabBarFeature/Upstream/`（`ning682/27TabBar` `0.6.7` `63182f0`，61 个文件逐字节未修改，SHA-256 清单核验），直接由上游原生 `Upstream/tools/stage.py` 生成 33 份 Swift 零二次修改，完整引入固定全宽 Metal 视口 + GPU 缓存、满血 1.0x 清晰度、QQ 原生底栏适配、微信实时毛玻璃快照及 0.6.7 QQ/微信延迟切页与引用计数防断裂迁移保护，仅保留最小开关门控与独立资源包路径定位。

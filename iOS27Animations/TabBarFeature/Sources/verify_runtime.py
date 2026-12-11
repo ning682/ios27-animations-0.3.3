@@ -93,4 +93,13 @@ for filename, source in [("Host.m", host), ("TabBarIntegration.m", integration)]
         check(declaration is not None, filename + " forward declaration: " + match.group(1))
 check(all("I27TB" + name in header for name in ["IsEnabled", "CanInstallHooks", "InstallHostHooks"]),
       "public integration functions use private I27TB prefix")
+check("if (!presented || !skin) {" in host and "[skin isDescendantOfView:bar]" in host.split("NGSystemTabSecondaryHostView", 1)[1].split("NGSystemTabPreferredHostView", 1)[0],
+      "QQSkinTabBar always receives permanent mask even when nested inside UITabBar")
+check(all(tok in host for tok in [
+    "NGQQMaskSecondarySkin", "NGQQSuppressTransitionBars", "NGQQRestoreMaskedTransViews",
+    "NGQQSkinSnapshotViewZeroArg", "NGQQSkinPrivateSnapshotView",
+    "NGQQSkinPrivateResizableSnapshotView", "NGQQSkinLegacyResizableSnapshotView",
+    "NGQQNavPopAnimated", "NGQQNavPopToRootAnimated", "NGQQNavPopToVCAnimated",
+    "qq-snapshot-suppressed",
+]), "QQ secondary-page return native tabbar suppression and all 7 QQSkinTabBar snapshot hooks present")
 print("\n%d source checks passed. No linking/build/injection/runtime execution performed." % checks)
