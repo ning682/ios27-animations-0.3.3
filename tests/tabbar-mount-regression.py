@@ -89,7 +89,23 @@ S = _patch_standin(
 S = _patch_standin(
     S,
     'func NGSystemTabControls(_ bar: UITabBar, _ count: Int) -> [UIView]? { bar.controls }',
-    'func NGSystemTabControls(_ bar: UITabBar, _ count: Int) -> [UIView]? {\n    guard let controls = bar.controls, controls.count == count else { return nil }; return controls\n}',
+    'func NGSystemTabControls(_ bar: UITabBar, _ count: Int) -> [UIView]? {\n    guard let controls = bar.controls else { return nil }\n    if testDouyinBar { return controls.count >= 2 ? controls : nil }\n    guard controls.count == count else { return nil }; return controls\n}',
+)
+S = _patch_standin(
+    S,
+    '''    if nativeAllowsSelection, let items = bar.items, index < items.count {
+        bar.selectedItem = items[index]
+        SystemTabsBridge.update(bar) // Synchronous native layout must not re-enter selection.
+    }''',
+    '''    if nativeAllowsSelection {
+        if testDouyinBar, let controls = bar.controls, index < controls.count {
+            for (i, c) in controls.enumerated() { c.isSelected = (i == index) }
+            SystemTabsBridge.update(bar)
+        } else if let items = bar.items, index < items.count {
+            bar.selectedItem = items[index]
+            SystemTabsBridge.update(bar) // Synchronous native layout must not re-enter selection.
+        }
+    }''',
 )
 S = _patch_standin(
     S,
@@ -101,6 +117,11 @@ func NGSystemTabUnwatchBarLayer(_ bar: UITabBar) {}''',
 var testEnabled = true
 var testStandaloneSearch = false
 var testAdaptiveWidth = false
+var testDouyinHost = false
+var testDouyinBar = false
+var testDouyinPlusView: UIView? = nil
+var testDouyinPlusActivations = 0
+var testDouyinSameTabAttached = 0
 var testDeferred = 0
 var testNotes: [String] = []
 var testWatchedBarLayers: [ObjectIdentifier: CALayer] = [:]
@@ -109,12 +130,33 @@ class TestSearchButton: UIView {
     var isSelectedState = false
     var isEnabledState = true
     var configuredTitle: String?
+    var configuredAccessibility: String?
     var configuredDark = false
 }
 func I27TBIsEnabled() -> Bool { testEnabled }
 func I27TBStandaloneSearchEnabled() -> Bool { testEnabled && testStandaloneSearch }
 func I27TBAdaptiveWidthEnabled() -> Bool { testEnabled && testAdaptiveWidth }
 func I27TBDeferUntilCaptureEnds() { testDeferred += 1 }
+func NGSystemTabIsDouyinHost() -> Bool { testDouyinHost }
+func NGSystemTabIsDouyinBar(_ bar: UITabBar) -> Bool { testDouyinHost && testDouyinBar }
+func NGSystemTabDouyinPlusButton(_ bar: UITabBar) -> UIView? { (testDouyinHost && testDouyinBar) ? testDouyinPlusView : nil }
+func NGActivateDouyinPlusButton(_ bar: UITabBar) -> Bool {
+    guard testDouyinHost, testDouyinBar, testDouyinPlusView != nil else { return false }
+    testDouyinPlusActivations += 1
+    return true
+}
+func NGSystemTabDouyinTextIcon(_ bar: UITabBar, _ title: String?) -> UIImage? {
+    guard let title, !title.isEmpty else { return nil }
+    return UIImage()
+}
+func NGSystemTabDouyinPlusIcon(_ bar: UITabBar) -> UIImage? { UIImage() }
+func NGSystemTabDouyinTintColor(_ selected: Bool, _ dark: Bool) -> UIColor {
+    if dark { return selected ? .white : .clear }
+    return selected ? .black : .clear
+}
+func NGSystemTabAttachDouyinSameTabTap(_ glass: UIView, _ bar: UITabBar, _ selectedIndexProvider: @escaping () -> Int, _ isDraggingProvider: @escaping () -> Bool) {
+    testDouyinSameTabAttached += 1
+}
 func NGSystemTabItemIsSearch(_ item: UITabBarItem, _ control: UIView, _ title: String?) -> Bool {
     let raw = (title ?? item.title ?? item.accessibilityLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     return raw == "搜索" || raw == "search"
@@ -129,6 +171,7 @@ func NGSystemTabConfigureSearchButton(_ button: UIView, _ icon: UIImage?, _ sele
     btn.isSelectedState = selected
     btn.isEnabledState = enabled
     btn.configuredTitle = title
+    btn.configuredAccessibility = accessibilityLabel
     btn.configuredDark = dark
     btn.overrideUserInterfaceStyle = overrideStyle
 }

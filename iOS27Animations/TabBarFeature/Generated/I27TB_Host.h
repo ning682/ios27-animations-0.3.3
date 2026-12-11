@@ -27,6 +27,17 @@ void I27TBSystemTabConfigureSearchButton(UIView *button,
                                       UIUserInterfaceStyle overrideStyle);
 void I27TBSystemTabTeardownSearchButton(UIView *button);
 BOOL I27TBSystemTabIsQQHost(void);
+BOOL I27TBSystemTabIsDouyinHost(void);
+BOOL I27TBSystemTabIsDouyinBar(UITabBar *bar);
+UIView * _Nullable I27TBSystemTabDouyinPlusButton(UITabBar *bar);
+BOOL I27TBActivateDouyinPlusButton(UITabBar *bar);
+UIImage * _Nullable I27TBSystemTabDouyinTextIcon(UITabBar *bar, NSString * _Nullable title);
+UIImage * _Nullable I27TBSystemTabDouyinPlusIcon(UITabBar *bar);
+UIColor *I27TBSystemTabDouyinTintColor(BOOL selected, BOOL dark);
+void I27TBSystemTabAttachDouyinSameTabTap(UIView *glass,
+                                       UITabBar *bar,
+                                       NSInteger (^selectedIndexProvider)(void),
+                                       BOOL (^isDraggingProvider)(void));
 UIView * _Nullable I27TBSystemTabSecondaryHostView(UITabBar *bar);
 UIView * _Nullable I27TBSystemTabPreferredHostView(UITabBar *bar);
 NSInteger I27TBSystemTabTransitionState(UITabBar *bar);

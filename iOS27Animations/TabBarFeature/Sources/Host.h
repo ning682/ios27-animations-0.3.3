@@ -27,6 +27,17 @@ void NGSystemTabConfigureSearchButton(UIView *button,
                                       UIUserInterfaceStyle overrideStyle);
 void NGSystemTabTeardownSearchButton(UIView *button);
 BOOL NGSystemTabIsQQHost(void);
+BOOL NGSystemTabIsDouyinHost(void);
+BOOL NGSystemTabIsDouyinBar(UITabBar *bar);
+UIView * _Nullable NGSystemTabDouyinPlusButton(UITabBar *bar);
+BOOL NGActivateDouyinPlusButton(UITabBar *bar);
+UIImage * _Nullable NGSystemTabDouyinTextIcon(UITabBar *bar, NSString * _Nullable title);
+UIImage * _Nullable NGSystemTabDouyinPlusIcon(UITabBar *bar);
+UIColor *NGSystemTabDouyinTintColor(BOOL selected, BOOL dark);
+void NGSystemTabAttachDouyinSameTabTap(UIView *glass,
+                                       UITabBar *bar,
+                                       NSInteger (^selectedIndexProvider)(void),
+                                       BOOL (^isDraggingProvider)(void));
 UIView * _Nullable NGSystemTabSecondaryHostView(UITabBar *bar);
 UIView * _Nullable NGSystemTabPreferredHostView(UITabBar *bar);
 NSInteger NGSystemTabTransitionState(UITabBar *bar);

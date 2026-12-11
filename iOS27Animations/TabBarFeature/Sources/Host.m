@@ -150,6 +150,28 @@ static NSArray<UIViewController *> *NGQQNavPopToRootAnimated(UINavigationControl
 static NSArray<UIViewController *> *NGQQNavPopToVCAnimated(UINavigationController *nav, SEL cmd, UIViewController *vc, BOOL animated);
 static void NGQQNavDismissDidEnd(UINavigationController *nav, SEL cmd, BOOL finished, BOOL cancelled);
 static void NGInstallQQHooks(void);
+static Class NGDouyinTabBarClass(void);
+static Class NGDouyinGeneralButtonClass(void);
+static Class NGDouyinPlusButtonClass(void);
+static Class NGDouyinTextViewClass(void);
+static Class NGDouyinBadgeContainerClass(void);
+static Class NGDouyinDUXBadgeClass(void);
+static UITabBar *NGFindDouyinBarForView(UIView *view);
+static NSArray<UIView *> *NGDouyinTabControls(UITabBar *bar);
+static NSInteger NGDouyinButtonStatus(UIView *control);
+static NSString *NGDouyinButtonTitle(UIView *control, NSString *badgeValue);
+static NSString *NGDouyinBadgeValue(UIView *control);
+static UIUserInterfaceStyle NGDouyinEffectiveStyle(UITabBar *bar, UIUserInterfaceStyle baseStyle);
+static BOOL NGColorLuminance(UIColor *color, CGFloat *outLuminance);
+static BOOL NGInvokeTapGestureTargets(UIView *root);
+static BOOL NGDouyinActivateControl(UITabBar *bar, UIView *control, NSInteger index);
+static void NGDouyinScheduleBarUpdate(UITabBar *bar);
+static UIView *NGDouyinBarHit(UITabBar *bar, SEL cmd, CGPoint pt, UIEvent *event);
+static void NGDouyinBarLayout(UITabBar *bar, SEL cmd);
+static void NGDouyinBarSetHidden(UITabBar *bar, SEL cmd, BOOL hidden);
+static void NGDouyinButtonSetStatus(UIView *button, SEL cmd, NSInteger status);
+static void NGDouyinBadgeLayout(UIView *badgeContainer, SEL cmd);
+static void NGInstallDouyinHooks(void);
 static void NGInstallAll(void);
 
 typedef UIView *(*NGHitIMP)(UITabBar *, SEL, CGPoint, UIEvent *);
@@ -266,6 +288,564 @@ BOOL NGSystemTabIsQQHost(void) {
         isQQ = (NGQQSkinTabBarClass() != nil && NGQQButtonClass() != nil);
     });
     return isQQ;
+}
+
+static Class NGDouyinTabBarClass(void) {
+    static Class cached;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cached = NSClassFromString(@"AWENormalModeTabBar"); });
+    return cached;
+}
+
+static Class NGDouyinGeneralButtonClass(void) {
+    static Class cached;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cached = NSClassFromString(@"AWENormalModeTabBarGeneralButton"); });
+    return cached;
+}
+
+static Class NGDouyinPlusButtonClass(void) {
+    static Class cached;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cached = NSClassFromString(@"AWENormalModeTabBarGeneralPlusButton"); });
+    return cached;
+}
+
+static Class NGDouyinTextViewClass(void) {
+    static Class cached;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cached = NSClassFromString(@"AWENormalModeTabBarTextView"); });
+    return cached;
+}
+
+static Class NGDouyinBadgeContainerClass(void) {
+    static Class cached;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cached = NSClassFromString(@"AWENormalModeTabBarBadgeContainerView"); });
+    return cached;
+}
+
+static Class NGDouyinDUXBadgeClass(void) {
+    static Class cached;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cached = NSClassFromString(@"DUXBadge"); });
+    return cached;
+}
+
+BOOL NGSystemTabIsDouyinHost(void) {
+    static BOOL isDouyin;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        isDouyin = (NGDouyinTabBarClass() != nil && NGDouyinGeneralButtonClass() != nil);
+    });
+    return isDouyin;
+}
+
+BOOL NGSystemTabIsDouyinBar(UITabBar *bar) {
+    if (!NGSystemTabIsDouyinHost() || !bar) return NO;
+    Class cls = NGDouyinTabBarClass();
+    return cls != nil && [bar isKindOfClass:cls];
+}
+
+static UITabBar *NGFindDouyinBarForView(UIView *view) {
+    if (!NGSystemTabIsDouyinHost() || !view) return nil;
+    Class cls = NGDouyinTabBarClass();
+    UIView *cur = view;
+    for (int hop = 0; cur && hop < 8; ++hop) {
+        if (cls && [cur isKindOfClass:cls] && [cur isKindOfClass:UITabBar.class]) {
+            return (UITabBar *)cur;
+        }
+        cur = cur.superview;
+    }
+    return nil;
+}
+
+static NSArray<UIView *> *NGDouyinTabControls(UITabBar *bar) {
+    if (!NGSystemTabIsDouyinBar(bar) || !bar.window) return nil;
+    Class btnCls = NGDouyinGeneralButtonClass();
+    Class plusCls = NGDouyinPlusButtonClass();
+    Class sysBtnCls = NGTabBarButtonClass();
+    if (!btnCls) return nil;
+    NSMutableArray<UIView *> *controls = [NSMutableArray arrayWithCapacity:5];
+    NSMutableArray<UIView *> *queue = [bar.subviews mutableCopy];
+    for (NSUInteger i = 0; i < queue.count && i < 64; ++i) {
+        UIView *sub = queue[i];
+        if (sub.hidden || sub.alpha <= 0.01) continue;
+        if ([sub isKindOfClass:btnCls]) {
+            if (!CGRectIsEmpty(sub.bounds)) [controls addObject:sub];
+            continue;
+        }
+        if ((plusCls && [sub isKindOfClass:plusCls]) || (sysBtnCls && [sub isKindOfClass:sysBtnCls])) {
+            continue;
+        }
+        if (queue.count + sub.subviews.count <= 64) {
+            [queue addObjectsFromArray:sub.subviews];
+        }
+    }
+    if (controls.count < 2 || controls.count > 5) return nil;
+    return NGValidatedControls(bar, controls, controls.count);
+}
+
+UIView *NGSystemTabDouyinPlusButton(UITabBar *bar) {
+    if (!NGSystemTabIsDouyinBar(bar) || !bar.window) return nil;
+    Class plusCls = NGDouyinPlusButtonClass();
+    Class btnCls = NGDouyinGeneralButtonClass();
+    Class sysBtnCls = NGTabBarButtonClass();
+    if (!plusCls) return nil;
+    NSMutableArray<UIView *> *queue = [bar.subviews mutableCopy];
+    for (NSUInteger i = 0; i < queue.count && i < 64; ++i) {
+        UIView *sub = queue[i];
+        if (sub.hidden || sub.alpha <= 0.01) continue;
+        if ([sub isKindOfClass:plusCls]) {
+            if (sub.userInteractionEnabled && !CGRectIsEmpty(sub.bounds)) return sub;
+            return nil;
+        }
+        if ((btnCls && [sub isKindOfClass:btnCls]) || (sysBtnCls && [sub isKindOfClass:sysBtnCls])) {
+            continue;
+        }
+        if (queue.count + sub.subviews.count <= 64) {
+            [queue addObjectsFromArray:sub.subviews];
+        }
+    }
+    return nil;
+}
+
+static NSInteger NGDouyinButtonStatus(UIView *control) {
+    if (!control || !NGSystemTabIsDouyinHost()) return -1;
+    SEL statusSel = NSSelectorFromString(@"status");
+    Method m = statusSel ? class_getInstanceMethod(object_getClass(control), statusSel) : NULL;
+    if (!m || method_getNumberOfArguments(m) != 2) return -1;
+    char ret[16] = {0};
+    method_getReturnType(m, ret, sizeof(ret));
+    switch (ret[0]) {
+        case 'q': return (NSInteger)((long long (*)(id, SEL))objc_msgSend)(control, statusSel);
+        case 'Q': return (NSInteger)((unsigned long long (*)(id, SEL))objc_msgSend)(control, statusSel);
+        case 'l': return (NSInteger)((long (*)(id, SEL))objc_msgSend)(control, statusSel);
+        case 'L': return (NSInteger)((unsigned long (*)(id, SEL))objc_msgSend)(control, statusSel);
+        case 'i': return (NSInteger)((int (*)(id, SEL))objc_msgSend)(control, statusSel);
+        case 'I': return (NSInteger)((unsigned int (*)(id, SEL))objc_msgSend)(control, statusSel);
+        default: return -1;
+    }
+}
+
+static NSString *NGDouyinButtonTitle(UIView *control, NSString *badgeValue) {
+    if (!control) return nil;
+    Class textViewCls = NGDouyinTextViewClass();
+    Class badgeContainerCls = NGDouyinBadgeContainerClass();
+    Class duxBadgeCls = NGDouyinDUXBadgeClass();
+    NSMutableArray<UIView *> *queue = [control.subviews mutableCopy];
+    NSString *preferred = nil;
+    NSString *fallback = nil;
+    for (NSUInteger i = 0; i < queue.count && i < 48; ++i) {
+        UIView *view = queue[i];
+        if ((badgeContainerCls && [view isKindOfClass:badgeContainerCls]) ||
+            (duxBadgeCls && [view isKindOfClass:duxBadgeCls])) continue;
+        const char *cname = class_getName([view class]);
+        if (cname && (strcasestr(cname, "badge") != NULL || strcasestr(cname, "reddot") != NULL)) continue;
+        if (textViewCls && [view isKindOfClass:textViewCls] && !view.hidden && view.alpha > 0.01) {
+            for (UIView *child in view.subviews) {
+                if ([child isKindOfClass:UILabel.class] && !child.hidden && child.alpha > 0.01) {
+                    NSString *t = [((UILabel *)child).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                    if (t.length > 0 && ![t isEqualToString:badgeValue]) {
+                        preferred = t;
+                        break;
+                    }
+                }
+            }
+            if (preferred.length > 0) return preferred;
+        }
+        if ([view isKindOfClass:UILabel.class] && !view.hidden && view.alpha > 0.01) {
+            NSString *t = [((UILabel *)view).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (t.length > 0 && ![t isEqualToString:badgeValue] && !fallback) {
+                fallback = t;
+            }
+        }
+        if (queue.count + view.subviews.count <= 48) [queue addObjectsFromArray:view.subviews];
+    }
+    if (fallback.length > 0) return fallback;
+    NSString *a11y = [control.accessibilityLabel stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (a11y.length > 0 && a11y.length <= 12) return a11y;
+    return nil;
+}
+
+static NSString *NGDouyinBadgeValue(UIView *control) {
+    if (!control) return nil;
+    Class badgeContainerCls = NGDouyinBadgeContainerClass();
+    Class duxBadgeCls = NGDouyinDUXBadgeClass();
+    NSMutableArray<UIView *> *queue = [control.subviews mutableCopy];
+    BOOL sawDot = NO;
+    for (NSUInteger i = 0; i < queue.count && i < 48; ++i) {
+        UIView *view = queue[i];
+        if (view.hidden || view.alpha <= 0.01) continue;
+        BOOL isBadge = (duxBadgeCls && [view isKindOfClass:duxBadgeCls]) ||
+                       (badgeContainerCls && [view isKindOfClass:badgeContainerCls]);
+        if (!isBadge) {
+            const char *cname = class_getName([view class]);
+            if (cname && (strcasestr(cname, "duxbadge") != NULL || strcasestr(cname, "badgecontainer") != NULL)) {
+                isBadge = YES;
+            }
+        }
+        if (isBadge) {
+            NSMutableArray<UIView *> *bq = [view.subviews mutableCopy];
+            for (NSUInteger j = 0; j < bq.count && j < 24; ++j) {
+                UIView *sub = bq[j];
+                if (sub.hidden || sub.alpha <= 0.01) continue;
+                if ([sub isKindOfClass:UILabel.class]) {
+                    NSString *txt = [((UILabel *)sub).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                    if (txt.length > 0 && txt.length <= 4) return txt;
+                }
+                if (duxBadgeCls && [sub isKindOfClass:duxBadgeCls]) {
+                    CGRect f = sub.bounds;
+                    if (f.size.width >= 4.0 && f.size.width <= 36.0 &&
+                        f.size.height >= 4.0 && f.size.height <= 24.0) {
+                        sawDot = YES;
+                    }
+                }
+                if (bq.count + sub.subviews.count <= 24) [bq addObjectsFromArray:sub.subviews];
+            }
+            if (duxBadgeCls && [view isKindOfClass:duxBadgeCls]) {
+                CGRect f = view.bounds;
+                if (f.size.width >= 4.0 && f.size.width <= 36.0 &&
+                    f.size.height >= 4.0 && f.size.height <= 24.0) {
+                    sawDot = YES;
+                }
+            }
+            continue;
+        }
+        if (queue.count + view.subviews.count <= 48) [queue addObjectsFromArray:view.subviews];
+    }
+    return sawDot ? @"\u200B" : nil;
+}
+
+static BOOL NGColorLuminance(UIColor *color, CGFloat *outLuminance) {
+    if (!color || !outLuminance) return NO;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if ([color getRed:&r green:&g blue:&b alpha:&a]) {
+        if (a <= 0.05) return NO;
+        *outLuminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        return YES;
+    }
+    CGFloat w = 0;
+    if ([color getWhite:&w alpha:&a]) {
+        if (a <= 0.05) return NO;
+        *outLuminance = w;
+        return YES;
+    }
+    return NO;
+}
+
+static UIUserInterfaceStyle NGDouyinEffectiveStyle(UITabBar *bar, UIUserInterfaceStyle baseStyle) {
+    NSArray<UIView *> *controls = NGDouyinTabControls(bar);
+    UIView *selected = nil;
+    for (UIView *c in controls) {
+        if (NGDouyinButtonStatus(c) == 2 || NGSystemTabControlSelected(c)) {
+            selected = c;
+            break;
+        }
+    }
+    if (selected) {
+        // 1. Inspect the native label's rendered text color first so dark video tabs
+        //    (white selected text) vs light inbox/profile tabs (dark selected text)
+        //    resolve accurately even when users rename tab titles via DYYY.
+        Class badgeContainerCls = NGDouyinBadgeContainerClass();
+        Class duxBadgeCls = NGDouyinDUXBadgeClass();
+        NSMutableArray<UIView *> *q = [selected.subviews mutableCopy];
+        for (NSUInteger i = 0; i < q.count && i < 32; ++i) {
+            UIView *v = q[i];
+            if (v.hidden || v.alpha <= 0.01) continue;
+            if ((badgeContainerCls && [v isKindOfClass:badgeContainerCls]) ||
+                (duxBadgeCls && [v isKindOfClass:duxBadgeCls])) continue;
+            if ([v isKindOfClass:UILabel.class]) {
+                UILabel *lbl = (UILabel *)v;
+                if (lbl.text.length > 0) {
+                    UIColor *resolved = [lbl.textColor resolvedColorWithTraitCollection:bar.traitCollection];
+                    CGFloat lum = 0.0;
+                    if (NGColorLuminance(resolved, &lum)) {
+                        if (lum >= 0.72) return UIUserInterfaceStyleDark;
+                        if (lum <= 0.38) return UIUserInterfaceStyleLight;
+                    }
+                }
+            }
+            if (q.count + v.subviews.count <= 32) [q addObjectsFromArray:v.subviews];
+        }
+        // 2. Fallback via accessibilityLabel (unaffected by DYYY title replacement).
+        NSString *a11y = selected.accessibilityLabel;
+        if ([a11y isEqualToString:@"首页"] || [a11y containsString:@"朋友"]) {
+            return UIUserInterfaceStyleDark;
+        }
+    }
+    if (baseStyle != UIUserInterfaceStyleUnspecified) return baseStyle;
+    return bar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark
+        ? UIUserInterfaceStyleDark
+        : UIUserInterfaceStyleLight;
+}
+
+UIImage *NGSystemTabDouyinTextIcon(UITabBar *bar, NSString *title) {
+    NSString *trimmed = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length == 0) return nil;
+    CGFloat scale = bar.traitCollection.displayScale;
+    if (!isfinite(scale) || scale <= 0.0) scale = bar.window.screen.scale ?: UIScreen.mainScreen.scale;
+    if (!isfinite(scale) || scale <= 0.0) scale = 3.0;
+
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [[NSCache alloc] init];
+        cache.countLimit = 48;
+    });
+    NSString *key = [NSString stringWithFormat:@"%@@%.2f", trimmed, (double)scale];
+    UIImage *cached = [cache objectForKey:key];
+    if (cached) return cached;
+
+    const CGSize canvas = CGSizeMake(38.0, 28.0);
+    CGFloat fontSize = 15.5;
+    if (trimmed.length >= 4) fontSize = 11.5;
+    else if (trimmed.length == 3) fontSize = 13.0;
+
+    UIFont *font = [UIFont systemFontOfSize:fontSize weight:UIFontWeightSemibold];
+    NSDictionary *attrs = @{
+        NSFontAttributeName: font,
+        NSForegroundColorAttributeName: UIColor.whiteColor,
+    };
+    CGSize measured = [trimmed sizeWithAttributes:attrs];
+    while (measured.width > canvas.width - 2.0 && fontSize > 10.0) {
+        fontSize -= 0.5;
+        font = [UIFont systemFontOfSize:fontSize weight:UIFontWeightSemibold];
+        attrs = @{
+            NSFontAttributeName: font,
+            NSForegroundColorAttributeName: UIColor.whiteColor,
+        };
+        measured = [trimmed sizeWithAttributes:attrs];
+    }
+
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    fmt.scale = scale;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:canvas format:fmt];
+    UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        (void)ctx;
+        CGRect drawRect = CGRectMake(
+            round(((canvas.width - measured.width) * 0.5) * scale) / scale,
+            round(((canvas.height - measured.height) * 0.5) * scale) / scale,
+            ceil(measured.width),
+            ceil(measured.height)
+        );
+        [trimmed drawInRect:drawRect withAttributes:attrs];
+    }];
+    UIImage *templated = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    if (templated) [cache setObject:templated forKey:key];
+    return templated;
+}
+
+UIImage *NGSystemTabDouyinPlusIcon(UITabBar *bar) {
+    UIImageSymbolConfiguration *cfg =
+        [UIImageSymbolConfiguration configurationWithPointSize:19.0 weight:UIImageSymbolWeightSemibold];
+    UIImage *sym = [UIImage systemImageNamed:@"plus" withConfiguration:cfg];
+    if (sym) return [sym imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+
+    CGFloat scale = bar.traitCollection.displayScale;
+    if (!isfinite(scale) || scale <= 0.0) scale = bar.window.screen.scale ?: UIScreen.mainScreen.scale;
+    if (!isfinite(scale) || scale <= 0.0) scale = 3.0;
+    const CGSize sz = CGSizeMake(20.0, 20.0);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    fmt.scale = scale;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt];
+    UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef c = ctx.CGContext;
+        CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
+        CGContextSetLineWidth(c, 2.2);
+        CGContextSetLineCap(c, kCGLineCapRound);
+        CGContextMoveToPoint(c, 10.0, 3.0);
+        CGContextAddLineToPoint(c, 10.0, 17.0);
+        CGContextMoveToPoint(c, 3.0, 10.0);
+        CGContextAddLineToPoint(c, 17.0, 10.0);
+        CGContextStrokePath(c);
+    }];
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+UIColor *NGSystemTabDouyinTintColor(BOOL selected, BOOL dark) {
+    if (dark) {
+        return selected ? UIColor.whiteColor : [UIColor colorWithWhite:1.0 alpha:0.58];
+    }
+    return selected ? UIColor.blackColor : [UIColor colorWithWhite:0.0 alpha:0.54];
+}
+
+static BOOL NGInvokeTapGestureTargets(UIView *root) {
+    if (!root) return NO;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+    for (NSUInteger i = 0; i < queue.count && i < 32; ++i) {
+        UIView *view = queue[i];
+        for (UIGestureRecognizer *gr in view.gestureRecognizers) {
+            if (!gr.enabled || ![gr isKindOfClass:UITapGestureRecognizer.class]) continue;
+            if (((UITapGestureRecognizer *)gr).numberOfTapsRequired != 1) continue;
+            @try {
+                id targets = [gr valueForKey:@"_targets"];
+                if (![targets isKindOfClass:NSArray.class]) continue;
+                BOOL invoked = NO;
+                for (id entry in (NSArray *)targets) {
+                    id target = [entry valueForKey:@"_target"];
+                    if (!target) continue;
+                    SEL action = NULL;
+                    Ivar actIvar = class_getInstanceVariable([entry class], "_action");
+                    if (actIvar) {
+                        const char *base = (const char *)(__bridge const void *)entry;
+                        memcpy(&action, base + ivar_getOffset(actIvar), sizeof(action));
+                    }
+                    if (!action || ![target respondsToSelector:action]) continue;
+                    Method m = class_getInstanceMethod(object_getClass(target), action);
+                    if (!m) continue;
+                    unsigned int argc = method_getNumberOfArguments(m);
+                    if (argc == 2) {
+                        ((void (*)(id, SEL))objc_msgSend)(target, action);
+                        invoked = YES;
+                    } else if (argc == 3) {
+                        ((void (*)(id, SEL, id))objc_msgSend)(target, action, gr);
+                        invoked = YES;
+                    }
+                }
+                if (invoked) return YES;
+            } @catch (NSException *exception) {
+                (void)exception;
+            }
+        }
+        if (queue.count + view.subviews.count <= 32) [queue addObjectsFromArray:view.subviews];
+    }
+    return NO;
+}
+
+static BOOL NGDouyinActivateControl(UITabBar *bar, UIView *control, NSInteger index) {
+    (void)index;
+    if (!NGSystemTabIsDouyinBar(bar) || !control) return NO;
+    if (!control.userInteractionEnabled) return NO;
+    if ([control isKindOfClass:UIControl.class]) {
+        UIControl *button = (UIControl *)control;
+        if (!button.enabled) return NO;
+        UIControlEvents nativeEvent = NGActivationEvent(button);
+        if (nativeEvent) {
+            [button sendActionsForControlEvents:nativeEvent];
+            NGDouyinScheduleBarUpdate(bar);
+            return YES;
+        }
+    }
+    if (NGInvokeTapGestureTargets(control)) {
+        NGDouyinScheduleBarUpdate(bar);
+        return YES;
+    }
+    return NO;
+}
+
+BOOL NGActivateDouyinPlusButton(UITabBar *bar) {
+    if (!NSThread.isMainThread || NGSystemTabIsCapturing() || !NGSystemTabIsDouyinBar(bar)) return NO;
+    UIView *plus = NGSystemTabDouyinPlusButton(bar);
+    if (!plus || !plus.window || !plus.userInteractionEnabled) return NO;
+
+    // 1. Direct UIControl target-action on plus container itself.
+    if ([plus isKindOfClass:UIControl.class]) {
+        UIControl *ctrl = (UIControl *)plus;
+        if (ctrl.enabled) {
+            UIControlEvents ev = NGActivationEvent(ctrl);
+            if (ev) {
+                [ctrl sendActionsForControlEvents:ev];
+                return YES;
+            }
+        }
+    }
+    // 2. Inner UIControl (e.g. AWENormalModeTabBarGeneralPlusInnerButton / UIButton).
+    NSMutableArray<UIView *> *queue = [plus.subviews mutableCopy];
+    for (NSUInteger i = 0; i < queue.count && i < 32; ++i) {
+        UIView *sub = queue[i];
+        if (sub.hidden || sub.alpha <= 0.01) continue;
+        if ([sub isKindOfClass:UIControl.class]) {
+            UIControl *ctrl = (UIControl *)sub;
+            if (ctrl.enabled && ctrl.userInteractionEnabled) {
+                UIControlEvents ev = NGActivationEvent(ctrl);
+                if (ev) {
+                    [ctrl sendActionsForControlEvents:ev];
+                    return YES;
+                }
+            }
+        }
+        if (queue.count + sub.subviews.count <= 32) [queue addObjectsFromArray:sub.subviews];
+    }
+    // 3. Single-tap gesture recognizer on plus button or its inner button.
+    if (NGInvokeTapGestureTargets(plus)) return YES;
+    NGSystemTabNote(@"douyin-plus-no-action", bar);
+    return NO;
+}
+
+@interface NGDouyinSameTabTapHandler : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) UITabBar *bar;
+@property (nonatomic, weak) UIView *glass;
+@property (nonatomic, copy) NSInteger (^selectedIndexProvider)(void);
+@property (nonatomic, copy) BOOL (^isDraggingProvider)(void);
+@property (nonatomic, assign) NSInteger touchDownSelectedIndex;
+@end
+
+@implementation NGDouyinSameTabTapHandler
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+       shouldReceiveTouch:(UITouch *)touch {
+    (void)gestureRecognizer;
+    (void)touch;
+    self.touchDownSelectedIndex = self.selectedIndexProvider ? self.selectedIndexProvider() : -1;
+    return YES;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    (void)gestureRecognizer;
+    (void)otherGestureRecognizer;
+    return YES;
+}
+
+- (void)handleTap:(UITapGestureRecognizer *)gr {
+    if (gr.state != UIGestureRecognizerStateEnded) return;
+    UITabBar *bar = self.bar;
+    UIView *glass = self.glass;
+    if (!bar || !glass || !NGSystemTabIsDouyinBar(bar)) return;
+    if (self.isDraggingProvider && self.isDraggingProvider()) return;
+    NSArray<UIView *> *controls = NGDouyinTabControls(bar);
+    if (controls.count < 2) return;
+    NSInteger downIdx = self.touchDownSelectedIndex;
+    NSInteger selIdx = self.selectedIndexProvider ? self.selectedIndexProvider() : NGSystemTabSelectedIndex(bar, controls);
+    if (downIdx < 0 || selIdx != downIdx || (NSUInteger)selIdx >= controls.count) return;
+    CGFloat w = glass.bounds.size.width;
+    if (!isfinite(w) || w <= 1.0) return;
+    CGPoint pt = [gr locationInView:glass];
+    if (!CGRectContainsPoint(glass.bounds, pt)) return;
+    NSInteger tapped = (NSInteger)floor((pt.x / w) * (CGFloat)controls.count);
+    if (tapped < 0) tapped = 0;
+    if ((NSUInteger)tapped >= controls.count) tapped = (NSInteger)controls.count - 1;
+    if (bar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft) {
+        tapped = (NSInteger)controls.count - 1 - tapped;
+    }
+    if (tapped == downIdx) {
+        (void)NGDouyinActivateControl(bar, controls[(NSUInteger)downIdx], downIdx);
+    }
+}
+@end
+
+static char NGDouyinSameTabHandlerKey;
+
+void NGSystemTabAttachDouyinSameTabTap(UIView *glass,
+                                       UITabBar *bar,
+                                       NSInteger (^selectedIndexProvider)(void),
+                                       BOOL (^isDraggingProvider)(void)) {
+    if (!NGSystemTabIsDouyinBar(bar) || !glass) return;
+    if (objc_getAssociatedObject(glass, &NGDouyinSameTabHandlerKey) != nil) return;
+    NGDouyinSameTabTapHandler *handler = [[NGDouyinSameTabTapHandler alloc] init];
+    handler.bar = bar;
+    handler.glass = glass;
+    handler.selectedIndexProvider = selectedIndexProvider;
+    handler.isDraggingProvider = isDraggingProvider;
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:handler action:@selector(handleTap:)];
+    tap.cancelsTouchesInView = NO;
+    tap.delaysTouchesBegan = NO;
+    tap.delaysTouchesEnded = NO;
+    tap.delegate = handler;
+    [glass addGestureRecognizer:tap];
+    objc_setAssociatedObject(glass, &NGDouyinSameTabHandlerKey, handler, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static char NGQQSkinBarAssocKey;
@@ -587,6 +1167,7 @@ static NSArray<UIView *> *NGValidatedControls(UITabBar *bar, NSMutableArray<UIVi
 }
 
 NSArray<UIView *> *NGSystemTabControls(UITabBar *bar, NSInteger expectedCount) {
+    if (NGSystemTabIsDouyinBar(bar)) return NGDouyinTabControls(bar);
     if (expectedCount < 2 || expectedCount > 5 || !bar.window) return nil;
     NSUInteger count = (NSUInteger)expectedCount;
 
@@ -613,6 +1194,9 @@ NSArray<UIView *> *NGSystemTabControls(UITabBar *bar, NSInteger expectedCount) {
 }
 
 NSString *NGSystemTabButtonTitle(UIView *control, NSString *badgeValue) {
+    if (NGSystemTabIsDouyinHost() && [control isKindOfClass:NGDouyinGeneralButtonClass()]) {
+        return NGDouyinButtonTitle(control, badgeValue);
+    }
     if (NGSystemTabIsQQHost() && [control isKindOfClass:NGQQButtonClass()]) {
         SEL lblSel = NSSelectorFromString(@"titleLabel");
         if (lblSel && [control respondsToSelector:lblSel]) {
@@ -926,6 +1510,9 @@ UIImage *NGSystemTabBarIconForState(UITabBar *bar, UIView *control, NSInteger in
 }
 
 NSString *NGSystemTabBadgeValue(UITabBar *bar, UIView *control, NSInteger index) {
+    if (NGSystemTabIsDouyinBar(bar)) {
+        return NGDouyinBadgeValue(control);
+    }
     NSArray<UITabBarItem *> *items = bar.items;
     if (index >= 0 && (NSUInteger)index < items.count) {
         NSString *native = items[(NSUInteger)index].badgeValue;
@@ -1071,6 +1658,7 @@ BOOL NGSystemTabSecondaryHidden(UITabBar *bar) {
 }
 
 UIUserInterfaceStyle NGSystemTabEffectiveStyle(UITabBar *bar, UIUserInterfaceStyle baseStyle) {
+    if (NGSystemTabIsDouyinBar(bar)) return NGDouyinEffectiveStyle(bar, baseStyle);
     if (!NGSystemTabIsQQHost() || !bar) return baseStyle;
     UIView *skin = NGFindQQSkinTabBar(bar);
     if (skin) {
@@ -1318,6 +1906,10 @@ void NGSystemTabSyncSecondaryMask(UITabBar *bar, BOOL presented) {
 }
 
 BOOL NGSystemTabControlSelected(UIView *control) {
+    if (NGSystemTabIsDouyinHost() && [control isKindOfClass:NGDouyinGeneralButtonClass()]) {
+        NSInteger st = NGDouyinButtonStatus(control);
+        if (st >= 0) return st == 2;
+    }
     if ([control respondsToSelector:@selector(isSelected)]) {
         if (((BOOL (*)(id, SEL))objc_msgSend)(control, @selector(isSelected))) return YES;
     }
@@ -1336,6 +1928,12 @@ BOOL NGSystemTabControlEnabled(UIView *control) {
 }
 
 NSInteger NGSystemTabSelectedIndex(UITabBar *bar, NSArray<UIView *> *controls) {
+    if (NGSystemTabIsDouyinBar(bar)) {
+        for (NSUInteger i = 0; i < controls.count; i++) {
+            if (NGSystemTabControlSelected(controls[i])) return (NSInteger)i;
+        }
+        return -1;
+    }
     if (bar.selectedItem && bar.items) {
         NSUInteger index = [bar.items indexOfObjectIdenticalTo:bar.selectedItem];
         if (index != NSNotFound && index < controls.count) return (NSInteger)index;
@@ -1472,6 +2070,9 @@ static BOOL NGQQActivateControl(UITabBar *bar, UIView *control, NSInteger index)
 BOOL NGActivateSystemTabControl(UITabBar *bar, UIView *control, NSInteger index) {
     if (!NSThread.isMainThread || NGSystemTabIsCapturing()) return NO;
     if (!bar || !control || !control.window || !bar.window || index < 0) return NO;
+    if (NGSystemTabIsDouyinBar(bar) && [control isKindOfClass:NGDouyinGeneralButtonClass()]) {
+        return NGDouyinActivateControl(bar, control, index);
+    }
     if (NGSystemTabIsQQHost() && [control isKindOfClass:NGQQButtonClass()]) {
         return NGQQActivateControl(bar, control, index);
     }
@@ -3985,7 +4586,7 @@ static NSArray *NGSearchCircleEdgeImages(CGSize size, CGFloat scale, BOOL isDark
     _selectionDisc.frame = discFrame;
     _selectionDisc.layer.cornerRadius = MIN(discFrame.size.width, discFrame.size.height) * 0.5;
 
-    CGFloat iconSide = 23.0;
+    CGFloat iconSide = MIN(23.0, round(MIN(bounds.size.width, bounds.size.height) * 0.40));
     _iconView.frame = CGRectMake(round((bounds.size.width - iconSide) * 0.5),
                                  round((bounds.size.height - iconSide) * 0.5),
                                  iconSide, iconSide);
@@ -4270,6 +4871,174 @@ static void NGRenderSearchOverlaySubtree(UITabBar *bar, UIView *wrap, CGRect rec
     }
 }
 
+static BOOL NGDouyinUpdateQueued;
+
+static void NGDouyinScheduleBarUpdate(UITabBar *bar) {
+    if (!NGSystemTabIsDouyinBar(bar) || !pthread_main_np() || !I27TBIsEnabled() || NGSystemTabIsCapturing()) return;
+    if (NGDouyinUpdateQueued) return;
+    NGDouyinUpdateQueued = YES;
+    __weak UITabBar *weakBar = bar;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NGDouyinUpdateQueued = NO;
+        UITabBar *strongBar = weakBar;
+        if (strongBar && I27TBIsEnabled() && !NGSystemTabIsCapturing()) {
+            [NGSystemTabsBridge update:strongBar];
+        }
+    });
+}
+
+static NGHitIMP NGOrigDouyinBarHit;
+static void (*NGOrigDouyinBarLayout)(UITabBar *, SEL);
+static void (*NGOrigDouyinBarSetHidden)(UITabBar *, SEL, BOOL);
+static void (*NGOrigDouyinButtonSetStatus)(UIView *, SEL, NSInteger);
+static void (*NGOrigDouyinBadgeLayout)(UIView *, SEL);
+
+static UIView *NGDouyinBarHit(UITabBar *bar, SEL cmd, CGPoint pt, UIEvent *event) {
+    if (pthread_main_np() && I27TBIsEnabled() && !NGSystemTabIsCapturing() &&
+        NGSystemTabIsDouyinBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) {
+        if (!bar.hidden && bar.alpha > 0.01 && bar.userInteractionEnabled &&
+            CGRectContainsPoint(CGRectInset(bar.bounds, -4.0, -16.0), pt)) {
+            UIView *searchOverlay = [NGSystemTabsBridge searchOverlayForHitTest:bar];
+            if (searchOverlay && searchOverlay.window == bar.window) {
+                CGPoint mapped = [bar convertPoint:pt toView:searchOverlay];
+                if ([searchOverlay pointInside:mapped withEvent:event]) {
+                    UIView *hit = [searchOverlay hitTest:mapped withEvent:event];
+                    if (hit) return hit;
+                }
+            }
+            UIView *overlay = [NGSystemTabsBridge overlayForHitTest:bar];
+            if (overlay && overlay.window == bar.window) {
+                CGPoint mapped = [bar convertPoint:pt toView:overlay];
+                if ([overlay pointInside:mapped withEvent:event]) {
+                    UIView *hit = [overlay hitTest:mapped withEvent:event];
+                    if (hit) return hit;
+                }
+            }
+        }
+        return nil;
+    }
+    return NGOrigDouyinBarHit(bar, cmd, pt, event);
+}
+
+static void NGDouyinBarLayout(UITabBar *bar, SEL cmd) {
+    NGOrigDouyinBarLayout(bar, cmd);
+    if (NGIsBaseBar(bar) && NGSystemTabIsDouyinBar(bar)) {
+        [NGSystemTabsBridge update:bar];
+    }
+}
+
+static void NGDouyinBarSetHidden(UITabBar *bar, SEL cmd, BOOL hidden) {
+    BOOL changed = (bar.hidden != hidden);
+    NGOrigDouyinBarSetHidden(bar, cmd, hidden);
+    if (changed && NGIsBaseBar(bar) && NGSystemTabIsDouyinBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+        [NGSystemTabsBridge wakePresentation:bar];
+        NGDouyinScheduleBarUpdate(bar);
+    }
+}
+
+static void NGDouyinButtonSetStatus(UIView *button, SEL cmd, NSInteger status) {
+    NGOrigDouyinButtonSetStatus(button, cmd, status);
+    if (pthread_main_np() && I27TBIsEnabled() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindDouyinBarForView(button);
+        if (bar) NGDouyinScheduleBarUpdate(bar);
+    }
+}
+
+static void NGDouyinBadgeLayout(UIView *badgeContainer, SEL cmd) {
+    NGOrigDouyinBadgeLayout(badgeContainer, cmd);
+    if (pthread_main_np() && I27TBIsEnabled() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindDouyinBarForView(badgeContainer);
+        if (bar) NGDouyinScheduleBarUpdate(bar);
+    }
+}
+
+static void NGInstallDouyinHooks(void) {
+    static BOOL gDoneDouyinHooks = NO;
+    if (gDoneDouyinHooks) return;
+    gDoneDouyinHooks = YES;
+
+    Class barCls = NGDouyinTabBarClass();
+    if (barCls && [barCls isSubclassOfClass:UITabBar.class]) {
+        // Only hook subclass overrides on AWENormalModeTabBar; if a selector is
+        // inherited directly from UITabBar, the base UITabBar hook already handles it.
+        Method hitM = class_getInstanceMethod(barCls, @selector(hitTest:withEvent:));
+        if (hitM && method_getNumberOfArguments(hitM) == 4) {
+            IMP curHit = method_getImplementation(hitM);
+            if (curHit && curHit != (IMP)NGHit && curHit != (IMP)NGDouyinBarHit && !NGOrigDouyinBarHit) {
+                char ret[8] = {0}, ptEnc[64] = {0}, evEnc[8] = {0};
+                method_getReturnType(hitM, ret, sizeof(ret));
+                method_getArgumentType(hitM, 2, ptEnc, sizeof(ptEnc));
+                method_getArgumentType(hitM, 3, evEnc, sizeof(evEnc));
+                if (ret[0] == '@' && strcmp(ptEnc, @encode(CGPoint)) == 0 && evEnc[0] == '@') {
+                    NGOrigDouyinBarHit = (NGHitIMP)curHit;
+                    if (!class_addMethod(barCls, @selector(hitTest:withEvent:), (IMP)NGDouyinBarHit, method_getTypeEncoding(hitM))) {
+                        NGOrigDouyinBarHit = (NGHitIMP)method_setImplementation(hitM, (IMP)NGDouyinBarHit);
+                    }
+                }
+            }
+        }
+        Method layM = class_getInstanceMethod(barCls, @selector(layoutSubviews));
+        if (layM && method_getNumberOfArguments(layM) == 2) {
+            IMP curLay = method_getImplementation(layM);
+            if (curLay && curLay != (IMP)NGLayout && curLay != (IMP)NGDouyinBarLayout && !NGOrigDouyinBarLayout) {
+                NGOrigDouyinBarLayout = (void (*)(UITabBar *, SEL))curLay;
+                if (!class_addMethod(barCls, @selector(layoutSubviews), (IMP)NGDouyinBarLayout, method_getTypeEncoding(layM))) {
+                    NGOrigDouyinBarLayout = (void (*)(UITabBar *, SEL))method_setImplementation(layM, (IMP)NGDouyinBarLayout);
+                }
+            }
+        }
+        Method hidM = class_getInstanceMethod(barCls, @selector(setHidden:));
+        if (hidM && method_getNumberOfArguments(hidM) == 3) {
+            IMP curHid = method_getImplementation(hidM);
+            if (curHid && curHid != (IMP)NGHidden && curHid != (IMP)NGDouyinBarSetHidden && !NGOrigDouyinBarSetHidden) {
+                char arg[16] = {0};
+                method_getArgumentType(hidM, 2, arg, sizeof(arg));
+                if (strcmp(arg, @encode(BOOL)) == 0) {
+                    NGOrigDouyinBarSetHidden = (void (*)(UITabBar *, SEL, BOOL))curHid;
+                    if (!class_addMethod(barCls, @selector(setHidden:), (IMP)NGDouyinBarSetHidden, method_getTypeEncoding(hidM))) {
+                        NGOrigDouyinBarSetHidden = (void (*)(UITabBar *, SEL, BOOL))method_setImplementation(hidM, (IMP)NGDouyinBarSetHidden);
+                    }
+                }
+            }
+        }
+    }
+
+    Class btnCls = NGDouyinGeneralButtonClass();
+    if (btnCls) {
+        SEL setStatusSel = NSSelectorFromString(@"setStatus:");
+        Method stM = setStatusSel ? class_getInstanceMethod(btnCls, setStatusSel) : NULL;
+        if (stM && method_getNumberOfArguments(stM) == 3 && !NGOrigDouyinButtonSetStatus) {
+            char ret[16] = {0}, arg[16] = {0};
+            method_getReturnType(stM, ret, sizeof(ret));
+            method_getArgumentType(stM, 2, arg, sizeof(arg));
+            if (ret[0] == 'v' && (arg[0] == 'q' || arg[0] == 'Q' || arg[0] == 'l' || arg[0] == 'L' || arg[0] == 'i' || arg[0] == 'I')) {
+                IMP cur = method_getImplementation(stM);
+                if (cur && cur != (IMP)NGDouyinButtonSetStatus) {
+                    NGOrigDouyinButtonSetStatus = (void (*)(UIView *, SEL, NSInteger))cur;
+                    if (!class_addMethod(btnCls, setStatusSel, (IMP)NGDouyinButtonSetStatus, method_getTypeEncoding(stM))) {
+                        NGOrigDouyinButtonSetStatus = (void (*)(UIView *, SEL, NSInteger))method_setImplementation(stM, (IMP)NGDouyinButtonSetStatus);
+                    }
+                }
+            }
+        }
+    }
+
+    Class badgeCls = NGDouyinBadgeContainerClass();
+    if (badgeCls) {
+        Method bm = class_getInstanceMethod(badgeCls, @selector(layoutSubviews));
+        if (bm && method_getNumberOfArguments(bm) == 2 && !NGOrigDouyinBadgeLayout) {
+            IMP cur = method_getImplementation(bm);
+            if (cur && cur != (IMP)NGDouyinBadgeLayout) {
+                NGOrigDouyinBadgeLayout = (void (*)(UIView *, SEL))cur;
+                if (!class_addMethod(badgeCls, @selector(layoutSubviews), (IMP)NGDouyinBadgeLayout, method_getTypeEncoding(bm))) {
+                    NGOrigDouyinBadgeLayout = (void (*)(UIView *, SEL))method_setImplementation(bm, (IMP)NGDouyinBadgeLayout);
+                }
+            }
+        }
+    }
+    NGSystemTabNote(@"douyin-hooks-installed", nil);
+}
+
 static void NGInstallAll(void) {
     NGSystemTabNote(@"loaded-own-replacement", nil);
     Class cls = UITabBar.class;
@@ -4291,6 +5060,7 @@ static void NGInstallAll(void) {
     NGInstallLayerHooks();
     NGInstallPortalHooks();
     if (NGSystemTabIsQQHost()) NGInstallQQHooks();
+    if (NGSystemTabIsDouyinHost()) NGInstallDouyinHooks();
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }
 

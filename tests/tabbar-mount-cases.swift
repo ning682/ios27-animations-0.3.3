@@ -282,5 +282,70 @@ do {
             "5-tab pure adaptive capsule stays full width")
 }
 
+// 10. Douyin adaptation (Scheme A: standalone right + circle button; Height B: 54pt slim bar; dark/light follow; DYYY + hiding).
+do {
+    resetAll()
+    testDouyinHost = true
+    testDouyinBar = true
+    testDouyinPlusView = UIView()
+    testDouyinPlusActivations = 0
+    testDouyinSameTabAttached = 0
+    testStandaloneSearch = false
+    testAdaptiveWidth = false
+    qqEffectiveStyleOverride = .dark
+    let f = makeFixture()
+    f.bar.items = nil
+    f.bar.selectedItem = nil
+    let labels = ["首页", "朋友", "消息", "我"]
+    let dyControls: [UIControl] = labels.enumerated().map { idx, t in
+        let c = UIControl()
+        c.nativeTitle = t
+        c.accessibilityLabel = t
+        c.isSelected = (idx == 0)
+        return c
+    }
+    f.bar.controls = dyControls
+    SystemTabsBridge.update(f.bar)
+
+    guard let glass = SystemTabsBridge.overlayViewForBar(f.bar) as? TheseusTabBar,
+          let plusBtn = SystemTabsBridge.searchOverlayViewForBar(f.bar) as? TestSearchButton else {
+        fatalError("FAIL douyin 4-tab + standalone plus button should mount")
+    }
+    require(glass.items.count == 4 && glass.items.allSatisfy { $0.title == nil && $0.icon != nil },
+            "douyin main capsule carries 4 text-icon tabs without bottom 10pt subtitle")
+    require(abs(glass.barHeight - 54) < 0.5 && abs(glass.frame.height - 54) < 0.5,
+            "douyin uses Height B (54pt slim capsule)")
+    require(abs(glass.frame.width - 301) < 1.0 && abs(plusBtn.frame.width - 54) < 0.5 && abs(plusBtn.frame.height - 54) < 0.5,
+            "douyin 393pt screen splits into 301pt main capsule + 10pt gap + 54x54 plus circle button")
+    require(glass.overrideUserInterfaceStyle == .dark && plusBtn.configuredDark && plusBtn.configuredAccessibility == "拍摄",
+            "douyin video feed defaults to dark glass style on both main capsule and + button")
+    require(testDouyinSameTabAttached == 1, "douyin same-tab tap handler attached once")
+
+    // Tap standalone + button -> invokes Douyin plus action without hiding or changing main pill selection.
+    plusBtn.onTap?()
+    require(testDouyinPlusActivations == 1 && glass.selectedIndex == 0 && !plusBtn.isSelectedState,
+            "tapping douyin + button triggers camera action without altering main selectedIndex")
+
+    // Switch to light inbox tab ("消息") -> style updates to light and selection advances.
+    qqEffectiveStyleOverride = .light
+    _ = glass.ngActivateNative?(2)
+    SystemTabsBridge.update(f.bar)
+    require(glass.selectedIndex == 2 && glass.overrideUserInterfaceStyle == .light && !plusBtn.configuredDark,
+            "switching to light inbox tab updates Douyin glass and + button to light style")
+
+    // Hide + button (e.g. DYYYHidePlusButton) with adaptive width ON -> tears down + button and narrows 4-tab capsule.
+    testDouyinPlusView = nil
+    testAdaptiveWidth = true
+    SystemTabsBridge.update(f.bar)
+    require(SystemTabsBridge.searchOverlayViewForBar(f.bar) == nil &&
+            abs(glass.frame.width - 314) < 1.0 && abs(glass.frame.height - 54) < 0.5,
+            "hiding douyin + button removes standalone circle and keeps 54pt adaptive centered capsule")
+
+    testDouyinHost = false
+    testDouyinBar = false
+    testDouyinPlusView = nil
+    qqEffectiveStyleOverride = nil
+}
+
 resetAll()
 print("PASS standalone-0.5 parity Swift checks=\(parityChecks) (Foundation stand-ins, not real UIKit/Metal)")

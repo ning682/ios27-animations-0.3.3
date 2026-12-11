@@ -1,5 +1,12 @@
 # История изменений
 
+## 0.3.43 — 液态底栏定向适配抖音（方案 A 独立拍摄圆钮 + 高度 B 54pt 轻薄胶囊）
+
+- 新增严格隔离的抖音宿主适配分支（`NGSystemTabIsDouyinHost` / `NGSystemTabIsDouyinBar`，仅在存在 `AWENormalModeTabBar` 与 `AWENormalModeTabBarGeneralButton` 的抖音进程生效，对非抖音 App 零改动）。
+- **方案 A（独立拍摄 `+` 圆钮）**：主液态胶囊仅承载可见的 `AWENormalModeTabBarGeneralButton` 切页 Tab，自动兼容 DYYY 隐藏底栏按钮与自定义改字；检测到可见的 `AWENormalModeTabBarGeneralPlusButton` 时在右侧独立渲染 54×54 圆形液态玻璃 `+` 按钮（点按直通原生拍摄动作，不改变主胶囊选中态；DYYY 隐藏 `+` 时自动移除圆钮）。
+- **高度 B（54pt 轻薄高度）**：抖音专属 `54pt` 轻薄胶囊与 `10pt` 间距，底部锚点贴近原 49pt 底栏减少视频流底部遮挡。
+- 新增居中纯文字模板光栅化（`NGSystemTabDouyinTextIcon`，完美接入 120Hz 透镜折射/放大与 `DUXBadge` 红点/数字角标同步）、页面深浅主题自动联动（视频流黑底自动深色玻璃、消息/我浅色页自动浅色玻璃）以及无竞态同页点击刷新（兼容 DYYY 禁用首页刷新开关）。
+
 ## 0.3.42 — 液态底栏自适应宽度支持 4 键收窄居中（微信等 4 键 App 生效）
 
 - 优化 `TabBarFeature/Sources/Bridge.swift` 中的 `NGTabBarAdaptiveLayout.compute`：开启「底栏自适应宽度」时，无独立搜索的 **4 键底栏**（如微信、4 键 QQ 等）新增收窄居中档位（`min(maxWidth, max(308, barWidth × 0.80))`，仅 **5 键及以上** 撑满全宽），同步微调 2 键（`0.56`）/ 3 键（`0.69`）与带独立搜索 2+1（`0.50`）/ 3+1（`0.64`）比例，各档宽度平滑递进且与系统选中胶囊比例一致。

@@ -22,10 +22,14 @@ private let ngIsWeChatHost: Bool = {
 
 private struct NGTabBarAdaptiveLayout {
     static let barHeight: CGFloat = 63
+    static let douyinBarHeight: CGFloat = 54
     static let searchGap: CGFloat = 12
+    static let douyinSearchGap: CGFloat = 10
     static let edgeMargin: CGFloat = 14
 
-    static func compute(barWidth: CGFloat, mainCount: Int, hasSearch: Bool, adaptive: Bool, isRTL: Bool) -> (mainX: CGFloat, mainWidth: CGFloat, searchX: CGFloat?, searchSize: CGFloat) {
+    static func compute(barWidth: CGFloat, mainCount: Int, hasSearch: Bool, adaptive: Bool, isRTL: Bool,
+                        barHeight: CGFloat = NGTabBarAdaptiveLayout.barHeight,
+                        searchGap: CGFloat = NGTabBarAdaptiveLayout.searchGap) -> (mainX: CGFloat, mainWidth: CGFloat, searchX: CGFloat?, searchSize: CGFloat) {
         let maxWidth = max(barWidth - edgeMargin * 2, 0)
         guard maxWidth > 0 else { return (edgeMargin, 0, nil, barHeight) }
         if !hasSearch {
@@ -109,6 +113,25 @@ private struct TabData: Equatable {
         isSearch = NGSystemTabItemIsSearch(item, control, title)
     }
 
+    @MainActor init(douyinControl control: UIView, in bar: UITabBar, index: Int, previous: TabData?) {
+        identity = ObjectIdentifier(control)
+        let effStyle = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
+        isDark = effStyle == .dark || (effStyle == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
+        let liveBadge = NGSystemTabBadgeValue(bar, control, index)
+        let rawTitle = NGTabPresentation.title(NGSystemTabButtonTitle(control, liveBadge))
+            ?? previous?.accessibility
+            ?? NGTabPresentation.shortLabel((control as? UIControl)?.accessibilityLabel)
+        title = nil
+        let textIcon = NGSystemTabDouyinTextIcon(bar, rawTitle) ?? previous?.icon
+        icon = textIcon
+        selectedIcon = textIcon
+        accessibility = rawTitle
+        badge = liveBadge
+        badgeColor = nil
+        enabled = NGSystemTabControlEnabled(control)
+        isSearch = false
+    }
+
     func makeItem() -> TheseusTabBarItem {
         var item = TheseusTabBarItem(icon: icon, selectedIcon: selectedIcon, title: title)
         item.ngLabel = accessibility
@@ -135,6 +158,7 @@ private struct TabData: Equatable {
     var mainData: [TabData] = []
     var searchButton: UIView?
     var searchNativeIndex: Int?
+    var isDouyinPlusAction = false
     var searchHostFrame: CGRect = .zero
     private var searchHostOffset: CGPoint = .zero
     private var hasSearchHostOffset = false
@@ -142,6 +166,9 @@ private struct TabData: Equatable {
     private var lastStandaloneSearchSetting = false
     private var lastAdaptiveWidthSetting = false
     private var lastIsSearchSelected = false
+    private var lastPeriodicDouyinPlus = false
+    private var lastPeriodicDouyinSelected: ObjectIdentifier?
+    private var lastPeriodicDouyinSnapshot: [(id: ObjectIdentifier, title: String?, badge: String?, enabled: Bool)] = []
     var timer: Timer?
     var scrollSample: [ObjectIdentifier: CGPoint] = [:]
     var activationPending = false
@@ -176,9 +203,10 @@ private struct TabData: Equatable {
         native = bar
         nativeMask.backgroundColor = UIColor.clear.cgColor
         glass.autoresizingMask = []
-        glass.barHeight = 63
+        let isDouyin = NGSystemTabIsDouyinBar(bar)
+        glass.barHeight = isDouyin ? NGTabBarAdaptiveLayout.douyinBarHeight : NGTabBarAdaptiveLayout.barHeight
         glass.ngUseHostPosition = true
-        glass.ngDeferDragActivation = ngIsWeChatHost || NGSystemTabIsQQHost()
+        glass.ngDeferDragActivation = ngIsWeChatHost || NGSystemTabIsQQHost() || isDouyin
         glass.ngActivateNative = { [weak self] index in self?.activate(index) }
         glass.ngOnInteractionEnded = { [weak self] in
             guard let self, self.pendingDeferredUpdate else { return }
@@ -188,6 +216,14 @@ private struct TabData: Equatable {
                 guard let self, let bar, self.canUpdate(), !self.glass.ngHostIsInteracting else { return }
                 SystemTabsBridge.update(bar)
             }
+        }
+        if isDouyin {
+            NGSystemTabAttachDouyinSameTabTap(
+                glass,
+                bar,
+                { [weak self] in self?.glass.selectedIndex ?? -1 },
+                { [weak self] in self?.glass.ngHostIsInteracting ?? false }
+            )
         }
     }
 
@@ -235,6 +271,7 @@ private struct TabData: Equatable {
             searchButton = nil
         }
         searchNativeIndex = nil
+        isDouyinPlusAction = false
         searchHostFrame = .zero
         searchHostOffset = .zero
         hasSearchHostOffset = false
@@ -259,7 +296,14 @@ private struct TabData: Equatable {
         }
         let created = NGSystemTabCreateSearchButton { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, let idx = self.searchNativeIndex else { return }
+                guard let self else { return }
+                if self.isDouyinPlusAction {
+                    if let bar = self.native {
+                        _ = NGActivateDouyinPlusButton(bar)
+                    }
+                    return
+                }
+                guard let idx = self.searchNativeIndex else { return }
                 _ = self.activate(idx)
             }
         }
@@ -828,9 +872,25 @@ private struct TabData: Equatable {
         lastPeriodicTint = bar.tintColor
         lastPeriodicUnselectedTint = bar.unselectedItemTintColor
         lastPeriodicDark = bar.traitCollection.userInterfaceStyle == .dark
-        lastPeriodicItemSnapshot = (bar.items ?? []).map {
-            (ObjectIdentifier($0), $0.title, $0.badgeValue, $0.badgeColor, $0.accessibilityLabel, $0.isEnabled,
-             $0.image.map(ObjectIdentifier.init), $0.selectedImage.map(ObjectIdentifier.init))
+        if NGSystemTabIsDouyinBar(bar) {
+            let buttons = NGSystemTabControls(bar, 0) ?? []
+            let selIdx = NGSystemTabSelectedIndex(bar, buttons)
+            lastPeriodicDouyinPlus = NGSystemTabDouyinPlusButton(bar) != nil
+            lastPeriodicDouyinSelected = (selIdx >= 0 && selIdx < buttons.count) ? ObjectIdentifier(buttons[selIdx]) : nil
+            lastPeriodicDouyinSnapshot = buttons.enumerated().map { idx, btn in
+                let b = NGSystemTabBadgeValue(bar, btn, idx)
+                let t = NGTabPresentation.title(NGSystemTabButtonTitle(btn, b))
+                return (ObjectIdentifier(btn), t, b, NGSystemTabControlEnabled(btn))
+            }
+            lastPeriodicItemSnapshot.removeAll()
+        } else {
+            lastPeriodicDouyinPlus = false
+            lastPeriodicDouyinSelected = nil
+            lastPeriodicDouyinSnapshot.removeAll()
+            lastPeriodicItemSnapshot = (bar.items ?? []).map {
+                (ObjectIdentifier($0), $0.title, $0.badgeValue, $0.badgeColor, $0.accessibilityLabel, $0.isEnabled,
+                 $0.image.map(ObjectIdentifier.init), $0.selectedImage.map(ObjectIdentifier.init))
+            }
         }
     }
 
@@ -900,6 +960,22 @@ private struct TabData: Equatable {
         if (bar.traitCollection.userInterfaceStyle == .dark) != lastPeriodicDark { return true }
         if glass.overrideUserInterfaceStyle != NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle) { return true }
         if glass.effectiveUserInterfaceLayoutDirection != bar.effectiveUserInterfaceLayoutDirection { return true }
+        if NGSystemTabIsDouyinBar(bar) {
+            if (NGSystemTabDouyinPlusButton(bar) != nil) != lastPeriodicDouyinPlus { return true }
+            guard let buttons = NGSystemTabControls(bar, 0), buttons.count == lastPeriodicDouyinSnapshot.count else { return true }
+            let selIdx = NGSystemTabSelectedIndex(bar, buttons)
+            let curSel = (selIdx >= 0 && selIdx < buttons.count) ? ObjectIdentifier(buttons[selIdx]) : nil
+            if curSel != lastPeriodicDouyinSelected { return true }
+            for (i, btn) in buttons.enumerated() {
+                let snap = lastPeriodicDouyinSnapshot[i]
+                let b = NGSystemTabBadgeValue(bar, btn, i)
+                let t = NGTabPresentation.title(NGSystemTabButtonTitle(btn, b))
+                if snap.id != ObjectIdentifier(btn) || snap.title != t ||
+                   snap.badge != b || snap.enabled != NGSystemTabControlEnabled(btn) { return true }
+            }
+            if hasActiveAnimation(on: bar, upTo: win) { startPresentationTracking() }
+            return false
+        }
         if bar.selectedItem.map(ObjectIdentifier.init) != lastPeriodicSelected { return true }
         let items = bar.items ?? []
         if items.count != lastPeriodicItemSnapshot.count { return true }
@@ -1201,13 +1277,19 @@ private struct TabData: Equatable {
         mainData.removeAll()
         scrollSample.removeAll()
         lastPeriodicItemSnapshot.removeAll()
+        lastPeriodicDouyinSnapshot.removeAll()
+        lastPeriodicDouyinSelected = nil
+        lastPeriodicDouyinPlus = false
         isBackgrounded = false
     }
 
-    func apply(_ tabs: [TabData], index: Int, bar: UITabBar, frame: CGRect, searchIndex: Int?, searchFrame: CGRect?, hostParent: UIView) {
+    func apply(_ tabs: [TabData], index: Int, bar: UITabBar, frame: CGRect, searchIndex: Int?, searchFrame: CGRect?, hostParent: UIView, hasDouyinPlus: Bool = false) {
         guard canUpdate() else { return }
         lastStandaloneSearchSetting = I27TBStandaloneSearchEnabled()
         lastAdaptiveWidthSetting = I27TBAdaptiveWidthEnabled()
+        let isDouyin = NGSystemTabIsDouyinBar(bar)
+        let targetHeight = isDouyin ? NGTabBarAdaptiveLayout.douyinBarHeight : NGTabBarAdaptiveLayout.barHeight
+        if glass.barHeight != targetHeight { glass.barHeight = targetHeight }
         if glass.superview == nil || glass.superview === bar.superview {
             hostOffset = CGPoint(x: frame.minX - bar.frame.minX, y: frame.minY - bar.frame.minY)
             hasHostOffset = true
@@ -1227,19 +1309,40 @@ private struct TabData: Equatable {
             glass.semanticContentAttribute = bar.effectiveUserInterfaceLayoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
         }
         syncAppearance(from: bar)
-        let selectedTint: UIColor = ngIsWeChatHost
-            ? (bar.traitCollection.userInterfaceStyle == .dark ? .white : .black)
-            : bar.tintColor
+        let effectiveStyle = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
+        let isDark = effectiveStyle == .dark || (effectiveStyle == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
+        let selectedTint: UIColor
+        let unselected: UIColor
+        if isDouyin {
+            selectedTint = NGSystemTabDouyinTintColor(true, isDark)
+            unselected = NGSystemTabDouyinTintColor(false, isDark)
+        } else {
+            selectedTint = ngIsWeChatHost
+                ? (bar.traitCollection.userInterfaceStyle == .dark ? .white : .black)
+                : bar.tintColor
+            unselected = bar.unselectedItemTintColor ?? TheseusTabBar.nativeUnselectedTint
+        }
         if glass.selectedTintColor != selectedTint { glass.selectedTintColor = selectedTint }
-        let unselected = bar.unselectedItemTintColor ?? TheseusTabBar.nativeUnselectedTint
         if glass.unselectedTintColor != unselected { glass.unselectedTintColor = unselected }
 
         let mainTabs: [TabData]
         let searchTab: TabData?
-        if let sIdx = searchIndex, sIdx == tabs.count - 1, tabs.count >= 3, let sFrame = searchFrame, !sFrame.isEmpty {
+        let douyinPlusActive = isDouyin && hasDouyinPlus && searchFrame != nil && !searchFrame!.isEmpty
+        if douyinPlusActive, let sFrame = searchFrame {
+            mainTabs = tabs
+            searchTab = nil
+            searchNativeIndex = nil
+            isDouyinPlusAction = true
+            if searchButton?.superview == nil || searchButton?.superview === bar.superview {
+                searchHostOffset = CGPoint(x: sFrame.minX - bar.frame.minX, y: sFrame.minY - bar.frame.minY)
+                hasSearchHostOffset = true
+            }
+            searchHostFrame = sFrame
+        } else if let sIdx = searchIndex, sIdx == tabs.count - 1, tabs.count >= 3, let sFrame = searchFrame, !sFrame.isEmpty {
             mainTabs = Array(tabs[0..<sIdx])
             searchTab = tabs[sIdx]
             searchNativeIndex = sIdx
+            isDouyinPlusAction = false
             if searchButton?.superview == nil || searchButton?.superview === bar.superview {
                 searchHostOffset = CGPoint(x: sFrame.minX - bar.frame.minX, y: sFrame.minY - bar.frame.minY)
                 hasSearchHostOffset = true
@@ -1261,11 +1364,39 @@ private struct TabData: Equatable {
         }
         data = tabs
 
-        let searchSelected = (searchNativeIndex != nil && index == searchNativeIndex!)
-        if let searchTab, let sFrame = searchFrame, !sFrame.isEmpty {
+        let searchSelected = (!douyinPlusActive && searchNativeIndex != nil && index == searchNativeIndex!)
+        if douyinPlusActive, let sFrame = searchFrame {
             let btn = ensureSearchButtonMounted(in: hostParent)
-            let effectiveStyle = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
-            let isDark = effectiveStyle == .dark || (effectiveStyle == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
+            let plusIcon = NGSystemTabDouyinPlusIcon(bar)
+            NGSystemTabConfigureSearchButton(
+                btn,
+                plusIcon,
+                plusIcon,
+                nil,
+                "拍摄",
+                nil,
+                nil,
+                selectedTint,
+                selectedTint,
+                false,
+                true,
+                isDark,
+                effectiveStyle
+            )
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if btn.frame != sFrame {
+                btn.frame = sFrame
+                lastSearchSyncFrame = sFrame
+            }
+            if isPresented {
+                btn.isHidden = glass.isHidden
+                btn.alpha = glass.alpha
+                btn.isUserInteractionEnabled = glass.isUserInteractionEnabled
+            }
+            CATransaction.commit()
+        } else if let searchTab, let sFrame = searchFrame, !sFrame.isEmpty {
+            let btn = ensureSearchButtonMounted(in: hostParent)
             NGSystemTabConfigureSearchButton(
                 btn,
                 searchTab.icon,
@@ -1339,10 +1470,20 @@ private struct TabData: Equatable {
     }
 
     private func activate(_ index: Int) -> Int? {
-        guard canUpdate(), let bar = native, !activationPending, let items = bar.items, items.indices.contains(index),
-              data.indices.contains(index),
-              let buttons = NGSystemTabControls(bar, items.count), buttons.indices.contains(index),
-              ObjectIdentifier(items[index]) == data[index].identity else { return nil }
+        guard canUpdate(), let bar = native, !activationPending, data.indices.contains(index) else { return nil }
+        let isDouyin = NGSystemTabIsDouyinBar(bar)
+        let buttons: [UIView]
+        if isDouyin {
+            guard let dyButtons = NGSystemTabControls(bar, 0), dyButtons.indices.contains(index),
+                  ObjectIdentifier(dyButtons[index]) == data[index].identity else { return nil }
+            buttons = dyButtons
+        } else {
+            guard let items = bar.items, items.indices.contains(index),
+                  let sysButtons = NGSystemTabControls(bar, items.count), sysButtons.indices.contains(index),
+                  ObjectIdentifier(items[index]) == data[index].identity,
+                  items[index].isEnabled else { return nil }
+            buttons = sysButtons
+        }
         let mount = generation
         activationPending = true
         defer {
@@ -1357,8 +1498,8 @@ private struct TabData: Equatable {
             activationWork = work
             DispatchQueue.main.async(execute: work)
         }
-        guard items[index].isEnabled, NGSystemTabControlEnabled(buttons[index]) else { return nil }
-        let protectHost = (NGSystemTabIsQQHost() || ngIsWeChatHost) && glass.window != nil
+        guard NGSystemTabControlEnabled(buttons[index]) else { return nil }
+        let protectHost = (NGSystemTabIsQQHost() || ngIsWeChatHost || isDouyin) && glass.window != nil
         inTabActivation = true
         if protectHost { glass.ngBeginReparenting() }
         defer {
@@ -1531,28 +1672,43 @@ private struct TabData: Equatable {
     }
 
     private static func layoutFrames(for bar: UITabBar, in win: UIWindow, parent: UIView, mainCount: Int, hasSearch: Bool) -> (main: CGRect, search: CGRect?)? {
+        let isDouyin = NGSystemTabIsDouyinBar(bar)
+        let barHeight = isDouyin ? NGTabBarAdaptiveLayout.douyinBarHeight : NGTabBarAdaptiveLayout.barHeight
+        let gap = isDouyin ? NGTabBarAdaptiveLayout.douyinSearchGap : NGTabBarAdaptiveLayout.searchGap
+        let minBarHeight: CGFloat = isDouyin ? 36 : 40
         let box = bar.convert(bar.bounds, to: win)
         let visibleBottom = win.bounds.maxY
         guard win.traitCollection.userInterfaceIdiom == .phone,
               box.width.isFinite, box.height.isFinite, box.minX.isFinite, box.minY.isFinite,
               box.width >= 260, box.width >= win.bounds.width * 0.90,
-              box.height >= 40, box.height <= 112,
+              box.height >= minBarHeight, box.height <= 112,
               box.intersects(win.bounds), abs(box.maxY - visibleBottom) <= 12 else { return nil }
-        let y = min(box.maxY, visibleBottom) - win.safeAreaInsets.bottom + 5 - NGTabBarAdaptiveLayout.barHeight
+        let y: CGFloat
+        if isDouyin {
+            if win.safeAreaInsets.bottom >= 20 {
+                y = min(box.maxY, visibleBottom) - win.safeAreaInsets.bottom + 4 - barHeight
+            } else {
+                y = min(box.maxY, visibleBottom) - 4 - barHeight
+            }
+        } else {
+            y = min(box.maxY, visibleBottom) - win.safeAreaInsets.bottom + 5 - barHeight
+        }
         let isRTL = bar.effectiveUserInterfaceLayoutDirection == .rightToLeft
         let layout = NGTabBarAdaptiveLayout.compute(
             barWidth: box.width,
             mainCount: mainCount,
             hasSearch: hasSearch,
             adaptive: I27TBAdaptiveWidthEnabled(),
-            isRTL: isRTL
+            isRTL: isRTL,
+            barHeight: barHeight,
+            searchGap: gap
         )
-        let mainWin = CGRect(x: box.minX + layout.mainX, y: y, width: layout.mainWidth, height: NGTabBarAdaptiveLayout.barHeight)
+        let mainWin = CGRect(x: box.minX + layout.mainX, y: y, width: layout.mainWidth, height: barHeight)
         let mainResult = parent.convert(mainWin, from: win)
         guard mainResult.width > 0 && mainResult.height > 0 else { return nil }
         var searchResult: CGRect? = nil
         if let sx = layout.searchX {
-            let searchWin = CGRect(x: box.minX + sx, y: y, width: layout.searchSize, height: NGTabBarAdaptiveLayout.barHeight)
+            let searchWin = CGRect(x: box.minX + sx, y: y, width: layout.searchSize, height: barHeight)
             let converted = parent.convert(searchWin, from: win)
             if converted.width > 0 && converted.height > 0 { searchResult = converted }
         }
@@ -1597,33 +1753,70 @@ private struct TabData: Equatable {
             return
         }
         guard previous?.isPresented == true || (!UIAccessibility.isVoiceOverRunning && !UIAccessibility.isReduceTransparencyEnabled) else { return }
-        guard let items = bar.items, let buttons = NGSystemTabControls(bar, items.count) else {
-            NGSystemTabNote("native-buttons-update-deferred", bar); return
-        }
-        var index = NGSystemTabSelectedIndex(bar, buttons)
-        if index < 0 || index >= items.count, let selected = bar.selectedItem,
-           let found = items.firstIndex(where: { $0 === selected }) {
-            index = found
-        }
-        if index < 0 || index >= items.count {
-            NGSystemTabNote("selected-item-update-deferred", bar); return
-        }
-        guard previous?.isPresented == true || Bundle.hasTabMetalResources else {
-            NGSystemTabNote("resources-unavailable", bar); return
-        }
+        let isDouyin = NGSystemTabIsDouyinBar(bar)
         let oldData = previous?.data ?? []
-        let tabs = items.indices.map { i in
-            let item = items[i]
-            return TabData(item, buttons[i], in: bar, index: i, count: items.count, selected: i == index,
-                           previous: oldData.first { $0.identity == ObjectIdentifier(item) }
-                               ?? (oldData.indices.contains(i) ? oldData[i] : nil))
+        let tabs: [TabData]
+        var index: Int
+        let searchIndex: Int?
+        let hasDouyinPlus: Bool
+        let mainCount: Int
+        let hasStandaloneCircle: Bool
+
+        if isDouyin {
+            guard let buttons = NGSystemTabControls(bar, 0), buttons.count >= 2 else {
+                NGSystemTabNote("native-buttons-update-deferred", bar); return
+            }
+            index = NGSystemTabSelectedIndex(bar, buttons)
+            if index < 0 || index >= buttons.count {
+                NGSystemTabNote("selected-item-update-deferred", bar); return
+            }
+            guard previous?.isPresented == true || Bundle.hasTabMetalResources else {
+                NGSystemTabNote("resources-unavailable", bar); return
+            }
+            tabs = buttons.indices.map { i in
+                let btn = buttons[i]
+                return TabData(douyinControl: btn, in: bar, index: i,
+                               previous: oldData.first { $0.identity == ObjectIdentifier(btn) }
+                                   ?? (oldData.indices.contains(i) ? oldData[i] : nil))
+            }
+            guard tabs.allSatisfy({ $0.icon != nil || $0.title != nil }) else {
+                NGSystemTabNote("tab-content-update-deferred", bar); return
+            }
+            searchIndex = nil
+            hasDouyinPlus = NGSystemTabDouyinPlusButton(bar) != nil
+            mainCount = tabs.count
+            hasStandaloneCircle = hasDouyinPlus
+        } else {
+            guard let items = bar.items, let buttons = NGSystemTabControls(bar, items.count) else {
+                NGSystemTabNote("native-buttons-update-deferred", bar); return
+            }
+            index = NGSystemTabSelectedIndex(bar, buttons)
+            if index < 0 || index >= items.count, let selected = bar.selectedItem,
+               let found = items.firstIndex(where: { $0 === selected }) {
+                index = found
+            }
+            if index < 0 || index >= items.count {
+                NGSystemTabNote("selected-item-update-deferred", bar); return
+            }
+            guard previous?.isPresented == true || Bundle.hasTabMetalResources else {
+                NGSystemTabNote("resources-unavailable", bar); return
+            }
+            tabs = items.indices.map { i in
+                let item = items[i]
+                return TabData(item, buttons[i], in: bar, index: i, count: items.count, selected: i == index,
+                               previous: oldData.first { $0.identity == ObjectIdentifier(item) }
+                                   ?? (oldData.indices.contains(i) ? oldData[i] : nil))
+            }
+            guard tabs.allSatisfy({ $0.title != nil || $0.icon != nil || $0.selectedIcon != nil }) else {
+                NGSystemTabNote("tab-content-update-deferred", bar); return
+            }
+            searchIndex = standaloneSearchIndex(in: tabs)
+            hasDouyinPlus = false
+            mainCount = searchIndex != nil ? (tabs.count - 1) : tabs.count
+            hasStandaloneCircle = searchIndex != nil
         }
-        guard tabs.allSatisfy({ $0.title != nil || $0.icon != nil || $0.selectedIcon != nil }) else {
-            NGSystemTabNote("tab-content-update-deferred", bar); return
-        }
-        let searchIndex = standaloneSearchIndex(in: tabs)
-        let mainCount = searchIndex != nil ? (tabs.count - 1) : tabs.count
-        guard let frames = layoutFrames(for: bar, in: win, parent: hostParent, mainCount: mainCount, hasSearch: searchIndex != nil) else {
+
+        guard let frames = layoutFrames(for: bar, in: win, parent: hostParent, mainCount: mainCount, hasSearch: hasStandaloneCircle) else {
             previous?.recordOffscreenPosition(for: bar)
             NGSystemTabNote("geometry-update-deferred", bar); return
         }
@@ -1636,19 +1829,19 @@ private struct TabData: Equatable {
             guard !NGSystemTabIsCapturing() else { return }
             states.setObject(state, forKey: bar)
             state.glass.selectedIndex = (searchIndex != nil && index == searchIndex!) ? -1 : index
-            state.glass.preferredItemWidth = 66
+            state.glass.preferredItemWidth = isDouyin ? 60 : 66
             state.glass.ngHostFrame = frames.main
-            state.apply(tabs, index: index, bar: bar, frame: frames.main, searchIndex: searchIndex, searchFrame: frames.search, hostParent: hostParent)
+            state.apply(tabs, index: index, bar: bar, frame: frames.main, searchIndex: searchIndex, searchFrame: frames.search, hostParent: hostParent, hasDouyinPlus: hasDouyinPlus)
             state.attach(to: bar, in: hostParent, at: frames.main)
             if state.searchButton != nil {
                 state.preserveReplacement(bar)
             }
             if searchIndex != nil && index == searchIndex! {
-                state.apply(tabs, index: index, bar: bar, frame: frames.main, searchIndex: searchIndex, searchFrame: frames.search, hostParent: hostParent)
+                state.apply(tabs, index: index, bar: bar, frame: frames.main, searchIndex: searchIndex, searchFrame: frames.search, hostParent: hostParent, hasDouyinPlus: hasDouyinPlus)
             }
             return
         }
-        state.apply(tabs, index: index, bar: bar, frame: frames.main, searchIndex: searchIndex, searchFrame: frames.search, hostParent: hostParent)
+        state.apply(tabs, index: index, bar: bar, frame: frames.main, searchIndex: searchIndex, searchFrame: frames.search, hostParent: hostParent, hasDouyinPlus: hasDouyinPlus)
     }
 
     @objc(usesOverlay:) static func usesOverlay(_ bar: UITabBar) -> Bool {

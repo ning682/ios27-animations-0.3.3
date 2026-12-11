@@ -113,4 +113,20 @@ check(all(tok in bridge for tok in [
 ]), "adaptive width and standalone search split logic present in Bridge.swift")
 check("if !adaptive || mainCount >= 5 {" in bridge and "else if mainCount == 4 {" in bridge,
       "adaptive width narrows 4-tab bars (e.g. WeChat) and only fills full width at 5+ tabs")
+check(all(tok in host for tok in [
+    "AWENormalModeTabBar", "AWENormalModeTabBarGeneralButton",
+    "AWENormalModeTabBarGeneralPlusButton", "AWENormalModeTabBarTextView",
+    "AWENormalModeTabBarBadgeContainerView", "NGSystemTabIsDouyinHost",
+    "NGSystemTabIsDouyinBar", "NGSystemTabDouyinPlusButton",
+    "NGActivateDouyinPlusButton", "NGSystemTabDouyinTextIcon",
+    "NGSystemTabDouyinPlusIcon", "NGSystemTabDouyinTintColor",
+    "NGSystemTabAttachDouyinSameTabTap", "NGInstallDouyinHooks",
+]), "Douyin host adaptation (Scheme A standalone + button, text icon raster, DUXBadge, dark/light theme, hooks) present in Host.m")
+check(all(tok in bridge for tok in [
+    "douyinBarHeight: CGFloat = 54", "douyinSearchGap: CGFloat = 10",
+    "NGSystemTabIsDouyinBar", "NGSystemTabDouyinPlusButton",
+    "NGActivateDouyinPlusButton", "NGSystemTabDouyinTextIcon",
+    "NGSystemTabDouyinPlusIcon", "NGSystemTabDouyinTintColor",
+    "NGSystemTabAttachDouyinSameTabTap", "isDouyinPlusAction",
+]), "Douyin 54pt height B and standalone + circle button bridge logic present in Bridge.swift")
 print("\n%d source checks passed. No linking/build/injection/runtime execution performed." % checks)
