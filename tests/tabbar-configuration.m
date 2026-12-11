@@ -153,8 +153,20 @@ static void unitTests(void) {
             put(encoded(@{@"Schema":@1, CG27TBKey:state}, format.unsignedIntegerValue));
             value = !state.boolValue;
             REQUIRE(CG27TBReadSnapshot(&value) && value == state.boolValue);
+            CG27TBConfig cfg = {YES, YES, YES};
+            REQUIRE(CG27TBReadSnapshotConfig(&cfg) && cfg.enabled == state.boolValue &&
+                    !cfg.standaloneSearch && !cfg.adaptiveWidth);
         }
     }
+    put(encoded(@{@"Schema":@1, CG27TBKey:@YES, CG27TBStandaloneSearchKey:@YES, CG27TBAdaptiveWidthKey:@NO},
+                NSPropertyListBinaryFormat_v1_0));
+    {
+        CG27TBConfig cfg = CG27TBDefaultConfig();
+        REQUIRE(CG27TBReadSnapshotConfig(&cfg) && cfg.enabled && cfg.standaloneSearch && !cfg.adaptiveWidth);
+    }
+    put(encoded(@{@"Schema":@1, CG27TBKey:@YES, CG27TBStandaloneSearchKey:@"yes"},
+                NSPropertyListBinaryFormat_v1_0));
+    expectClosed();
     NSError *error = [NSError errorWithDomain:@"stale" code:1 userInfo:nil];
     mode_t mask = umask(0077);
     REQUIRE(CG27TBPublishValue(YES, &error) && !error && notifiedValue);

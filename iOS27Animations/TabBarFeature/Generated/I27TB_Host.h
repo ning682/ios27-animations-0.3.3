@@ -10,6 +10,22 @@ UIImage * _Nullable I27TBSystemTabButtonImage(UIView *control);
 UIImage * _Nullable I27TBSystemTabBarIconForTab(UITabBar *bar, UIView *control, NSInteger index, NSInteger count);
 UIImage * _Nullable I27TBSystemTabBarIconForState(UITabBar *bar, UIView *control, NSInteger index, NSInteger count, BOOL selected);
 NSString * _Nullable I27TBSystemTabBadgeValue(UITabBar *bar, UIView *control, NSInteger index);
+BOOL I27TBSystemTabItemIsSearch(UITabBarItem *item, UIView *control, NSString * _Nullable title);
+UIView *I27TBSystemTabCreateSearchButton(void (^onTap)(void));
+void I27TBSystemTabConfigureSearchButton(UIView *button,
+                                      UIImage * _Nullable icon,
+                                      UIImage * _Nullable selectedIcon,
+                                      NSString * _Nullable title,
+                                      NSString * _Nullable accessibilityLabel,
+                                      NSString * _Nullable badge,
+                                      UIColor * _Nullable badgeColor,
+                                      UIColor *selectedTint,
+                                      UIColor *unselectedTint,
+                                      BOOL selected,
+                                      BOOL enabled,
+                                      BOOL dark,
+                                      UIUserInterfaceStyle overrideStyle);
+void I27TBSystemTabTeardownSearchButton(UIView *button);
 BOOL I27TBSystemTabIsQQHost(void);
 UIView * _Nullable I27TBSystemTabSecondaryHostView(UITabBar *bar);
 UIView * _Nullable I27TBSystemTabPreferredHostView(UITabBar *bar);

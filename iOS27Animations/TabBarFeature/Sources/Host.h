@@ -10,6 +10,22 @@ UIImage * _Nullable NGSystemTabButtonImage(UIView *control);
 UIImage * _Nullable NGSystemTabBarIconForTab(UITabBar *bar, UIView *control, NSInteger index, NSInteger count);
 UIImage * _Nullable NGSystemTabBarIconForState(UITabBar *bar, UIView *control, NSInteger index, NSInteger count, BOOL selected);
 NSString * _Nullable NGSystemTabBadgeValue(UITabBar *bar, UIView *control, NSInteger index);
+BOOL NGSystemTabItemIsSearch(UITabBarItem *item, UIView *control, NSString * _Nullable title);
+UIView *NGSystemTabCreateSearchButton(void (^onTap)(void));
+void NGSystemTabConfigureSearchButton(UIView *button,
+                                      UIImage * _Nullable icon,
+                                      UIImage * _Nullable selectedIcon,
+                                      NSString * _Nullable title,
+                                      NSString * _Nullable accessibilityLabel,
+                                      NSString * _Nullable badge,
+                                      UIColor * _Nullable badgeColor,
+                                      UIColor *selectedTint,
+                                      UIColor *unselectedTint,
+                                      BOOL selected,
+                                      BOOL enabled,
+                                      BOOL dark,
+                                      UIUserInterfaceStyle overrideStyle);
+void NGSystemTabTeardownSearchButton(UIView *button);
 BOOL NGSystemTabIsQQHost(void);
 UIView * _Nullable NGSystemTabSecondaryHostView(UITabBar *bar);
 UIView * _Nullable NGSystemTabPreferredHostView(UITabBar *bar);

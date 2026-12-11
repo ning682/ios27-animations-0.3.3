@@ -23,6 +23,12 @@ keyboard = next(x for x in rows if x.get('plist') == 'KeyboardGlass')
 tabbar_toggle = {'cell':'PSSwitchCell','label':'启用液态底栏','key':'TabBarEnabled',
                  'defaults':'com.ning.ios2627anims','default':False,
                  'PostNotification':'com.ning.ios2627anims/changed'}
+tabbar_search_toggle = {'cell':'PSSwitchCell','label':'启用独立搜索','key':'TabBarStandaloneSearchEnabled',
+                        'defaults':'com.ning.ios2627anims','default':False,
+                        'PostNotification':'com.ning.ios2627anims/changed'}
+tabbar_adaptive_toggle = {'cell':'PSSwitchCell','label':'底栏自适应宽度','key':'TabBarAdaptiveWidthEnabled',
+                          'defaults':'com.ning.ios2627anims','default':False,
+                          'PostNotification':'com.ning.ios2627anims/changed'}
 banner_toggle = {'cell':'PSSwitchCell','label':'启用通知横幅动画','key':'BannerAnimationEnabled',
                  'defaults':'com.ning.ios2627anims','default':False,
                  'PostNotification':'com.ning.ios2627anims/changed'}
@@ -47,7 +53,7 @@ notification_glass_link = {'cell':'PSLinkCell','detail':'CG27PageController','is
 main['items'] = [
     {'cell':'PSGroupCell'}, enabled, app,
     {'cell':'PSGroupCell'}, liquid,
-    {'cell':'PSGroupCell'}, tabbar_toggle,
+    {'cell':'PSGroupCell'}, tabbar_toggle, tabbar_search_toggle, tabbar_adaptive_toggle,
     {'cell':'PSGroupCell'}, banner_toggle, banner_link,
     {'cell':'PSGroupCell'}, notification_glass_toggle, notification_glass_link,
     {'cell':'PSGroupCell'}, kg_toggle, keyboard, ks17_toggle, ks17_link,

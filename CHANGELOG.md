@@ -1,5 +1,11 @@
 # История изменений
 
+## 0.3.41 — 液态底栏新增「启用独立搜索」与「底栏自适应宽度」双开关
+
+- 在设置页「启用液态底栏」卡片内新增两个独立默认关闭的子开关：「启用独立搜索」（`TabBarStandaloneSearchEnabled`）与「底栏自适应宽度」（`TabBarAdaptiveWidthEnabled`），复用单文件原子快照 `shared/TabBarConfiguration.h` 与 Darwin 通知实时热切换，并接入底部「重置设置」联动复位。
+- 新增 `NGSystemTabItemIsSearch`（优先匹配 `UITabBarSystemItemSearch`，自定义项按标题/无障碍标签/放大镜资源名识别最右侧搜索 Tab）与 `NGSystemTabSearchButton`（63×63 圆形液态玻璃按钮，复用同款毛玻璃底托、SDF 边缘暗边/高光、柔和投影、选中底盘、角标红点、弹性按压与实时转场快照），开启独立搜索且总数 ≥ 3 时将搜索项独立到右侧，切入搜索时主胶囊自动隐藏选中滑块且不影响主胶囊 120Hz 拖动透镜。
+- 新增 `NGTabBarAdaptiveLayout` 自适应宽度几何引擎（支持纯胶囊 2/3/4+ 键与带独立搜索 2+1/3+1/4+1 键以及 RTL/QQ 固定宿主自适应居中排版），两子开关互相独立、关闭主开关时自动失效，且不修改 `TabBarFeature/Upstream/` 任何文件。
+
 ## 0.3.40 — 修复 QQ 二级页返回时闪现原生扁平底栏
 
 - 在 `TabBarFeature/Sources/Host.m` 中常驻遮罩 `QQSkinTabBar.layer`（不再因 `[skin isDescendantOfView:bar]` 跳过），并在 `QQSkinTabBar` 布局/移入父视图/帧变化时同步兜底补罩，避免直接抓屏或临时移出 `UITabBar` 时暴露原底栏。

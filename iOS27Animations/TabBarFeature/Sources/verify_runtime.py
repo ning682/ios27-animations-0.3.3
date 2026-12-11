@@ -47,9 +47,9 @@ check("_dyld_register_func_for_add_image(I27TBImageAdded)" in integration and
       "I27TBRestoreOwnedUI();" in integration, "late image conflict detection restores owned UI")
 check("I27TBEnabled = ATOMIC_VAR_INIT(false)" in integration,
       "independent default OFF")
-read = integration.split("static BOOL I27TBLoadEnabled(BOOL *outEnabled) {", 1)[1].split("\n}", 1)[0]
-check("BOOL enabled = NO;" in read and "CG27TBAcquireReadAccess();" in read and
-      "CG27TBReadSnapshot(&enabled)" in read and "CFPreferencesCopyAppValue(" not in read,
+read = integration.split("static BOOL I27TBLoadConfig(CG27TBConfig *outConfig) {", 1)[1].split("\n}", 1)[0]
+check("CG27TBConfig config = CG27TBDefaultConfig();" in read and "CG27TBAcquireReadAccess();" in read and
+      "CG27TBReadSnapshotConfig(&config)" in read and "CFPreferencesCopyAppValue(" not in read,
       "runtime reads only exact-file snapshot after acquiring access")
 check("CFPreferencesCopyAppValue(" not in integration and
       '#import "../../../shared/TabBarConfiguration.h"' in integration,
@@ -102,4 +102,13 @@ check(all(tok in host for tok in [
     "NGQQNavPopAnimated", "NGQQNavPopToRootAnimated", "NGQQNavPopToVCAnimated",
     "qq-snapshot-suppressed",
 ]), "QQ secondary-page return native tabbar suppression and all 7 QQSkinTabBar snapshot hooks present")
+check(all(tok in host for tok in [
+    "NGSystemTabItemIsSearch", "NGSystemTabCreateSearchButton",
+    "NGSystemTabConfigureSearchButton", "NGSystemTabTeardownSearchButton",
+    "NGSystemTabSearchButton", "searchOverlayForHitTest:",
+]), "standalone search button implementation and hitTest/snapshot bridge present in Host.m")
+check(all(tok in bridge for tok in [
+    "NGTabBarAdaptiveLayout", "I27TBStandaloneSearchEnabled()", "I27TBAdaptiveWidthEnabled()",
+    "searchOverlayViewForBar:", "searchOverlayFrameInBar:", "searchOverlayForHitTest:",
+]), "adaptive width and standalone search split logic present in Bridge.swift")
 print("\n%d source checks passed. No linking/build/injection/runtime execution performed." % checks)

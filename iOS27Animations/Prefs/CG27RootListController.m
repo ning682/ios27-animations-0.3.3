@@ -86,15 +86,28 @@ static void CG27ApplySliderTint(UIView *view) {
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     [super setPreferenceValue:value specifier:specifier];
     NSString *key=[specifier propertyForKey:@"key"];
-    if ([key isEqualToString:@"TabBarEnabled"] &&
+    if (([key isEqualToString:CG27TBKey] ||
+         [key isEqualToString:CG27TBStandaloneSearchKey] ||
+         [key isEqualToString:CG27TBAdaptiveWidthKey]) &&
         [[specifier propertyForKey:@"defaults"] isEqualToString:CG27TBDomain]) {
-        BOOL enabled = NO;
-        if (!CG27TBDecodeBoolean(value, &enabled)) return;
-        CFPreferencesSetAppValue((__bridge CFStringRef)CG27TBKey,
-            enabled ? kCFBooleanTrue : kCFBooleanFalse, (__bridge CFStringRef)CG27TBDomain);
+        BOOL flag = NO;
+        if (!CG27TBDecodeBoolean(value, &flag)) return;
+        CFPreferencesSetAppValue((__bridge CFStringRef)key,
+            flag ? kCFBooleanTrue : kCFBooleanFalse, (__bridge CFStringRef)CG27TBDomain);
         CFPreferencesAppSynchronize((__bridge CFStringRef)CG27TBDomain);
+        CG27TBConfig config = CG27TBDefaultConfig();
+        (void)CG27TBReadSnapshotConfig(&config);
+        id savedEnabled = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)CG27TBKey, (__bridge CFStringRef)CG27TBDomain));
+        id savedSearch = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)CG27TBStandaloneSearchKey, (__bridge CFStringRef)CG27TBDomain));
+        id savedAdaptive = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)CG27TBAdaptiveWidthKey, (__bridge CFStringRef)CG27TBDomain));
+        (void)CG27TBDecodeBoolean(savedEnabled, &config.enabled);
+        (void)CG27TBDecodeBoolean(savedSearch, &config.standaloneSearch);
+        (void)CG27TBDecodeBoolean(savedAdaptive, &config.adaptiveWidth);
+        if ([key isEqualToString:CG27TBKey]) config.enabled = flag;
+        else if ([key isEqualToString:CG27TBStandaloneSearchKey]) config.standaloneSearch = flag;
+        else if ([key isEqualToString:CG27TBAdaptiveWidthKey]) config.adaptiveWidth = flag;
         NSError *error = nil;
-        if (!CG27TBPublishValue(enabled, &error))
+        if (!CG27TBPublishConfig(config, &error))
             NSLog(@"[iOS27TabBar] Settings publish failed: %@:%ld", error.domain, (long)error.code);
         return;
     }
@@ -218,7 +231,7 @@ static void CG27ApplySliderTint(UIView *view) {
     }
     CFPreferencesAppSynchronize(domain);
     NSError *tabBarError = nil;
-    if (!CG27TBPublishValue(NO, &tabBarError))
+    if (!CG27TBPublishConfig(CG27TBDefaultConfig(), &tabBarError))
         NSLog(@"[iOS27TabBar] Reset publish failed: %@:%ld", tabBarError.domain, (long)tabBarError.code);
     // Reset only this module's six known keys; leave any standalone-only data intact.
     for (NSString *key in @[@"NotificationGlassEnabled", @"BlurStyleIndex", @"BlurIntensityPercent",

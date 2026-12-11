@@ -25,6 +25,19 @@ static NSString *const CG27TBDomain = @"com.ning.ios2627anims";
 #endif
 static NSString *const CG27TBChanged = @"com.ning.ios2627anims/changed";
 static NSString *const CG27TBKey = @"TabBarEnabled";
+static NSString *const CG27TBStandaloneSearchKey = @"TabBarStandaloneSearchEnabled";
+static NSString *const CG27TBAdaptiveWidthKey = @"TabBarAdaptiveWidthEnabled";
+
+typedef struct {
+    BOOL enabled;
+    BOOL standaloneSearch;
+    BOOL adaptiveWidth;
+} CG27TBConfig;
+
+static inline CG27TBConfig CG27TBDefaultConfig(void) {
+    CG27TBConfig config = {NO, NO, NO};
+    return config;
+}
 
 static inline BOOL CG27TBFail(NSError **error, NSInteger code, NSString *message) {
     if (error) *error = [NSError errorWithDomain:@"iOS27Animations.TabBarConfiguration"
@@ -46,22 +59,49 @@ static inline BOOL CG27TBTrustedOwner(uid_t owner) {
     return owner == 0 || owner == 501 || owner == geteuid();
 }
 
-static inline BOOL CG27TBDecodeSnapshot(NSData *data, BOOL *outValue) {
+static inline BOOL CG27TBDecodeSnapshotConfig(NSData *data, CG27TBConfig *outConfig) {
     if (!data.length || data.length > 4096) return NO;
     id envelope = [NSPropertyListSerialization propertyListWithData:data
         options:NSPropertyListImmutable format:NULL error:NULL];
-    if (![envelope isKindOfClass:NSDictionary.class] || [envelope count] != 2) return NO;
-    id schema = envelope[@"Schema"];
+    if (![envelope isKindOfClass:NSDictionary.class]) return NO;
+    NSDictionary *dict = (NSDictionary *)envelope;
+    NSUInteger count = dict.count;
+    if (count < 2 || count > 4) return NO;
+    for (id key in dict) {
+        if (![key isKindOfClass:NSString.class]) return NO;
+        NSString *name = (NSString *)key;
+        if (![name isEqualToString:@"Schema"] &&
+            ![name isEqualToString:CG27TBKey] &&
+            ![name isEqualToString:CG27TBStandaloneSearchKey] &&
+            ![name isEqualToString:CG27TBAdaptiveWidthKey]) {
+            return NO;
+        }
+    }
+    id schema = dict[@"Schema"];
     if (![schema isKindOfClass:NSNumber.class] ||
         CFGetTypeID((__bridge CFTypeRef)schema) == CFBooleanGetTypeID() ||
         [schema doubleValue] != 1.0) return NO;
-    return CG27TBDecodeBoolean(envelope[CG27TBKey], outValue);
+    CG27TBConfig parsed = CG27TBDefaultConfig();
+    if (!CG27TBDecodeBoolean(dict[CG27TBKey], &parsed.enabled)) return NO;
+    id standalone = dict[CG27TBStandaloneSearchKey];
+    if (standalone && !CG27TBDecodeBoolean(standalone, &parsed.standaloneSearch)) return NO;
+    id adaptive = dict[CG27TBAdaptiveWidthKey];
+    if (adaptive && !CG27TBDecodeBoolean(adaptive, &parsed.adaptiveWidth)) return NO;
+    if (outConfig) *outConfig = parsed;
+    return YES;
+}
+
+static inline BOOL CG27TBDecodeSnapshot(NSData *data, BOOL *outValue) {
+    CG27TBConfig parsed = CG27TBDefaultConfig();
+    if (!CG27TBDecodeSnapshotConfig(data, &parsed)) return NO;
+    if (outValue) *outValue = parsed.enabled;
+    return YES;
 }
 
 // Consumer: one exact file, never cfprefsd, never Settings' plist or a cached ON.
 // Do not open/stat the parent directory: the sandbox profile grants ONLY this file.
-static inline BOOL CG27TBReadSnapshot(BOOL *outValue) {
-    if (outValue) *outValue = NO;
+static inline BOOL CG27TBReadSnapshotConfig(CG27TBConfig *outConfig) {
+    if (outConfig) *outConfig = CG27TBDefaultConfig();
     int fd = open(CG27TBConfigurationPath.fileSystemRepresentation,
                   O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return NO;
@@ -82,9 +122,17 @@ static inline BOOL CG27TBReadSnapshot(BOOL *outValue) {
     }
     close(fd);
     if (!safe || !length || length > 4096) return NO;
-    BOOL enabled = NO;
-    if (!CG27TBDecodeSnapshot([NSData dataWithBytes:bytes length:length], &enabled)) return NO;
-    if (outValue) *outValue = enabled;
+    CG27TBConfig parsed = CG27TBDefaultConfig();
+    if (!CG27TBDecodeSnapshotConfig([NSData dataWithBytes:bytes length:length], &parsed)) return NO;
+    if (outConfig) *outConfig = parsed;
+    return YES;
+}
+
+static inline BOOL CG27TBReadSnapshot(BOOL *outValue) {
+    if (outValue) *outValue = NO;
+    CG27TBConfig parsed = CG27TBDefaultConfig();
+    if (!CG27TBReadSnapshotConfig(&parsed)) return NO;
+    if (outValue) *outValue = parsed.enabled;
     return YES;
 }
 
@@ -132,7 +180,7 @@ static inline BOOL CG27TBIsPublisher(void) {
 
 // Publisher only. Keep the directory pinned, never follow a target/temp symlink,
 // and finish data + 0644 permissions BEFORE the atomic same-directory rename.
-static inline BOOL CG27TBWriteSnapshot(BOOL enabled, NSError **error) {
+static inline BOOL CG27TBWriteSnapshotConfig(CG27TBConfig config, NSError **error) {
     NSString *parent = CG27TBConfigurationPath.stringByDeletingLastPathComponent;
     NSString *leaf = CG27TBConfigurationPath.lastPathComponent;
     if (mkdir(parent.fileSystemRepresentation, 0755) != 0 && errno != EEXIST)
@@ -153,9 +201,14 @@ static inline BOOL CG27TBWriteSnapshot(BOOL enabled, NSError **error) {
         close(directory);
         return CG27TBFail(error, 2, @"unsafe-snapshot-target");
     }
-    NSData *data = [NSPropertyListSerialization dataWithPropertyList:
-        @{@"Schema":@1, CG27TBKey:@(enabled)} format:NSPropertyListBinaryFormat_v1_0
-        options:0 error:error];
+    NSDictionary *payload = @{
+        @"Schema": @1,
+        CG27TBKey: @(config.enabled),
+        CG27TBStandaloneSearchKey: @(config.standaloneSearch),
+        CG27TBAdaptiveWidthKey: @(config.adaptiveWidth),
+    };
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:payload
+        format:NSPropertyListBinaryFormat_v1_0 options:0 error:error];
     if (!data) { close(directory); return NO; }
     NSString *temporary = [NSString stringWithFormat:@".%@.%@.tmp", leaf, NSUUID.UUID.UUIDString];
     int fd = openat(directory, temporary.fileSystemRepresentation,
@@ -190,19 +243,30 @@ static inline BOOL CG27TBWriteSnapshot(BOOL enabled, NSError **error) {
     return YES;
 }
 
-static inline BOOL CG27TBPublishValue(BOOL enabled, NSError **error) {
+static inline BOOL CG27TBWriteSnapshot(BOOL enabled, NSError **error) {
+    CG27TBConfig config = {enabled, NO, NO};
+    return CG27TBWriteSnapshotConfig(config, error);
+}
+
+static inline BOOL CG27TBPublishConfig(CG27TBConfig config, NSError **error) {
     if (error) *error = nil;
     if (!CG27TBIsPublisher()) return CG27TBFail(error, 3, @"publisher-not-authorized");
-    if (!CG27TBWriteSnapshot(enabled, error)) return NO;
+    if (!CG27TBWriteSnapshotConfig(config, error)) return NO;
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         (__bridge CFStringRef)CG27TBChanged, NULL, NULL, YES);
     return YES;
 }
 
+static inline BOOL CG27TBPublishValue(BOOL enabled, NSError **error) {
+    CG27TBConfig config = {enabled, NO, NO};
+    return CG27TBPublishConfig(config, error);
+}
+
 // Settings only: RootHide's saved plist is relative to the resolved prefs image.
 // A malformed persisted plist/value is an error, not a fallback to a stale cache.
-static inline BOOL CG27TBSavedValueFromImage(id *outValue, NSError **error) {
-    NSString *root = CG27TBImageRoot((const void *)&CG27TBSavedValueFromImage);
+static inline BOOL CG27TBSavedDictionaryFromImage(NSDictionary **outDictionary, NSError **error) {
+    if (outDictionary) *outDictionary = nil;
+    NSString *root = CG27TBImageRoot((const void *)&CG27TBSavedDictionaryFromImage);
     if (!root) return YES;
     NSString *path = [root stringByAppendingFormat:
         @"/var/mobile/Library/Preferences/%@.plist", CG27TBDomain];
@@ -217,23 +281,36 @@ static inline BOOL CG27TBSavedValueFromImage(id *outValue, NSError **error) {
         options:NSPropertyListImmutable format:NULL error:error];
     if (![dictionary isKindOfClass:NSDictionary.class])
         return CG27TBFail(error, 4, @"invalid-saved-preferences");
-    if (outValue) *outValue = dictionary[CG27TBKey];
+    if (outDictionary) *outDictionary = (NSDictionary *)dictionary;
     return YES;
 }
 
-// Used on Settings reconstruction/viewWillAppear. Missing saved key means default NO.
+static inline BOOL CG27TBReadSavedBoolKey(NSDictionary *imageDict, NSString *key, BOOL *outValue, NSError **error) {
+    id value = imageDict ? imageDict[key] : nil;
+    if (!value) value = CFBridgingRelease(CFPreferencesCopyAppValue(
+        (__bridge CFStringRef)key, (__bridge CFStringRef)CG27TBDomain));
+    BOOL flag = NO;
+    if (value && !CG27TBDecodeBoolean(value, &flag))
+        return CG27TBFail(error, 6, @"invalid-saved-tabbar-value");
+    if (outValue) *outValue = flag;
+    return YES;
+}
+
+// Used on Settings reconstruction/viewWillAppear. Missing saved keys mean default NO.
 // Cross-App consumers cannot reach CFPreferences through either consumer API.
 static inline BOOL CG27TBPublishSavedPreference(NSError **error) {
     if (error) *error = nil;
     if (!CG27TBIsPublisher()) return CG27TBFail(error, 3, @"publisher-not-authorized");
     if (!CFPreferencesAppSynchronize((__bridge CFStringRef)CG27TBDomain))
         return CG27TBFail(error, 5, @"saved-preferences-synchronize-failed");
-    id value = nil;
-    if (!CG27TBSavedValueFromImage(&value, error)) return NO;
-    if (!value) value = CFBridgingRelease(CFPreferencesCopyAppValue(
-        (__bridge CFStringRef)CG27TBKey, (__bridge CFStringRef)CG27TBDomain));
+    NSDictionary *imageDict = nil;
+    if (!CG27TBSavedDictionaryFromImage(&imageDict, error)) return NO;
     BOOL enabled = NO;
-    if (value && !CG27TBDecodeBoolean(value, &enabled))
-        return CG27TBFail(error, 6, @"invalid-saved-tabbar-value");
-    return CG27TBPublishValue(enabled, error);
+    BOOL standaloneSearch = NO;
+    BOOL adaptiveWidth = NO;
+    if (!CG27TBReadSavedBoolKey(imageDict, CG27TBKey, &enabled, error)) return NO;
+    if (!CG27TBReadSavedBoolKey(imageDict, CG27TBStandaloneSearchKey, &standaloneSearch, error)) return NO;
+    if (!CG27TBReadSavedBoolKey(imageDict, CG27TBAdaptiveWidthKey, &adaptiveWidth, error)) return NO;
+    CG27TBConfig config = {enabled, standaloneSearch, adaptiveWidth};
+    return CG27TBPublishConfig(config, error);
 }

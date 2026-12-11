@@ -24,7 +24,8 @@ final class BarFixture {
 }
 
 func resetAll() {
-    testEnabled = true; testCapturing = false; testDeferred = 0; testNotes.removeAll()
+    testEnabled = true; testStandaloneSearch = false; testAdaptiveWidth = false
+    testCapturing = false; testDeferred = 0; testNotes.removeAll()
     UIApplication.shared.applicationState = .active
     UIApplication.shared.connectedScenes = []
     UIApplication.shared.windows = []
@@ -214,6 +215,57 @@ do {
     SystemTabsBridge.detach(f.bar)
     require(testWatchedBarLayers[ObjectIdentifier(f.bar.layer)] == nil && f.bar.layer.mask == nil,
             "detach unregisters bar.layer guard and cleanly restores mask")
+}
+
+// 11. Adaptive width + standalone search circle + hot toggle tests.
+resetAll()
+do {
+    let f = BarFixture()
+    f.bar.frame = CGRect(x: 0, y: 849, width: 393, height: 83)
+    f.bar.bounds = CGRect(x: 0, y: 0, width: 393, height: 83)
+    f.win.bounds = CGRect(x: 0, y: 0, width: 393, height: 932)
+    let four = (0..<4).map { _ in UITabBarItem() }
+    four[0].title = "Today"; four[1].title = "Games"; four[2].title = "Apps"; four[3].title = "搜索"
+    f.bar.items = four; f.bar.selectedItem = four[0]
+    f.bar.controls = (0..<4).map { _ in UIControl() }
+    SystemTabsBridge.update(f.bar)
+    let glass = f.parent.subviews.compactMap({ $0 as? TheseusTabBar }).first!
+    require(glass.items.count == 4 && abs(glass.frame.width - 365) < 0.5 && SystemTabsBridge.searchOverlayViewForBar(f.bar) == nil,
+            "both switches OFF keeps full-width 4-item bar with no standalone search")
+
+    // Turn standalone search ON live: 3+1 split, right search circle 63x63, full width without adaptive.
+    testStandaloneSearch = true
+    SystemTabsBridge.update(f.bar)
+    let searchBtn = SystemTabsBridge.searchOverlayViewForBar(f.bar) as? TestSearchButton
+    require(searchBtn != nil && glass.items.count == 3, "standalone search splits rightmost Search tab into 3+1")
+    require(abs(searchBtn!.frame.width - 63) < 0.5 && abs(searchBtn!.frame.height - 63) < 0.5, "search button is 63x63")
+    require(abs(glass.frame.width - (365 - 12 - 63)) < 0.5, "3+1 non-adaptive fills full bar width")
+    require(SystemTabsBridge.searchOverlayForHitTest(f.bar) === searchBtn, "searchOverlayForHitTest returns search button")
+
+    // Tap search button -> activates native tab 3, highlights search circle, clears main selection (-1).
+    searchBtn!.onTap?()
+    drain(0.01)
+    require(f.bar.selectedItem === four[3] && glass.selectedIndex == -1 && searchBtn!.isSelectedState,
+            "tapping standalone search activates native Search tab and clears main capsule selection")
+
+    // Enable adaptive width on 3+1 and 2+1 and 2-tab pure capsule.
+    testAdaptiveWidth = true
+    SystemTabsBridge.update(f.bar)
+    require(abs(glass.frame.width - 283) < 1.0, "3+1 adaptive uses ~72% width for main capsule")
+    let three = [four[0], four[1], four[3]]
+    f.bar.items = three; f.bar.selectedItem = three[0]
+    f.bar.controls = (0..<3).map { _ in UIControl() }
+    SystemTabsBridge.update(f.bar)
+    require(glass.items.count == 2 && abs(glass.frame.width - 216) < 1.0, "2+1 adaptive enforces >=214pt main capsule width")
+
+    // Turn standalone search OFF while adaptive ON on 2-tab pure capsule.
+    testStandaloneSearch = false
+    let two = [four[0], four[1]]
+    f.bar.items = two; f.bar.selectedItem = two[0]
+    f.bar.controls = (0..<2).map { _ in UIControl() }
+    SystemTabsBridge.update(f.bar)
+    require(SystemTabsBridge.searchOverlayViewForBar(f.bar) == nil && abs(glass.frame.width - 252) < 1.0,
+            "2-tab pure adaptive capsule uses ~64% centered width and tears down search button")
 }
 
 resetAll()

@@ -18,12 +18,14 @@
 static atomic_bool I27TBEligible = ATOMIC_VAR_INIT(false);
 static atomic_bool I27TBHasValidConfig = ATOMIC_VAR_INIT(false);
 static atomic_bool I27TBEnabled = ATOMIC_VAR_INIT(false);
+static atomic_bool I27TBStandaloneSearch = ATOMIC_VAR_INIT(false);
+static atomic_bool I27TBAdaptiveWidth = ATOMIC_VAR_INIT(false);
 static atomic_bool I27TBLegacyConflict = ATOMIC_VAR_INIT(false);
 static atomic_bool I27TBImageCheckPending = ATOMIC_VAR_INIT(false);
 static BOOL I27TBNeedsCaptureReconcile;
 
 static void I27TBRestoreOwnedUI(void);
-static BOOL I27TBLoadEnabled(BOOL *outEnabled);
+static BOOL I27TBLoadConfig(CG27TBConfig *outConfig);
 static BOOL I27TBAllowsMainApplication(void);
 static void I27TBPreferencesChanged(CFNotificationCenterRef center, void *observer,
                                    CFStringRef name, const void *object, CFDictionaryRef userInfo);
@@ -47,6 +49,8 @@ BOOL I27TBCanInstallHooks(void) {
     // NAMESPACE CONTRACT: preserve this literal EXACTLY. It is the OTHER package.
     if (objc_lookUpClass("NGSystemTabsBridge") != Nil) {
         atomic_store(&I27TBEnabled, false);
+        atomic_store(&I27TBStandaloneSearch, false);
+        atomic_store(&I27TBAdaptiveWidth, false);
         if (!atomic_exchange(&I27TBLegacyConflict, true)) I27TBRestoreOwnedUI();
         return NO;
     }
@@ -62,12 +66,22 @@ BOOL I27TBIsEnabled(void) {
            !atomic_load_explicit(&I27TBLegacyConflict, memory_order_relaxed);
 }
 
-static BOOL I27TBLoadEnabled(BOOL *outEnabled) {
-    BOOL enabled = NO;
+BOOL I27TBStandaloneSearchEnabled(void) {
+    return I27TBIsEnabled() &&
+           atomic_load_explicit(&I27TBStandaloneSearch, memory_order_relaxed);
+}
+
+BOOL I27TBAdaptiveWidthEnabled(void) {
+    return I27TBIsEnabled() &&
+           atomic_load_explicit(&I27TBAdaptiveWidth, memory_order_relaxed);
+}
+
+static BOOL I27TBLoadConfig(CG27TBConfig *outConfig) {
+    CG27TBConfig config = CG27TBDefaultConfig();
     // Exact-file libSandy access + shared snapshot; NEVER another app's CFPreferences.
     CG27TBAcquireReadAccess();
-    if (!CG27TBReadSnapshot(&enabled)) return NO;
-    if (outEnabled) *outEnabled = enabled;
+    if (!CG27TBReadSnapshotConfig(&config)) return NO;
+    if (outConfig) *outConfig = config;
     return YES;
 }
 
@@ -104,18 +118,24 @@ void I27TBReloadPreferences(void) {
     }
     if (!I27TBCanInstallHooks()) {
         atomic_store(&I27TBEnabled, false);
+        atomic_store(&I27TBStandaloneSearch, false);
+        atomic_store(&I27TBAdaptiveWidth, false);
         I27TBRestoreOwnedUI();
         return;
     }
-    BOOL enabled = NO;
+    CG27TBConfig config = CG27TBDefaultConfig();
     // Retain last known valid state on transient sandbox/IO failure instead of detaching live bars.
-    if (!I27TBLoadEnabled(&enabled)) return;
+    if (!I27TBLoadConfig(&config)) return;
     BOOL wasKnown = atomic_exchange(&I27TBHasValidConfig, true);
-    BOOL previous = atomic_exchange(&I27TBEnabled, enabled);
+    BOOL previousEnabled = atomic_exchange(&I27TBEnabled, config.enabled);
+    BOOL previousSearch = atomic_exchange(&I27TBStandaloneSearch, config.standaloneSearch);
+    BOOL previousAdaptive = atomic_exchange(&I27TBAdaptiveWidth, config.adaptiveWidth);
     if (I27TBSystemTabIsCapturing()) { I27TBDeferUntilCaptureEnds(); return; }
     I27TBNeedsCaptureReconcile = NO;
-    if (wasKnown && previous == enabled) return;
-    if (!enabled) { I27TBRestoreOwnedUI(); return; }
+    if (wasKnown && previousEnabled == config.enabled &&
+        previousSearch == config.standaloneSearch &&
+        previousAdaptive == config.adaptiveWidth) return;
+    if (!config.enabled) { I27TBRestoreOwnedUI(); return; }
     I27TBInstallHostHooks();
     [I27TBSystemTabsBridge refreshVisible];
 }
@@ -164,10 +184,12 @@ __attribute__((constructor)) static void I27TBInitialize(void) {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
             I27TBPreferencesChanged, (__bridge CFStringRef)CG27TBChanged, NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
-        BOOL enabled = NO;
-        if (I27TBLoadEnabled(&enabled)) {
+        CG27TBConfig config = CG27TBDefaultConfig();
+        if (I27TBLoadConfig(&config)) {
             atomic_store(&I27TBHasValidConfig, true);
-            atomic_store(&I27TBEnabled, enabled);
+            atomic_store(&I27TBEnabled, config.enabled);
+            atomic_store(&I27TBStandaloneSearch, config.standaloneSearch);
+            atomic_store(&I27TBAdaptiveWidth, config.adaptiveWidth);
         }
         if (NSThread.isMainThread) I27TBInstallHostHooks();
         else dispatch_async(dispatch_get_main_queue(), ^{ I27TBInstallHostHooks(); });

@@ -99,11 +99,45 @@ func NGSystemTabWatchBarLayer(_ bar: UITabBar, _ mask: CALayer) {}
 func NGSystemTabUnwatchBarLayer(_ bar: UITabBar) {}''',
     '''var testCapturing = false
 var testEnabled = true
+var testStandaloneSearch = false
+var testAdaptiveWidth = false
 var testDeferred = 0
 var testNotes: [String] = []
 var testWatchedBarLayers: [ObjectIdentifier: CALayer] = [:]
+class TestSearchButton: UIView {
+    var onTap: (() -> Void)?
+    var isSelectedState = false
+    var isEnabledState = true
+    var configuredTitle: String?
+    var configuredDark = false
+}
 func I27TBIsEnabled() -> Bool { testEnabled }
+func I27TBStandaloneSearchEnabled() -> Bool { testEnabled && testStandaloneSearch }
+func I27TBAdaptiveWidthEnabled() -> Bool { testEnabled && testAdaptiveWidth }
 func I27TBDeferUntilCaptureEnds() { testDeferred += 1 }
+func NGSystemTabItemIsSearch(_ item: UITabBarItem, _ control: UIView, _ title: String?) -> Bool {
+    let raw = (title ?? item.title ?? item.accessibilityLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return raw == "搜索" || raw == "search"
+}
+func NGSystemTabCreateSearchButton(_ onTap: @escaping () -> Void) -> UIView {
+    let btn = TestSearchButton()
+    btn.onTap = onTap
+    return btn
+}
+func NGSystemTabConfigureSearchButton(_ button: UIView, _ icon: UIImage?, _ selectedIcon: UIImage?, _ title: String?, _ accessibilityLabel: String?, _ badge: String?, _ badgeColor: UIColor?, _ selectedTint: UIColor, _ unselectedTint: UIColor, _ selected: Bool, _ enabled: Bool, _ dark: Bool, _ overrideStyle: Style) {
+    guard let btn = button as? TestSearchButton else { return }
+    btn.isSelectedState = selected
+    btn.isEnabledState = enabled
+    btn.configuredTitle = title
+    btn.configuredDark = dark
+    btn.overrideUserInterfaceStyle = overrideStyle
+}
+func NGSystemTabTeardownSearchButton(_ button: UIView) {
+    if let btn = button as? TestSearchButton { btn.onTap = nil }
+    button.isHidden = true
+    button.isUserInteractionEnabled = false
+    button.removeFromSuperview()
+}
 func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) { testNotes.append(reason) }
 func NGSystemTabIsCapturing() -> Bool { testCapturing }
 func NGSystemTabWatchBarLayer(_ bar: UITabBar, _ mask: CALayer) { testWatchedBarLayers[ObjectIdentifier(bar.layer)] = mask }

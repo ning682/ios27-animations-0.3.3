@@ -46,19 +46,24 @@ def source_checks():
     for name, literal in (("CG27TBDomain", "com.ning.ios2627anims"),
                           ("CG27TBChanged", "com.ning.ios2627anims/changed"),
                           ("CG27TBKey", "TabBarEnabled"),
+                          ("CG27TBStandaloneSearchKey", "TabBarStandaloneSearchEnabled"),
+                          ("CG27TBAdaptiveWidthKey", "TabBarAdaptiveWidthEnabled"),
                           ("CG27TBConfigurationPath", SNAPSHOT)):
         require(re.search(r"\b" + name + r'\s*=\s*@"' + re.escape(literal) + r'"', source), name)
-    for name in ("CG27TBDecodeBoolean", "CG27TBPublishValue", "CG27TBPublishSavedPreference",
-                 "CG27TBReadSnapshot", "CG27TBAcquireReadAccess"):
+    for name in ("CG27TBDecodeBoolean", "CG27TBPublishValue", "CG27TBPublishConfig",
+                 "CG27TBPublishSavedPreference", "CG27TBReadSnapshot", "CG27TBReadSnapshotConfig",
+                 "CG27TBAcquireReadAccess"):
         function(source, name)
     read = function(source, "CG27TBReadSnapshot")
+    read_cfg = function(source, "CG27TBReadSnapshotConfig")
     acquire = function(source, "CG27TBAcquireReadAccess")
-    publish = function(source, "CG27TBPublishValue")
+    publish = function(source, "CG27TBPublishConfig")
     saved = function(source, "CG27TBPublishSavedPreference")
-    write = function(source, "CG27TBWriteSnapshot")
-    require("*outValue = NO" in read, "snapshot failures must overwrite stale ON with NO")
-    for forbidden in ("CFPreferences", "SavedValue", "stringByDeletingLastPathComponent", "getenv"):
-        require(forbidden not in read, f"consumer must not use {forbidden}")
+    write = function(source, "CG27TBWriteSnapshotConfig")
+    require("*outValue = NO" in read and "*outConfig = CG27TBDefaultConfig()" in read_cfg,
+            "snapshot failures must overwrite stale ON with NO")
+    for forbidden in ("CFPreferences", "SavedValue", "SavedDictionary", "stringByDeletingLastPathComponent", "getenv"):
+        require(forbidden not in read and forbidden not in read_cfg, f"consumer must not use {forbidden}")
     require("CG27TBReadSnapshot" not in acquire and "CFPreferences" not in acquire,
             "grant API must not load private preferences")
     require('apply("TabBar_ReadConfig")' in acquire and '"libSandy_applyProfile"' in acquire,
@@ -69,15 +74,15 @@ def source_checks():
         require(token in source, f"missing bounded/safe IO: {token}")
     require(write.index("fchmod(fd, 0644)") < write.index("renameat("), "0644 must precede commit")
     require(write.index("fsync(fd)") < write.index("renameat("), "data must sync before commit")
-    require(publish.index("CG27TBWriteSnapshot") < publish.index("CFNotificationCenterPostNotification"),
+    require(publish.index("CG27TBWriteSnapshotConfig") < publish.index("CFNotificationCenterPostNotification"),
             "notify only after successful commit")
-    require("if (!CG27TBWriteSnapshot" in publish, "failed saves must not notify")
+    require("if (!CG27TBWriteSnapshotConfig" in publish, "failed saves must not notify")
     require("CG27TBIsPublisher" in publish and "CG27TBIsPublisher" in saved,
             "only Settings may publish")
-    require(saved.index("CG27TBIsPublisher") < saved.index("CFPreferencesCopyAppValue"),
+    require(saved.index("CG27TBIsPublisher") < saved.index("CG27TBReadSavedBoolKey"),
             "do not read the Settings domain from another App")
     require("BOOL enabled = NO" in saved, "missing saved key must default OFF")
-    require('[envelope count] != 2' in source, "snapshot must contain only schema and boolean")
+    require("if (count < 2 || count > 4) return NO;" in source, "snapshot must allow only known schema and boolean keys")
     require('#import "shared/TabBarConfiguration.h"' in HARNESS.read_text(),
             "native tests must include the actual production header")
     scheme = os.environ.get("PACKAGE_SCHEME", "roothide")
@@ -90,9 +95,9 @@ def source_checks():
     runtime = ROOT / "iOS27Animations/TabBarFeature/Sources/TabBarIntegration.m"
     if runtime.exists():
         text = runtime.read_text()
-        start = text.index("static BOOL I27TBLoadEnabled(BOOL *outEnabled) {")
+        start = text.index("static BOOL I27TBLoadConfig(CG27TBConfig *outConfig) {")
         body = text[start:text.index("\n}", start)]
-        require(body.index("CG27TBAcquireReadAccess()") < body.index("CG27TBReadSnapshot(&enabled)"),
+        require(body.index("CG27TBAcquireReadAccess()") < body.index("CG27TBReadSnapshotConfig(&config)"),
                 "runtime reload must acquire before each snapshot read")
         require("CFPreferencesCopyAppValue" not in text, "runtime must never read another App's preferences")
     print(f"PASS production API/schema/fail-closed/atomic-save source checks and {scheme} exact-file profile", flush=True)
