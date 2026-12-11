@@ -552,7 +552,7 @@
     "theseusDesaturated": "I27TBtheseusDesaturated"
   },
   "input_hashes": {
-    "Sources/Bridge.swift": "e310958b03d5f29b79ada0b3f4d0bad6e9d850c178a4c3c10f4bcd614e79285b",
+    "Sources/Bridge.swift": "f0d3f54597b62baafadabd16675303062b4ac392ebb811ef938e04aced4c2dc6",
     "Sources/Host.h": "9c030cb0ceeb25c8d13cb80cd69a6299fd0b33b4912272ab12eaeff4d1a28a35",
     "Sources/Host.m": "6234cf22d2a39c076c0fa4ba3a26bd64c03c0101ab74989d10c72d8d08c85837",
     "Sources/NativeGeometry.h": "a084b3fd376af8a69c7a36b43c22874a3159d9f0fd329fdf8a83ca562af1036f",
@@ -665,7 +665,7 @@
   "outputs": {
     "Generated/I27TB_BackgroundCaptureDraw.swift": "71e4e45a695d20eed49a3ad3b246e44bb6bfa1197f376bffc770001da03d8448",
     "Generated/I27TB_BlurKernelCalculator.swift": "f6ba50328803587f41ca928748a9fe3cafc02d5a96ec269c593f52832cde6511",
-    "Generated/I27TB_Bridge.swift": "59012ed3de7ff690e844f7a2a81f57910a386bfd6967e05cb5b1ca44bc6877ee",
+    "Generated/I27TB_Bridge.swift": "767d478cab5b49936513b69f3a3f4bb519716815f72389e211b6ff32340c2140",
     "Generated/I27TB_CapsuleEnds.swift": "b25738294560697848a0fc6bfe31face89c25c75af8611be97f68c9bf75ba0bb",
     "Generated/I27TB_CaptureCompensation.swift": "370f615fe92bb945db3dcb2afd0503e08f17d50896634fa3f0dd1075a89e6d35",
     "Generated/I27TB_CaptureEdges.swift": "bcfd94f8e098f1caaacb24938794eedf2e922301ba7d8427f0ac3f889b5e374a",
