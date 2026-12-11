@@ -1,5 +1,10 @@
 # История изменений
 
+## 0.3.42 — 液态底栏自适应宽度支持 4 键收窄居中（微信等 4 键 App 生效）
+
+- 优化 `TabBarFeature/Sources/Bridge.swift` 中的 `NGTabBarAdaptiveLayout.compute`：开启「底栏自适应宽度」时，无独立搜索的 **4 键底栏**（如微信、4 键 QQ 等）新增收窄居中档位（`min(maxWidth, max(308, barWidth × 0.80))`，仅 **5 键及以上** 撑满全宽），同步微调 2 键（`0.56`）/ 3 键（`0.69`）与带独立搜索 2+1（`0.50`）/ 3+1（`0.64`）比例，各档宽度平滑递进且与系统选中胶囊比例一致。
+- 在 `SystemTabsState.apply` 切换宿主宽度时同步更新 `lastSyncFrame`，避免热切换自适应宽度后立刻进入转场时出现首帧宽度回弹。
+
 ## 0.3.41 — 液态底栏新增「启用独立搜索」与「底栏自适应宽度」双开关
 
 - 在设置页「启用液态底栏」卡片内新增两个独立默认关闭的子开关：「启用独立搜索」（`TabBarStandaloneSearchEnabled`）与「底栏自适应宽度」（`TabBarAdaptiveWidthEnabled`），复用单文件原子快照 `shared/TabBarConfiguration.h` 与 Darwin 通知实时热切换，并接入底部「重置设置」联动复位。

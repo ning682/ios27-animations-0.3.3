@@ -30,12 +30,14 @@ private struct I27TBTabBarAdaptiveLayout {
         guard maxWidth > 0 else { return (edgeMargin, 0, nil, barHeight) }
         if !hasSearch {
             let mainW: CGFloat
-            if !adaptive || mainCount >= 4 {
+            if !adaptive || mainCount >= 5 {
                 mainW = maxWidth
+            } else if mainCount == 4 {
+                mainW = min(maxWidth, max(308, (barWidth * 0.80).rounded()))
             } else if mainCount == 3 {
-                mainW = min(maxWidth, max(270, (barWidth * 0.78).rounded()))
+                mainW = min(maxWidth, max(264, (barWidth * 0.69).rounded()))
             } else {
-                mainW = min(maxWidth, max(245, (barWidth * 0.64).rounded()))
+                mainW = min(maxWidth, max(214, (barWidth * 0.56).rounded()))
             }
             let mainX = mainW >= maxWidth - 0.5 ? edgeMargin : ((barWidth - mainW) * 0.5).rounded()
             return (mainX, mainW, nil, barHeight)
@@ -46,9 +48,9 @@ private struct I27TBTabBarAdaptiveLayout {
         if !adaptive || mainCount >= 4 {
             mainW = maxMain
         } else if mainCount == 3 {
-            mainW = min(maxMain, max(260, (barWidth * 0.72).rounded()))
+            mainW = min(maxMain, max(246, (barWidth * 0.64).rounded()))
         } else {
-            mainW = min(maxMain, max(214, (barWidth * 0.55).rounded()))
+            mainW = min(maxMain, max(196, (barWidth * 0.50).rounded()))
         }
         let totalW = mainW + searchGap + searchSize
         let startX = totalW >= maxWidth - 0.5 ? edgeMargin : ((barWidth - totalW) * 0.5).rounded()
@@ -1211,7 +1213,10 @@ private struct I27TBTabData: Equatable {
             hasHostOffset = true
         }
         // Do not write geometry during Theseus's press / stretch transform.
-        if glass.ngHostFrame != frame { glass.ngApplyHostFrame(frame) }
+        if glass.ngHostFrame != frame {
+            glass.ngApplyHostFrame(frame)
+            lastSyncFrame = frame
+        }
         if nativeMask.frame != bar.bounds {
             CATransaction.begin()
             CATransaction.setDisableActions(true)

@@ -111,4 +111,6 @@ check(all(tok in bridge for tok in [
     "NGTabBarAdaptiveLayout", "I27TBStandaloneSearchEnabled()", "I27TBAdaptiveWidthEnabled()",
     "searchOverlayViewForBar:", "searchOverlayFrameInBar:", "searchOverlayForHitTest:",
 ]), "adaptive width and standalone search split logic present in Bridge.swift")
+check("if !adaptive || mainCount >= 5 {" in bridge and "else if mainCount == 4 {" in bridge,
+      "adaptive width narrows 4-tab bars (e.g. WeChat) and only fills full width at 5+ tabs")
 print("\n%d source checks passed. No linking/build/injection/runtime execution performed." % checks)
