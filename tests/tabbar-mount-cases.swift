@@ -248,24 +248,38 @@ do {
     require(f.bar.selectedItem === four[3] && glass.selectedIndex == -1 && searchBtn!.isSelectedState,
             "tapping standalone search activates native Search tab and clears main capsule selection")
 
-    // Enable adaptive width on 3+1 and 2+1 and 2-tab pure capsule.
+    // Enable adaptive width on 3+1, 2+1, 2-tab, 4-tab (WeChat), and 5-tab pure capsules.
     testAdaptiveWidth = true
     SystemTabsBridge.update(f.bar)
-    require(abs(glass.frame.width - 283) < 1.0, "3+1 adaptive uses ~72% width for main capsule")
+    require(abs(glass.frame.width - 252) < 1.0, "3+1 adaptive uses ~64% width for main capsule")
     let three = [four[0], four[1], four[3]]
     f.bar.items = three; f.bar.selectedItem = three[0]
     f.bar.controls = (0..<3).map { _ in UIControl() }
     SystemTabsBridge.update(f.bar)
-    require(glass.items.count == 2 && abs(glass.frame.width - 216) < 1.0, "2+1 adaptive enforces >=214pt main capsule width")
+    require(glass.items.count == 2 && abs(glass.frame.width - 197) < 1.0, "2+1 adaptive uses ~50% width for main capsule")
 
-    // Turn standalone search OFF while adaptive ON on 2-tab pure capsule.
+    // Turn standalone search OFF while adaptive ON: verify 2-tab, 4-tab (WeChat), and 5-tab widths.
     testStandaloneSearch = false
     let two = [four[0], four[1]]
     f.bar.items = two; f.bar.selectedItem = two[0]
     f.bar.controls = (0..<2).map { _ in UIControl() }
     SystemTabsBridge.update(f.bar)
-    require(SystemTabsBridge.searchOverlayViewForBar(f.bar) == nil && abs(glass.frame.width - 252) < 1.0,
-            "2-tab pure adaptive capsule uses ~64% centered width and tears down search button")
+    require(SystemTabsBridge.searchOverlayViewForBar(f.bar) == nil && abs(glass.frame.width - 220) < 1.0,
+            "2-tab pure adaptive capsule uses ~56% centered width and tears down search button")
+
+    f.bar.items = four; f.bar.selectedItem = four[0]
+    f.bar.controls = (0..<4).map { _ in UIControl() }
+    SystemTabsBridge.update(f.bar)
+    require(glass.items.count == 4 && abs(glass.frame.width - 314) < 1.0 && abs(glass.frame.minX - 40) < 1.0,
+            "4-tab pure adaptive capsule (e.g. WeChat) narrows to ~80% centered width")
+
+    let fiveItem = UITabBarItem(); fiveItem.title = "More"
+    let five = [four[0], four[1], four[2], four[3], fiveItem]
+    f.bar.items = five; f.bar.selectedItem = five[0]
+    f.bar.controls = (0..<5).map { _ in UIControl() }
+    SystemTabsBridge.update(f.bar)
+    require(glass.items.count == 5 && abs(glass.frame.width - 365) < 1.0 && abs(glass.frame.minX - 14) < 1.0,
+            "5-tab pure adaptive capsule stays full width")
 }
 
 resetAll()
