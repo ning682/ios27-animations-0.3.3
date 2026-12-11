@@ -81,16 +81,18 @@ with tempfile.TemporaryDirectory() as tmp:
     switch_rows=plistlib.loads((prefs/'Root.plist').read_bytes())['items']
     assert sum(x.get('key')=='LiquidSwitchEnabled' for x in switch_rows)==1
     assert switch_rows[6].get('key')=='TabBarEnabled' and switch_rows[6].get('default') is False
-    assert switch_rows[8].get('key')=='BannerAnimationEnabled'
-    assert switch_rows[9].get('plist')=='BannerAnimation'
-    assert switch_rows[11].get('key')=='NotificationGlassEnabled'
-    assert switch_rows[14].get('key')=='KeyboardGlassEnabled' and switch_rows[14].get('label')=='启用键盘光影'
-    assert switch_rows[14].get('defaults')=='com.ning.keyboardglass'
-    assert switch_rows[16].get('key')=='KeyboardShellEnabled' and switch_rows[16].get('label')=='启用27样式键盘' and switch_rows[16].get('default') is False
-    assert switch_rows[17].get('plist')=='KeyboardShell17'
-    assert switch_rows[19].get('key')=='Flashlight27Enabled' and switch_rows[19].get('label')=='启用27样式手电筒' and switch_rows[19].get('default') is False
+    assert switch_rows[7].get('key')=='TabBarStandaloneSearchEnabled' and switch_rows[7].get('label')=='启用独立搜索' and switch_rows[7].get('default') is False
+    assert switch_rows[8].get('key')=='TabBarAdaptiveWidthEnabled' and switch_rows[8].get('label')=='底栏自适应宽度' and switch_rows[8].get('default') is False
+    assert switch_rows[10].get('key')=='BannerAnimationEnabled'
+    assert switch_rows[11].get('plist')=='BannerAnimation'
+    assert switch_rows[13].get('key')=='NotificationGlassEnabled'
+    assert switch_rows[16].get('key')=='KeyboardGlassEnabled' and switch_rows[16].get('label')=='启用键盘光影'
+    assert switch_rows[16].get('defaults')=='com.ning.keyboardglass'
+    assert switch_rows[18].get('key')=='KeyboardShellEnabled' and switch_rows[18].get('label')=='启用27样式键盘' and switch_rows[18].get('default') is False
+    assert switch_rows[19].get('plist')=='KeyboardShell17'
+    assert switch_rows[21].get('key')=='Flashlight27Enabled' and switch_rows[21].get('label')=='启用27样式手电筒' and switch_rows[21].get('default') is False
     assert switch_rows[1]['label']=='启用27动画' and switch_rows[4]['label']=='启用液态开关'
-    assert switch_rows[5]==switch_rows[7]=={'cell':'PSGroupCell'}
+    assert switch_rows[5]==switch_rows[9]=={'cell':'PSGroupCell'}
     tabbar_resource=d/'Library/Application Support/iOS27Animations/TabBarResources.bundle'
     assert (tabbar_resource/'default.metallib').read_bytes().startswith(b'MTLB')
     tabbar_info=plistlib.loads((tabbar_resource/'Info.plist').read_bytes())

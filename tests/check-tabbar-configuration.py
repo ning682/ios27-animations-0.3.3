@@ -156,8 +156,14 @@ def native_tests(temp, definitions, snapshot, domain):
             run(consumer, "read", str(state))
         require(snapshot.stat().st_mode & 0o777 == 0o644, "snapshot mode must be 0644")
         envelope = plistlib.loads(snapshot.read_bytes())
-        require(envelope == {"Schema": 1, "TabBarEnabled": bool(state)}, "only minimal schema may be published")
-        require(type(envelope["TabBarEnabled"]) is bool, "producer must encode a real plist boolean")
+        require(envelope == {
+            "Schema": 1,
+            "TabBarEnabled": bool(state),
+            "TabBarStandaloneSearchEnabled": False,
+            "TabBarAdaptiveWidthEnabled": False,
+        }, "only minimal schema may be published")
+        for key in ("TabBarEnabled", "TabBarStandaloneSearchEnabled", "TabBarAdaptiveWidthEnabled"):
+            require(type(envelope[key]) is bool, f"producer must encode a real plist boolean for {key}")
 
     try:
         run(settings, "unit")
