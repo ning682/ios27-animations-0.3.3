@@ -123,7 +123,7 @@ check(all(tok in host for tok in [
     "NGSystemTabAttachDouyinSameTabTap", "NGInstallDouyinHooks",
     "NGSystemTabStyleDouyinGlass", "NGSystemTabRegisterDouyinBar",
     "NGDouyinTouchShieldGesture", "NGDouyinGlassGestureDelegate",
-    "NGDouyinWrapGlassGestures", "NGDouyinTabBarController",
+    "NGDouyinWrapGlassGestures", "NGDouyinTabBarController", "NGDouyinPurifyClearBackdrop",
     "NGDouyinButtonValidIndex", "tabBarButtonDidTouchUpInside:gestureRecognizer:",
     "plusTabBarButtonDidClick:", "singleTapGes", "NGDouyinWindowHit",
     "NGDouyinViewIsPlusCandidate", "NGDouyinViewIsAboveBar",

@@ -185,6 +185,7 @@ static NSString *I27TBDouyinButtonTitle(UIView *control, NSString *badgeValue);
 static NSString *I27TBDouyinBadgeValue(UIView *control);
 static UIUserInterfaceStyle I27TBDouyinEffectiveStyle(UITabBar *bar, UIUserInterfaceStyle baseStyle);
 static BOOL I27TBColorLuminance(UIColor *color, CGFloat *outLuminance);
+static void I27TBDouyinPurifyClearBackdrop(UIVisualEffectView *platter, BOOL clearDark);
 static UIControlEvents I27TBDouyinActivationEvents(UIControl *control);
 static BOOL I27TBInvokeTapGestureTargets(UIView *root);
 static BOOL I27TBDouyinActivateControl(UITabBar *bar, UIView *control, NSInteger index);
@@ -872,6 +873,70 @@ UIColor *I27TBSystemTabDouyinTintColor(BOOL selected, BOOL dark) {
 
 static char I27TBDouyinPlatterModeKey;
 
+static void I27TBDouyinPurifyClearBackdrop(UIVisualEffectView *platter, BOOL clearDark) {
+    if (!platter) return;
+    if (clearDark && platter.subviews.count <= 1) {
+        [platter setNeedsLayout];
+        [platter layoutIfNeeded];
+    }
+    for (UIView *sub in platter.subviews) {
+        if (sub == platter.contentView) continue;
+        const char *cname = class_getName([sub class]);
+        if (cname && strstr(cname, "Backdrop") != NULL) {
+            if (!clearDark) continue;
+            NSArray *filters = sub.layer.filters;
+            if (filters.count == 0) continue;
+            BOOL needsUpdate = NO;
+            NSMutableArray *kept = [NSMutableArray arrayWithCapacity:2];
+            for (id f in filters) {
+                NSString *ftype = nil;
+                NSString *fname = nil;
+                @try { ftype = [f valueForKey:@"type"]; } @catch (__unused NSException *e) {}
+                @try { fname = [f valueForKey:@"name"]; } @catch (__unused NSException *e) {}
+                BOOL isBlur = ([ftype isKindOfClass:NSString.class] && [ftype isEqualToString:@"gaussianBlur"]) ||
+                              ([fname isKindOfClass:NSString.class] && [fname isEqualToString:@"gaussianBlur"]);
+                BOOL isSat = ([ftype isKindOfClass:NSString.class] && [ftype isEqualToString:@"colorSaturate"]) ||
+                             ([fname isKindOfClass:NSString.class] && [fname isEqualToString:@"colorSaturate"]);
+                if (isBlur) {
+                    id radiusVal = nil;
+                    @try { radiusVal = [f valueForKey:@"inputRadius"]; } @catch (__unused NSException *e) {}
+                    if ([radiusVal isKindOfClass:NSNumber.class] && [radiusVal doubleValue] > 12.5) {
+                        id copyF = [f respondsToSelector:@selector(copy)] ? [f copy] : f;
+                        @try { [copyF setValue:@(12.0) forKey:@"inputRadius"]; } @catch (__unused NSException *e) {}
+                        [kept addObject:copyF];
+                        needsUpdate = YES;
+                    } else {
+                        [kept addObject:f];
+                    }
+                } else if (isSat) {
+                    id amtVal = nil;
+                    @try { amtVal = [f valueForKey:@"inputAmount"]; } @catch (__unused NSException *e) {}
+                    if ([amtVal isKindOfClass:NSNumber.class] && [amtVal doubleValue] > 1.38) {
+                        id copyF = [f respondsToSelector:@selector(copy)] ? [f copy] : f;
+                        @try { [copyF setValue:@(1.30) forKey:@"inputAmount"]; } @catch (__unused NSException *e) {}
+                        [kept addObject:copyF];
+                        needsUpdate = YES;
+                    } else {
+                        [kept addObject:f];
+                    }
+                } else {
+                    // Strip luminanceCurveMap / colorMatrix / colorBrightness / vibrantDark gray fog.
+                    needsUpdate = YES;
+                }
+            }
+            if (needsUpdate && kept.count > 0) {
+                sub.layer.filters = kept;
+            }
+        } else {
+            // Suppress any extra UIKit gray tint subview (_UIVisualEffectSubview) in clear dark mode.
+            CGFloat targetAlpha = clearDark ? 0.0 : 1.0;
+            if (fabs(sub.alpha - targetAlpha) > 0.01) {
+                sub.alpha = targetAlpha;
+            }
+        }
+    }
+}
+
 void I27TBSystemTabStyleDouyinGlass(UIView *glass, BOOL dark) {
     if (!glass || !I27TBSystemTabIsDouyinHost()) return;
     BOOL reduce = UIAccessibilityIsReduceTransparencyEnabled();
@@ -904,19 +969,37 @@ void I27TBSystemTabStyleDouyinGlass(UIView *glass, BOOL dark) {
         [platter.contentView.layer removeAnimationForKey:@"ngHosted.backgroundColor"];
         NSNumber *prevMode = objc_getAssociatedObject(platter, &I27TBDouyinPlatterModeKey);
         if (dark) {
-            if (!prevMode || prevMode.integerValue != targetMode.integerValue) {
+            BOOL effectChanged = (!prevMode || prevMode.integerValue != targetMode.integerValue);
+            if (effectChanged) {
                 platter.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
                 platter.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
                 objc_setAssociatedObject(platter, &I27TBDouyinPlatterModeKey, targetMode, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [platter setNeedsLayout];
+                [platter layoutIfNeeded];
             }
-            UIColor *darkTint = [UIColor colorWithWhite:0.06 alpha:(reduce ? 0.90 : 0.14)];
+            I27TBDouyinPurifyClearBackdrop(platter, !reduce);
+            if (effectChanged && !reduce) {
+                __weak UIVisualEffectView *weakPlatter = platter;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    UIVisualEffectView *p = weakPlatter;
+                    if (!p || UIAccessibilityIsReduceTransparencyEnabled()) return;
+                    NSNumber *cur = objc_getAssociatedObject(p, &I27TBDouyinPlatterModeKey);
+                    if (cur && cur.integerValue == 2) {
+                        I27TBDouyinPurifyClearBackdrop(p, YES);
+                    }
+                });
+            }
+            UIColor *darkTint = [UIColor colorWithWhite:0.0 alpha:(reduce ? 0.88 : 0.04)];
             platter.contentView.layer.backgroundColor = darkTint.CGColor;
         } else {
             if (!prevMode || prevMode.integerValue != targetMode.integerValue) {
                 platter.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
                 platter.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialLight];
                 objc_setAssociatedObject(platter, &I27TBDouyinPlatterModeKey, targetMode, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [platter setNeedsLayout];
+                [platter layoutIfNeeded];
             }
+            I27TBDouyinPurifyClearBackdrop(platter, NO);
             UIColor *lightTint = [UIColor colorWithWhite:1.0 alpha:(reduce ? 1.0 : 0.22)];
             platter.contentView.layer.backgroundColor = lightTint.CGColor;
         }
@@ -924,7 +1007,7 @@ void I27TBSystemTabStyleDouyinGlass(UIView *glass, BOOL dark) {
     if (selectionPill) {
         [selectionPill.layer removeAnimationForKey:@"ngPillAppearance"];
         UIColor *pillFill = dark
-            ? [UIColor colorWithWhite:1.0 alpha:(reduce ? 0.28 : 0.16)]
+            ? [UIColor colorWithWhite:1.0 alpha:(reduce ? 0.26 : 0.12)]
             : [UIColor colorWithWhite:0.88 alpha:1.0];
         if (![selectionPill.backgroundColor isEqual:pillFill]) {
             selectionPill.backgroundColor = pillFill;
@@ -3273,6 +3356,10 @@ static UIView *I27TBMakeOverlaySnapshotView(UITabBar *bar, CGRect rect, BOOL aft
         snap = [overlay snapshotViewAfterScreenUpdates:YES];
     }
     if (snap) {
+        if (I27TBSystemTabIsDouyinHost() &&
+            I27TBDouyinEffectiveStyle(bar, bar.traitCollection.userInterfaceStyle) == UIUserInterfaceStyleDark) {
+            I27TBSystemTabStyleDouyinGlass(snap, YES);
+        }
         snap.frame = shifted;
         [wrap addSubview:snap];
     } else {
@@ -5612,18 +5699,35 @@ static NSArray *I27TBSearchCircleEdgeImages(CGSize size, CGFloat scale, BOOL isD
     BOOL reduce = UIAccessibilityIsReduceTransparencyEnabled();
     BOOL douyinDark = (dark && I27TBSystemTabIsDouyinHost());
     if (douyinDark) {
-        if (_platterView.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) {
+        BOOL effectChanged = (_platterView.overrideUserInterfaceStyle != UIUserInterfaceStyleDark);
+        if (effectChanged) {
             _platterView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
             _platterView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+            [_platterView setNeedsLayout];
+            [_platterView layoutIfNeeded];
         }
-        UIColor *tint = [UIColor colorWithWhite:0.06 alpha:(reduce ? 0.90 : 0.14)];
+        I27TBDouyinPurifyClearBackdrop(_platterView, !reduce);
+        if (effectChanged && !reduce) {
+            __weak I27TBSystemTabSearchButton *weakSelf = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                I27TBSystemTabSearchButton *s = weakSelf;
+                if (!s || !s->_ngDark || UIAccessibilityIsReduceTransparencyEnabled()) return;
+                I27TBDouyinPurifyClearBackdrop(s->_platterView, YES);
+            });
+        }
+        UIColor *tint = [UIColor colorWithWhite:0.0 alpha:(reduce ? 0.88 : 0.04)];
         _platterView.contentView.layer.backgroundColor = tint.CGColor;
-        _shadowLayer.shadowOpacity = 0.20f;
-        _selectionDisc.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(reduce ? 0.28 : 0.16)];
+        _shadowLayer.shadowOpacity = 0.16f;
+        _selectionDisc.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(reduce ? 0.26 : 0.12)];
     } else {
         if (_platterView.overrideUserInterfaceStyle != UIUserInterfaceStyleLight) {
             _platterView.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
             _platterView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialLight];
+            [_platterView setNeedsLayout];
+            [_platterView layoutIfNeeded];
+        }
+        if (I27TBSystemTabIsDouyinHost()) {
+            I27TBDouyinPurifyClearBackdrop(_platterView, NO);
         }
         UIColor *tint = [UIColor colorWithWhite:(dark ? 0.04 : 1.0) alpha:(reduce ? 1.0 : (dark ? 0.76 : 0.22))];
         _platterView.contentView.layer.backgroundColor = tint.CGColor;
@@ -5755,6 +5859,9 @@ static NSArray *I27TBSearchCircleEdgeImages(CGSize size, CGFloat scale, BOOL isD
     platter.layer.cornerCurve = _platterView.layer.cornerCurve;
     platter.contentView.layer.backgroundColor = _platterView.contentView.layer.backgroundColor;
     [snap addSubview:platter];
+    if (douyinDark && !UIAccessibilityIsReduceTransparencyEnabled()) {
+        I27TBDouyinPurifyClearBackdrop(platter, YES);
+    }
 
     if (_edgeShadeLayer.contents) {
         CALayer *sCopy = [CALayer layer];

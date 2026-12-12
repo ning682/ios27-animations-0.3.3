@@ -1,5 +1,9 @@
 # История изменений
 
+## 0.3.46 — 抖音液态底栏升级为清透玻璃档（去系统灰雾滤镜）
+
+- **主胶囊与独立拍摄 `+` 圆钮同步升级为清透玻璃（`NGDouyinPurifyClearBackdrop` / `NGSystemTabStyleDouyinGlass` / `NGSystemTabSearchButton`）**：在抖音深色视频流页自动剔除 `UIBlurEffectStyleSystemUltraThinMaterialDark` 底层 `CABackdropLayer` 附带的灰雾压暗滤镜（`luminanceCurveMap` / `colorMatrix` / `colorBrightness` / `vibrantDark` 等）及额外灰底着色子视图，仅保留柔和 `gaussianBlur`（半径柔和收敛至 `12.0`）与自然 `colorSaturate`（`<=1.30`）；将压底透明度从 `white:0.06 alpha:0.14` 降至 `white:0.0 alpha:0.04`，选中胶囊同步轻量化为 `white:1.0 alpha:0.12`，让背后视频色彩自然透出且保持图标文字清晰；切换至消息/我的等浅色页时自动完整还原系统浅色磨砂玻璃。
+
 ## 0.3.45 — 根治抖音主胶囊无法点击切页与无法长按拖动
 
 - **抖音真实切页回调修复（`NGDouyinActivateControl` / `NGDouyinTabBarController` / `NGDouyinButtonValidIndex`）**：对齐抖音 40.x 原生切页路径，优先向 `UITabBarController` 转发 `tabBarButtonDidTouchUpInside:gestureRecognizer:` 并原样回传按钮的 `singleTapGes`（解决直接写 `selectedIndex` 被抖音覆盖吞掉、`UIControlEventTouchUpInside` 无效导致点击/拖动松手均不切页的问题）；`NGSystemTabSelectedIndex` 优先按 `validIndex == controller.selectedIndex` 同步回读最新选中索引，同时保留 `status == 2` 兜底；仅在同页重点击时尊重 `DYYYDisableHomeRefresh` 的 `userInteractionEnabled == NO`，不再误伤跨页切换；`NGActivateDouyinPlusButton` 保留已生效的控件触发并补充 `plusTabBarButtonDidClick:` 兜底。

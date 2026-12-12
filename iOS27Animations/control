@@ -1,6 +1,6 @@
 Package: com.ning.ios2627anims
 Name: iOS 27 动画
-Version: 0.3.45
+Version: 0.3.46
 Architecture: iphoneos-arm64e
 Description: iOS 27 应用开关精灵动画与通知中心图标飞入；简体中文汉化版。
 Maintainer: Ning
