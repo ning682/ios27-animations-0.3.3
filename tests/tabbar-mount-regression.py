@@ -258,6 +258,9 @@ func NGSystemTabCustomBarWantsTextOnly(_ bar: UIView) -> Bool { testCustomTarget
 func NGSystemTabCustomIconForState(_ bar: UIView, _ control: UIView, _ index: Int, _ count: Int, _ selected: Bool) -> UIImage? {
     NGSystemTabButtonImage(control)
 }
+func NGSystemTabUsesChildMasking(_ bar: UIView) -> Bool { false }
+func NGSystemTabSyncChildMasks(_ bar: UIView, _ hide: Bool) {}
+func NGSystemTabShouldIgnoreBar(_ bar: UIView) -> Bool { false }
 var testDouyinGlassDark: Bool? = nil
 var testDouyinRegisteredBar: UIView? = nil
 var testQQThemeRevision: UInt = 0

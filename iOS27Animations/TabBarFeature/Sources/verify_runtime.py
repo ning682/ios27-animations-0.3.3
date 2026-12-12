@@ -177,4 +177,17 @@ check(all(tok in bridge for tok in [
     "NGSystemTabCustomBarWantsTextOnly", "NGSystemTabCustomIconForState",
     "init(customControl",
 ]), "12-app unified custom UIView tabbar bridge support present in Bridge.swift")
+check(all(tok in host for tok in [
+    "NGSystemTabUsesChildMasking", "NGSystemTabSyncChildMasks", "NGSystemTabShouldIgnoreBar",
+    "NGCustomExtractVendorIcon", "NGTabImageFromImageView", "NGTabImageFromButton",
+    "NGTabStringHasCJK", "NGCustomVCDidAppear", "NGCustomIsKnownBarClass", "NGCustomIsKnownSlotClass",
+    "PlayingMedia", "MediaBaseFloating", "TTKFakeTabBar", "onTouchUpInside:", "updateSelectedButtonType:",
+    "smallImgData", "gifIV", "handleClickAtItemView:", "setSelectedIndex:isTap:",
+    "tabBarButtonTappedBlock", "SSTabBarTextButton", "didSelectedTabBarItem:idx:",
+    "XNavigation14TabBarItemView", "IndexTabControl",
+]), "0.3.48 12-app audit fixes present in Host.m")
+check(all(tok in bridge for tok in [
+    "NGSystemTabUsesChildMasking", "NGSystemTabSyncChildMasks", "NGSystemTabShouldIgnoreBar",
+    "preferLabelForCJK",
+]), "0.3.48 child masking, ignore-bar guard, and CJK title preference present in Bridge.swift")
 print("\n%d source checks passed. No linking/build/injection/runtime execution performed." % checks)

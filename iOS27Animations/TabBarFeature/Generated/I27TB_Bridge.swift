@@ -101,7 +101,15 @@ private struct I27TBTabData: Equatable {
         isDark = dark
         let prev = previous?.isDark == dark ? previous : nil
         // Keep only metadata from this exact item if UIKit is rebuilding its button.
-        let native = I27TBTabPresentation.title(item.title) ?? I27TBTabPresentation.title(I27TBSystemTabButtonTitle(control, item.badgeValue))
+        let itemTitle = I27TBTabPresentation.title(item.title)
+        let labelTitle = I27TBTabPresentation.title(I27TBSystemTabButtonTitle(control, item.badgeValue))
+        let preferLabelForCJK: Bool = {
+            guard I27TBSystemTabIsCustomTargetHost(), let lt = labelTitle, let it = itemTitle else { return false }
+            let ltHasCJK = lt.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value) }
+            let itHasCJK = it.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value) }
+            return ltHasCJK && !itHasCJK
+        }()
+        let native = preferLabelForCJK ? labelTitle : (itemTitle ?? labelTitle)
         title = native ?? previous?.title ?? I27TBTabPresentation.shortLabel(item.accessibilityLabel)
             ?? I27TBTabPresentation.shortLabel((control as? UIControl)?.accessibilityLabel)
         let itemImage = I27TBSystemTabImageIsVisible(item.image) ? item.image : nil
@@ -689,7 +697,15 @@ private struct I27TBTabData: Equatable {
         }
         if (!I27TBSystemTabIsQQHost() || (glass.window != nil && I27TBSystemTabTransitionState(bar) == 0)),
            glass.ngHostIsInteracting {
-            if bar.layer.mask !== nativeMask || nativeMask.frame != bar.bounds {
+            if I27TBSystemTabUsesChildMasking(bar) {
+                if bar.layer.mask === nativeMask {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    bar.layer.mask = nil
+                    CATransaction.commit()
+                }
+                I27TBSystemTabSyncChildMasks(bar, true)
+            } else if bar.layer.mask !== nativeMask || nativeMask.frame != bar.bounds {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
@@ -765,11 +781,12 @@ private struct I27TBTabData: Equatable {
             matchesModel = info.matchesModel
             keepTracking = ProcessInfo.processInfo.systemUptime < transitionTrackUntil || hasActiveAnimation(on: bar, upTo: win)
         }
+        let childMasked = I27TBSystemTabUsesChildMasking(bar)
         let needHidden = glass.isHidden != hidden
         let needAlpha = !hidden && abs(glass.alpha - targetOpacity) > 0.001
         let needFrame = !hidden && !glass.ngHostIsInteracting && !targetFrame.isEmpty && (lastSyncFrame != targetFrame || glass.frame != targetFrame)
-        let needMask = bar.layer.mask !== nativeMask
-        let needMaskFrame = nativeMask.frame != bar.bounds
+        let needMask = childMasked ? (bar.layer.mask === nativeMask) : (bar.layer.mask !== nativeMask)
+        let needMaskFrame = !childMasked && nativeMask.frame != bar.bounds
         let search = searchButton
         let needSearchHidden = search != nil && search!.isHidden != hidden
         let needSearchAlpha = search != nil && !hidden && abs(search!.alpha - targetOpacity) > 0.001
@@ -797,7 +814,7 @@ private struct I27TBTabData: Equatable {
                 if needSearchAlpha { search.alpha = targetOpacity }
                 if needSearchHidden { search.isHidden = hidden }
             }
-            if needMask { bar.layer.mask = nativeMask }
+            if needMask { bar.layer.mask = childMasked ? nil : nativeMask }
             if needMaskFrame { nativeMask.frame = bar.bounds }
             CATransaction.commit()
             changed = true
@@ -816,7 +833,12 @@ private struct I27TBTabData: Equatable {
         if timer == nil {
             startMetadataTimer(mount: generation)
         }
-        I27TBSystemTabWatchBarLayer(bar, nativeMask)
+        if childMasked {
+            I27TBSystemTabUnwatchBarLayer(bar)
+            I27TBSystemTabSyncChildMasks(bar, true)
+        } else {
+            I27TBSystemTabWatchBarLayer(bar, nativeMask)
+        }
         I27TBSystemTabSyncSecondaryMask(bar, true)
 
         if changed || !matchesModel || keepTracking {
@@ -986,7 +1008,8 @@ private struct I27TBTabData: Equatable {
                let replacementIndex = siblings.firstIndex(where: { $0 === glass }),
                replacementIndex <= topNativeIndex { return true }
         }
-        if bar.layer.mask !== nativeMask || nativeMask.frame != bar.bounds { return true }
+        if !I27TBSystemTabUsesChildMasking(bar),
+           (bar.layer.mask !== nativeMask || nativeMask.frame != bar.bounds) { return true }
         if resolved.qqPinned {
             let tState = I27TBSystemTabTransitionState(bar)
             let target = qqPinnedFrame(in: parent, window: win)
@@ -1116,13 +1139,23 @@ private struct I27TBTabData: Equatable {
     func reveal(in bar: UIView) {
         guard canUpdate(), !isPresented else { return }
         isPresented = true
+        let childMasked = I27TBSystemTabUsesChildMasking(bar)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        nativeMask.frame = bar.bounds
-        bar.layer.mask = nativeMask
+        if childMasked {
+            if bar.layer.mask === nativeMask { bar.layer.mask = nil }
+        } else {
+            nativeMask.frame = bar.bounds
+            bar.layer.mask = nativeMask
+        }
         glass.alpha = 1
         CATransaction.commit()
-        I27TBSystemTabWatchBarLayer(bar, nativeMask)
+        if childMasked {
+            I27TBSystemTabUnwatchBarLayer(bar)
+            I27TBSystemTabSyncChildMasks(bar, true)
+        } else {
+            I27TBSystemTabWatchBarLayer(bar, nativeMask)
+        }
         I27TBSystemTabSyncSecondaryMask(bar, true)
         if I27TBSystemTabIsDouyinBar(bar) {
             I27TBSystemTabRegisterDouyinBar(bar)
@@ -1205,8 +1238,9 @@ private struct I27TBTabData: Equatable {
                 animating = false
             }
         }
-        let needMaskFrame = nativeMask.frame != bar.bounds
-        let needMaskReassert = bar.layer.mask !== nativeMask
+        let childMasked = I27TBSystemTabUsesChildMasking(bar)
+        let needMaskFrame = !childMasked && nativeMask.frame != bar.bounds
+        let needMaskReassert = childMasked ? (bar.layer.mask === nativeMask) : (bar.layer.mask !== nativeMask)
         let needHidden = glass.isHidden != hidden
         let needAlpha = abs(glass.alpha - targetOpacity) > 0.001
         let needFrame = !hidden && !glass.ngHostIsInteracting && !targetFrame.isEmpty && glass.frame != targetFrame
@@ -1220,7 +1254,7 @@ private struct I27TBTabData: Equatable {
             CATransaction.setDisableActions(true)
             if needMaskFrame { nativeMask.frame = bar.bounds }
             // Match standalone 27TabBar 0.5: restore nativeMask if UIKit clears it during layout.
-            if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
+            if needMaskReassert { bar.layer.mask = childMasked ? nil : nativeMask }
             if needHidden { glass.isHidden = hidden }
             if needAlpha { glass.alpha = targetOpacity }
             if needFrame {
@@ -1241,7 +1275,12 @@ private struct I27TBTabData: Equatable {
             }
             CATransaction.commit()
         }
-        I27TBSystemTabWatchBarLayer(bar, nativeMask)
+        if childMasked {
+            I27TBSystemTabUnwatchBarLayer(bar)
+            I27TBSystemTabSyncChildMasks(bar, true)
+        } else {
+            I27TBSystemTabWatchBarLayer(bar, nativeMask)
+        }
         I27TBSystemTabSyncSecondaryMask(bar, true)
         if hidden && !inTabActivation && glass.ngHostIsInteracting {
             glass.ngCancelInteractionIfNeeded()
@@ -1358,6 +1397,7 @@ private struct I27TBTabData: Equatable {
         stopOwnedRendering()
         if let bar = native {
             I27TBSystemTabUnwatchBarLayer(bar)
+            I27TBSystemTabSyncChildMasks(bar, false)
             I27TBSystemTabSyncSecondaryMask(bar, false)
             if I27TBSystemTabIsDouyinBar(bar) {
                 I27TBSystemTabRegisterDouyinBar(nil)
@@ -1819,20 +1859,30 @@ private struct I27TBTabData: Equatable {
         let minBarHeight: CGFloat = (isDouyin || isCustom) ? 36 : 40
         let box = bar.convert(bar.bounds, to: win)
         let visibleBottom = win.bounds.maxY
+        let isChildMasked = I27TBSystemTabUsesChildMasking(bar)
+        let maxAllowedHeight: CGFloat = isChildMasked ? 164 : (isCustom ? 138 : 116)
+        let minAllowedWidth: CGFloat = isCustom ? max(230, win.bounds.width * 0.68) : max(260, win.bounds.width * 0.88)
+        let bottomOK: Bool
+        if isCustom || isChildMasked {
+            bottomOK = box.maxY <= visibleBottom + 16 && box.maxY >= visibleBottom - win.safeAreaInsets.bottom - 28
+        } else {
+            bottomOK = abs(box.maxY - visibleBottom) <= 16
+        }
         guard win.traitCollection.userInterfaceIdiom == .phone,
               box.width.isFinite, box.height.isFinite, box.minX.isFinite, box.minY.isFinite,
-              box.width >= 260, box.width >= win.bounds.width * 0.88,
-              box.height >= minBarHeight, box.height <= 116,
-              box.intersects(win.bounds), abs(box.maxY - visibleBottom) <= 16 else { return nil }
+              box.width >= minAllowedWidth,
+              box.height >= minBarHeight, box.height <= maxAllowedHeight,
+              box.intersects(win.bounds), bottomOK else { return nil }
+        let anchorBottom = (isCustom || isChildMasked) ? visibleBottom : min(box.maxY, visibleBottom)
         let y: CGFloat
         if isSlim {
             if win.safeAreaInsets.bottom >= 20 {
-                y = min(box.maxY, visibleBottom) - win.safeAreaInsets.bottom + 4 - barHeight
+                y = anchorBottom - win.safeAreaInsets.bottom + 4 - barHeight
             } else {
-                y = min(box.maxY, visibleBottom) - 4 - barHeight
+                y = anchorBottom - 4 - barHeight
             }
         } else {
-            y = min(box.maxY, visibleBottom) - win.safeAreaInsets.bottom + 5 - barHeight
+            y = anchorBottom - win.safeAreaInsets.bottom + 5 - barHeight
         }
         let isRTL = bar.effectiveUserInterfaceLayoutDirection == .rightToLeft
         let layout = I27TBTabBarAdaptiveLayout.compute(
@@ -1864,6 +1914,7 @@ private struct I27TBTabData: Equatable {
             return
         }
         guard !I27TBSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
+        guard !I27TBSystemTabShouldIgnoreBar(bar) else { return }
         observed.add(bar)
         _ = lifecycle
         let previous = states.object(forKey: bar)
@@ -2012,7 +2063,7 @@ private struct I27TBTabData: Equatable {
     @objc(usesOverlay:) static func usesOverlay(_ bar: UIView) -> Bool {
         guard Thread.isMainThread, I27TBIsEnabled(), !I27TBSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return false }
-        return state.glass.superview != nil && bar.layer.mask === state.nativeMask
+        return state.glass.superview != nil && (I27TBSystemTabUsesChildMasking(bar) || bar.layer.mask === state.nativeMask)
     }
 
     @objc(hasPresentedOverlay:) static func hasPresentedOverlay(_ bar: UIView) -> Bool {
@@ -2036,7 +2087,7 @@ private struct I27TBTabData: Equatable {
     @objc(overlayForHitTest:) static func overlayForHitTest(_ bar: UIView) -> UIView? {
         guard Thread.isMainThread, I27TBIsEnabled(), !I27TBSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return nil }
-        guard bar.layer.mask === state.nativeMask else { return nil }
+        guard I27TBSystemTabUsesChildMasking(bar) || bar.layer.mask === state.nativeMask else { return nil }
         if bar.window != nil, bar.superview != nil {
             state.repairForTouch(bar)
         }
@@ -2061,7 +2112,7 @@ private struct I27TBTabData: Equatable {
     @objc(searchOverlayForHitTest:) static func searchOverlayForHitTest(_ bar: UIView) -> UIView? {
         guard Thread.isMainThread, I27TBIsEnabled(), !I27TBSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return nil }
-        guard bar.layer.mask === state.nativeMask else { return nil }
+        guard I27TBSystemTabUsesChildMasking(bar) || bar.layer.mask === state.nativeMask else { return nil }
         if bar.window != nil, bar.superview != nil {
             state.repairForTouch(bar)
         }
