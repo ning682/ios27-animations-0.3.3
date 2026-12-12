@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -64,22 +64,33 @@ jobs:
             cc -std=c11 -O2 -Wall -Wextra -Werror "iOS27Animations/BannerFeature/tests/test_${test}.c" -lm -o "$RUNNER_TEMP/banner-${test}-test"
             "$RUNNER_TEMP/banner-${test}-test"
           done
+      - name: Cache RootHide Theos and SDK
+        id: theos-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/theos
+          key: theos-roothide-958fea4f-${{ runner.os }}-${{ runner.arch }}-v1
       - name: Install native RootHide toolchain
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install dpkg ldid xz
-          git clone --recursive --depth 1 --shallow-submodules https://github.com/roothide/theos.git "$RUNNER_TEMP/theos"
-          cd "$RUNNER_TEMP/theos"
-          git checkout 958fea4f779943505b15b93c88bb4db8d97b346d
-          git submodule update --init --recursive --depth 1
-          for attempt in 1 2 3 4; do
-            if THEOS="$RUNNER_TEMP/theos" GITHUB_TOKEN="$GITHUB_TOKEN" "$RUNNER_TEMP/theos/bin/install-sdk" latest; then
-              break
-            fi
-            if [ "$attempt" = 4 ]; then exit 1; fi
-            sleep $((attempt * 20))
-          done
+          if ! command -v dpkg-deb >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install dpkg
+          fi
+          if [ ! -f "$RUNNER_TEMP/theos/makefiles/common.mk" ] || [ -z "$(ls -A "$RUNNER_TEMP/theos/sdks" 2>/dev/null)" ]; then
+            rm -rf "$RUNNER_TEMP/theos"
+            git clone --recursive --depth 1 --shallow-submodules https://github.com/roothide/theos.git "$RUNNER_TEMP/theos"
+            cd "$RUNNER_TEMP/theos"
+            git checkout 958fea4f779943505b15b93c88bb4db8d97b346d
+            git submodule update --init --recursive --depth 1
+            for attempt in 1 2 3 4; do
+              if THEOS="$RUNNER_TEMP/theos" GITHUB_TOKEN="$GITHUB_TOKEN" "$RUNNER_TEMP/theos/bin/install-sdk" latest; then
+                break
+              fi
+              if [ "$attempt" = 4 ]; then exit 1; fi
+              sleep $((attempt * 20))
+            done
+          fi
       - name: Compile integrated Theseus shader and flashlight resources
         run: |
           python3 tools/prepare-switch-resources.py "$RUNNER_TEMP/switch-resources"
