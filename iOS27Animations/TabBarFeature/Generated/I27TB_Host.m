@@ -177,6 +177,8 @@ static BOOL I27TBDouyinViewIsBackgroundChrome(UIView *view);
 static BOOL I27TBDouyinViewIsPlusCandidate(UIView *view);
 static BOOL I27TBDouyinViewHasInteractiveAction(UIView *view);
 static UITabBar *I27TBFindDouyinBarForView(UIView *view);
+static UITabBarController *I27TBDouyinTabBarController(UITabBar *bar);
+static NSInteger I27TBDouyinButtonValidIndex(UIView *control);
 static NSArray<UIView *> *I27TBDouyinTabControls(UITabBar *bar);
 static NSInteger I27TBDouyinButtonStatus(UIView *control);
 static NSString *I27TBDouyinButtonTitle(UIView *control, NSString *badgeValue);
@@ -187,6 +189,7 @@ static UIControlEvents I27TBDouyinActivationEvents(UIControl *control);
 static BOOL I27TBInvokeTapGestureTargets(UIView *root);
 static BOOL I27TBDouyinActivateControl(UITabBar *bar, UIView *control, NSInteger index);
 static void I27TBDouyinAttachTouchShield(UIView *view);
+static void I27TBDouyinWrapGlassGestures(UIView *glass);
 static BOOL I27TBDouyinViewIsAboveBar(UIView *candidate, UITabBar *bar, UIView *overlay, UIView *searchOverlay);
 static UIView *I27TBDouyinWindowHit(UIWindow *window, SEL cmd, CGPoint pt, UIEvent *event);
 static void I27TBDouyinLogTreeOnce(UITabBar *bar, NSArray<UIView *> *controls, UIView *plus);
@@ -462,6 +465,44 @@ static UITabBar *I27TBFindDouyinBarForView(UIView *view) {
     return nil;
 }
 
+static UITabBarController *I27TBDouyinTabBarController(UITabBar *bar) {
+    if (!bar) return nil;
+    UIResponder *r = bar.nextResponder;
+    for (int hop = 0; r && hop < 12; ++hop) {
+        if ([r isKindOfClass:UITabBarController.class]) {
+            return (UITabBarController *)r;
+        }
+        r = r.nextResponder;
+    }
+    SEL yySel = NSSelectorFromString(@"yy_viewController");
+    if (yySel && [bar respondsToSelector:yySel]) {
+        id vc = ((id (*)(id, SEL))objc_msgSend)(bar, yySel);
+        if ([vc isKindOfClass:UITabBarController.class]) return (UITabBarController *)vc;
+    }
+    UIViewController *root = bar.window.rootViewController;
+    if ([root isKindOfClass:UITabBarController.class] && ((UITabBarController *)root).tabBar == bar) {
+        return (UITabBarController *)root;
+    }
+    if ([root isKindOfClass:UINavigationController.class]) {
+        for (UIViewController *vc in ((UINavigationController *)root).viewControllers) {
+            if ([vc isKindOfClass:UITabBarController.class] && ((UITabBarController *)vc).tabBar == bar) {
+                return (UITabBarController *)vc;
+            }
+        }
+    }
+    return nil;
+}
+
+static NSInteger I27TBDouyinButtonValidIndex(UIView *control) {
+    if (!control || !I27TBSystemTabIsDouyinHost()) return -1;
+    @try {
+        id val = [control valueForKey:@"validIndex"];
+        if ([val isKindOfClass:NSNumber.class]) return [(NSNumber *)val integerValue];
+    } @catch (__unused NSException *exception) {
+    }
+    return -1;
+}
+
 static void I27TBDouyinLogTreeOnce(UITabBar *bar, NSArray<UIView *> *controls, UIView *plus) {
     static BOOL gLogged = NO;
     if (gLogged || !bar) return;
@@ -688,10 +729,16 @@ static BOOL I27TBColorLuminance(UIColor *color, CGFloat *outLuminance) {
 static UIUserInterfaceStyle I27TBDouyinEffectiveStyle(UITabBar *bar, UIUserInterfaceStyle baseStyle) {
     NSArray<UIView *> *controls = I27TBDouyinTabControls(bar);
     UIView *selected = nil;
-    for (UIView *c in controls) {
-        if (I27TBDouyinButtonStatus(c) == 2 || I27TBSystemTabControlSelected(c)) {
-            selected = c;
-            break;
+    NSInteger selIdx = controls.count > 0 ? I27TBSystemTabSelectedIndex(bar, controls) : -1;
+    if (selIdx >= 0 && (NSUInteger)selIdx < controls.count) {
+        selected = controls[(NSUInteger)selIdx];
+    }
+    if (!selected) {
+        for (UIView *c in controls) {
+            if (I27TBDouyinButtonStatus(c) == 2 || I27TBSystemTabControlSelected(c)) {
+                selected = c;
+                break;
+            }
         }
     }
     if (selected) {
@@ -942,20 +989,55 @@ static BOOL I27TBInvokeTapGestureTargets(UIView *root) {
 
 static BOOL I27TBDouyinActivateControl(UITabBar *bar, UIView *control, NSInteger index) {
     if (!I27TBSystemTabIsDouyinBar(bar) || !control) return NO;
-    if (!control.userInteractionEnabled) return NO;
-    BOOL wasSelected = (I27TBDouyinButtonStatus(control) == 2);
+    UITabBarController *tbc = I27TBDouyinTabBarController(bar);
+    NSInteger validIdx = I27TBDouyinButtonValidIndex(control);
+    BOOL wasSelected = (I27TBDouyinButtonStatus(control) == 2) ||
+                       (tbc != nil && validIdx >= 0 && validIdx == (NSInteger)tbc.selectedIndex);
+    // Respect DYYYDisableHomeRefresh (which sets userInteractionEnabled=NO on the currently selected Home tab),
+    // while never letting userInteractionEnabled block switching to a different tab.
+    if (wasSelected && !control.userInteractionEnabled) return NO;
+
     BOOL fired = NO;
-    // 1. Direct UIControl target-action on button itself (PrimaryAction / TouchUpInside / TouchDown / AllTouch).
-    if ([control isKindOfClass:UIControl.class]) {
-        UIControl *button = (UIControl *)control;
-        if (!button.enabled) return NO;
-        UIControlEvents nativeEvent = I27TBDouyinActivationEvents(button);
-        if (nativeEvent) {
-            [button sendActionsForControlEvents:nativeEvent];
-            fired = YES;
+    // 1. Primary native Douyin 40.x tab-switch path:
+    //    -[AWETabBarController tabBarButtonDidTouchUpInside:gestureRecognizer:]
+    //    Direct selectedIndex assignment is overridden/swallowed by Douyin, and
+    //    AWENormalModeTabBarGeneralButton switches via this controller callback + singleTapGes.
+    if (tbc) {
+        SEL clickSel = NSSelectorFromString(@"tabBarButtonDidTouchUpInside:gestureRecognizer:");
+        Method m = clickSel ? class_getInstanceMethod(object_getClass(tbc), clickSel) : NULL;
+        if (m && method_getNumberOfArguments(m) == 4) {
+            char ret[16] = {0};
+            method_getReturnType(m, ret, sizeof(ret));
+            if (ret[0] == 'v') {
+                id tapGes = nil;
+                @try { tapGes = [control valueForKey:@"singleTapGes"]; } @catch (__unused NSException *e) {}
+                if (!tapGes) {
+                    for (UIGestureRecognizer *gr in control.gestureRecognizers) {
+                        if ([gr isKindOfClass:UITapGestureRecognizer.class] &&
+                            ((UITapGestureRecognizer *)gr).numberOfTapsRequired == 1) {
+                            tapGes = gr;
+                            break;
+                        }
+                    }
+                }
+                ((void (*)(id, SEL, id, id))objc_msgSend)(tbc, clickSel, control, tapGes);
+                fired = YES;
+                I27TBSystemTabNote(@"douyin-act-native", bar);
+            }
         }
     }
-    // 2. Inner UIControl subviews if the outer button had no registered touch targets.
+    // 2. Fallback: direct UIControl target-action on button itself.
+    if (!fired && [control isKindOfClass:UIControl.class]) {
+        UIControl *button = (UIControl *)control;
+        if (button.enabled) {
+            UIControlEvents nativeEvent = I27TBDouyinActivationEvents(button);
+            if (nativeEvent) {
+                [button sendActionsForControlEvents:nativeEvent];
+                fired = YES;
+            }
+        }
+    }
+    // 3. Fallback: inner UIControl subviews.
     if (!fired) {
         NSMutableArray<UIView *> *q = [control.subviews mutableCopy];
         for (NSUInteger i = 0; i < q.count && i < 32; ++i) {
@@ -975,28 +1057,17 @@ static BOOL I27TBDouyinActivateControl(UITabBar *bar, UIView *control, NSInteger
             if (q.count + sub.subviews.count <= 32) [q addObjectsFromArray:sub.subviews];
         }
     }
-    // 3. Single-tap gesture recognizer targets on button or its subtree.
+    // 4. Fallback: single-tap gesture recognizer targets on button or its subtree.
     if (!fired && I27TBInvokeTapGestureTargets(control)) {
         fired = YES;
     }
-    // 4. Fallback: Douyin tabBarController selectedIndex when switching to a different tab.
-    if (!fired || (!wasSelected && I27TBDouyinButtonStatus(control) != 2)) {
-        UIResponder *r = bar.nextResponder;
-        UITabBarController *tbc = nil;
-        for (int hop = 0; r && hop < 8; ++hop) {
-            if ([r isKindOfClass:UITabBarController.class]) { tbc = (UITabBarController *)r; break; }
-            r = r.nextResponder;
-        }
-        if (!tbc) {
-            SEL yySel = NSSelectorFromString(@"yy_viewController");
-            if (yySel && [bar respondsToSelector:yySel]) {
-                id vc = ((id (*)(id, SEL))objc_msgSend)(bar, yySel);
-                if ([vc isKindOfClass:UITabBarController.class]) tbc = (UITabBarController *)vc;
-            }
-        }
-        if (tbc && index >= 0 && (NSUInteger)index < tbc.viewControllers.count) {
-            tbc.selectedIndex = (NSUInteger)index;
+    // 5. Final fallback: tabBarController selectedIndex (using validIndex when available).
+    if (!fired && tbc) {
+        NSInteger targetIdx = validIdx >= 0 ? validIdx : index;
+        if (targetIdx >= 0 && (NSUInteger)targetIdx < tbc.viewControllers.count) {
+            tbc.selectedIndex = (NSUInteger)targetIdx;
             fired = YES;
+            I27TBSystemTabNote(@"douyin-act-fallback", bar);
         }
     }
     if (fired) {
@@ -1041,6 +1112,20 @@ BOOL I27TBActivateDouyinPlusButton(UITabBar *bar) {
     }
     // 3. Single-tap gesture recognizer on plus button or its inner button.
     if (I27TBInvokeTapGestureTargets(plus)) return YES;
+    // 4. Controller plus callback fallback: -[AWETabBarController plusTabBarButtonDidClick:]
+    UITabBarController *tbc = I27TBDouyinTabBarController(bar);
+    if (tbc) {
+        SEL plusSel = NSSelectorFromString(@"plusTabBarButtonDidClick:");
+        Method m = plusSel ? class_getInstanceMethod(object_getClass(tbc), plusSel) : NULL;
+        if (m && method_getNumberOfArguments(m) == 3) {
+            char ret[16] = {0};
+            method_getReturnType(m, ret, sizeof(ret));
+            if (ret[0] == 'v') {
+                ((void (*)(id, SEL, id))objc_msgSend)(tbc, plusSel, plus);
+                return YES;
+            }
+        }
+    }
     I27TBSystemTabNote(@"douyin-plus-no-action", bar);
     return NO;
 }
@@ -1116,78 +1201,101 @@ static void I27TBDouyinAttachTouchShield(UIView *view) {
     objc_setAssociatedObject(view, &I27TBDouyinTouchShieldKey, shield, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-@interface I27TBDouyinSameTabTapHandler : NSObject <UIGestureRecognizerDelegate>
-@property (nonatomic, weak) UITabBar *bar;
+@interface I27TBDouyinGlassGestureDelegate : NSObject <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *glass;
-@property (nonatomic, copy) NSInteger (^selectedIndexProvider)(void);
-@property (nonatomic, copy) BOOL (^isDraggingProvider)(void);
-@property (nonatomic, assign) NSInteger touchDownSelectedIndex;
+@property (nonatomic, weak) id<UIGestureRecognizerDelegate> originalDelegate;
 @end
 
-@implementation I27TBDouyinSameTabTapHandler
+@implementation I27TBDouyinGlassGestureDelegate
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    id<UIGestureRecognizerDelegate> orig = self.originalDelegate;
+    if (orig && [orig respondsToSelector:@selector(gestureRecognizerShouldBegin:)]) {
+        return [orig gestureRecognizerShouldBegin:gestureRecognizer];
+    }
+    return YES;
+}
+
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
        shouldReceiveTouch:(UITouch *)touch {
-    (void)gestureRecognizer;
-    (void)touch;
-    self.touchDownSelectedIndex = self.selectedIndexProvider ? self.selectedIndexProvider() : -1;
+    id<UIGestureRecognizerDelegate> orig = self.originalDelegate;
+    if (orig && [orig respondsToSelector:@selector(gestureRecognizer:shouldReceiveTouch:)]) {
+        return [orig gestureRecognizer:gestureRecognizer shouldReceiveTouch:touch];
+    }
     return YES;
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
 shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
-    (void)gestureRecognizer;
-    (void)otherGestureRecognizer;
-    return YES;
+    UIView *v = self.glass;
+    UIView *ov = otherGestureRecognizer.view;
+    if (v && ov && (ov == v || [ov isDescendantOfView:v])) {
+        id<UIGestureRecognizerDelegate> orig = self.originalDelegate;
+        if (orig && [orig respondsToSelector:@selector(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:)]) {
+            return [orig gestureRecognizer:gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:otherGestureRecognizer];
+        }
+        return NO;
+    }
+    return NO;
 }
 
-- (void)handleTap:(UITapGestureRecognizer *)gr {
-    if (gr.state != UIGestureRecognizerStateEnded) return;
-    UITabBar *bar = self.bar;
-    UIView *glass = self.glass;
-    if (!bar || !glass || !I27TBSystemTabIsDouyinBar(bar)) return;
-    if (self.isDraggingProvider && self.isDraggingProvider()) return;
-    NSArray<UIView *> *controls = I27TBDouyinTabControls(bar);
-    if (controls.count < 2) return;
-    NSInteger downIdx = self.touchDownSelectedIndex;
-    NSInteger selIdx = self.selectedIndexProvider ? self.selectedIndexProvider() : I27TBSystemTabSelectedIndex(bar, controls);
-    if (downIdx < 0 || selIdx != downIdx || (NSUInteger)selIdx >= controls.count) return;
-    CGFloat w = glass.bounds.size.width;
-    if (!isfinite(w) || w <= 1.0) return;
-    CGPoint pt = [gr locationInView:glass];
-    if (!CGRectContainsPoint(glass.bounds, pt)) return;
-    NSInteger tapped = (NSInteger)floor((pt.x / w) * (CGFloat)controls.count);
-    if (tapped < 0) tapped = 0;
-    if ((NSUInteger)tapped >= controls.count) tapped = (NSInteger)controls.count - 1;
-    if (bar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft) {
-        tapped = (NSInteger)controls.count - 1 - tapped;
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    UIView *v = self.glass;
+    UIView *ov = otherGestureRecognizer.view;
+    if (!v || !ov) return NO;
+    if (ov != v && ![ov isDescendantOfView:v]) {
+        return YES;
     }
-    if (tapped == downIdx) {
-        (void)I27TBDouyinActivateControl(bar, controls[(NSUInteger)downIdx], downIdx);
+    id<UIGestureRecognizerDelegate> orig = self.originalDelegate;
+    if (orig && [orig respondsToSelector:@selector(gestureRecognizer:shouldBeRequiredToFailByGestureRecognizer:)]) {
+        return [orig gestureRecognizer:gestureRecognizer shouldBeRequiredToFailByGestureRecognizer:otherGestureRecognizer];
     }
+    return NO;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    UIView *v = self.glass;
+    UIView *ov = otherGestureRecognizer.view;
+    if (v && ov && ov != v && ![ov isDescendantOfView:v]) {
+        return NO;
+    }
+    id<UIGestureRecognizerDelegate> orig = self.originalDelegate;
+    if (orig && [orig respondsToSelector:@selector(gestureRecognizer:shouldRequireFailureOfGestureRecognizer:)]) {
+        return [orig gestureRecognizer:gestureRecognizer shouldRequireFailureOfGestureRecognizer:otherGestureRecognizer];
+    }
+    return NO;
 }
 @end
 
-static char I27TBDouyinSameTabHandlerKey;
+static char I27TBDouyinGlassGestureProxiesKey;
+
+static void I27TBDouyinWrapGlassGestures(UIView *glass) {
+    if (!glass || !I27TBSystemTabIsDouyinHost()) return;
+    if (objc_getAssociatedObject(glass, &I27TBDouyinGlassGestureProxiesKey) != nil) return;
+    NSMutableArray<I27TBDouyinGlassGestureDelegate *> *proxies = [NSMutableArray array];
+    for (UIGestureRecognizer *gr in glass.gestureRecognizers) {
+        if ([gr.delegate isKindOfClass:I27TBDouyinGlassGestureDelegate.class]) continue;
+        I27TBDouyinGlassGestureDelegate *proxy = [[I27TBDouyinGlassGestureDelegate alloc] init];
+        proxy.glass = glass;
+        proxy.originalDelegate = gr.delegate;
+        gr.delegate = proxy;
+        [proxies addObject:proxy];
+    }
+    objc_setAssociatedObject(glass, &I27TBDouyinGlassGestureProxiesKey, proxies, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 
 void I27TBSystemTabAttachDouyinSameTabTap(UIView *glass,
                                        UITabBar *bar,
                                        NSInteger (^selectedIndexProvider)(void),
                                        BOOL (^isDraggingProvider)(void)) {
+    (void)selectedIndexProvider;
+    (void)isDraggingProvider;
     if (!I27TBSystemTabIsDouyinBar(bar) || !glass) return;
-    I27TBDouyinAttachTouchShield(glass);
-    if (objc_getAssociatedObject(glass, &I27TBDouyinSameTabHandlerKey) != nil) return;
-    I27TBDouyinSameTabTapHandler *handler = [[I27TBDouyinSameTabTapHandler alloc] init];
-    handler.bar = bar;
-    handler.glass = glass;
-    handler.selectedIndexProvider = selectedIndexProvider;
-    handler.isDraggingProvider = isDraggingProvider;
-    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:handler action:@selector(handleTap:)];
-    tap.cancelsTouchesInView = NO;
-    tap.delaysTouchesBegan = NO;
-    tap.delaysTouchesEnded = NO;
-    tap.delegate = handler;
-    [glass addGestureRecognizer:tap];
-    objc_setAssociatedObject(glass, &I27TBDouyinSameTabHandlerKey, handler, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // Wrap TheseusTabBar's own press/pan/tap recognizers directly so Douyin's ancestor
+    // feed/sidebar/window gestures yield to tap & drag without adding conflicting recognizers.
+    // Same-tab taps already route through ngTap -> selectItem(at:) -> ngActivateNative.
+    I27TBDouyinWrapGlassGestures(glass);
 }
 
 static char I27TBQQSkinBarAssocKey;
@@ -2605,12 +2713,23 @@ BOOL I27TBSystemTabControlSelected(UIView *control) {
 }
 
 BOOL I27TBSystemTabControlEnabled(UIView *control) {
+    if (I27TBSystemTabIsDouyinHost() && [control isKindOfClass:I27TBDouyinGeneralButtonClass()]) {
+        return !control.hidden && control.alpha > 0.01;
+    }
     if ([control isKindOfClass:UIControl.class]) return ((UIControl *)control).enabled;
     return YES;
 }
 
 NSInteger I27TBSystemTabSelectedIndex(UITabBar *bar, NSArray<UIView *> *controls) {
     if (I27TBSystemTabIsDouyinBar(bar)) {
+        UITabBarController *tbc = I27TBDouyinTabBarController(bar);
+        if (tbc) {
+            NSInteger curSel = (NSInteger)tbc.selectedIndex;
+            for (NSUInteger i = 0; i < controls.count; i++) {
+                NSInteger validIdx = I27TBDouyinButtonValidIndex(controls[i]);
+                if (validIdx >= 0 && validIdx == curSel) return (NSInteger)i;
+            }
+        }
         for (NSUInteger i = 0; i < controls.count; i++) {
             if (I27TBSystemTabControlSelected(controls[i])) return (NSInteger)i;
         }

@@ -122,10 +122,13 @@ check(all(tok in host for tok in [
     "NGSystemTabDouyinPlusIcon", "NGSystemTabDouyinTintColor",
     "NGSystemTabAttachDouyinSameTabTap", "NGInstallDouyinHooks",
     "NGSystemTabStyleDouyinGlass", "NGSystemTabRegisterDouyinBar",
-    "NGDouyinTouchShieldGesture", "NGDouyinWindowHit",
+    "NGDouyinTouchShieldGesture", "NGDouyinGlassGestureDelegate",
+    "NGDouyinWrapGlassGestures", "NGDouyinTabBarController",
+    "NGDouyinButtonValidIndex", "tabBarButtonDidTouchUpInside:gestureRecognizer:",
+    "plusTabBarButtonDidClick:", "singleTapGes", "NGDouyinWindowHit",
     "NGDouyinViewIsPlusCandidate", "NGDouyinViewIsAboveBar",
     "UIBlurEffectStyleSystemUltraThinMaterialDark", "AWENormalModeTabBarGeneralPlusInnerButton",
-]), "Douyin host adaptation (Scheme A standalone + button, dark translucent glass, touch shield, window hitTest, hooks) present in Host.m")
+]), "Douyin host adaptation (Scheme A standalone + button, dark translucent glass, native controller click, gesture proxy, window hitTest, hooks) present in Host.m")
 check(all(tok in bridge for tok in [
     "douyinBarHeight: CGFloat = 54", "douyinSearchGap: CGFloat = 10",
     "NGSystemTabIsDouyinBar", "NGSystemTabDouyinPlusButton",

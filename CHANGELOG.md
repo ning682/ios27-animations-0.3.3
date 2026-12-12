@@ -1,5 +1,10 @@
 # История изменений
 
+## 0.3.45 — 根治抖音主胶囊无法点击切页与无法长按拖动
+
+- **抖音真实切页回调修复（`NGDouyinActivateControl` / `NGDouyinTabBarController` / `NGDouyinButtonValidIndex`）**：对齐抖音 40.x 原生切页路径，优先向 `UITabBarController` 转发 `tabBarButtonDidTouchUpInside:gestureRecognizer:` 并原样回传按钮的 `singleTapGes`（解决直接写 `selectedIndex` 被抖音覆盖吞掉、`UIControlEventTouchUpInside` 无效导致点击/拖动松手均不切页的问题）；`NGSystemTabSelectedIndex` 优先按 `validIndex == controller.selectedIndex` 同步回读最新选中索引，同时保留 `status == 2` 兜底；仅在同页重点击时尊重 `DYYYDisableHomeRefresh` 的 `userInteractionEnabled == NO`，不再误伤跨页切换；`NGActivateDouyinPlusButton` 保留已生效的控件触发并补充 `plusTabBarButtonDidClick:` 兜底。
+- **主胶囊长按/拖动/点击手势防抢占修复（`NGDouyinGlassGestureDelegate` / `NGDouyinWrapGlassGestures`）**：移除挂在主胶囊上的冲突辅助手势与重复同页点击识别器，直接代理 `I27TBTheseusTabBar` 自有的 `pressGesture`、`panGesture` 与 `ngTap`，在保持胶囊内部三手势互斥关系的同时，对一切抖音父级视图/视频流/侧边栏外部手势显式声明 `shouldBeRequiredToFailBy = YES`、`shouldRequireFailureOf = NO`、`shouldRecognizeSimultaneously = NO`；同时 `NGSystemTabControlEnabled` 对抖音通用按钮以可见性为准，避免 `UIButton.enabled == NO` 冻结手势入口。
+
 ## 0.3.44 — 抖音液态底栏三项根治 + QQ 深浅色模式实时跟随修复
 
 - **QQ 深浅色模式双向跟随与对比度着染修复（`NGSystemTabEffectiveStyle` / `NGQQQueryManagersDarkState` / `NGQQInspectVisualDarkState` / `NGSystemTabPreferredSelectedTint`）**：
