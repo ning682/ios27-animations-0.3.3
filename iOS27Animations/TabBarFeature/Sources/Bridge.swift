@@ -69,10 +69,18 @@ private struct NGTabBarAdaptiveLayout {
     }
 }
 
-@MainActor private func ngEffectiveIsDark(for bar: UITabBar) -> Bool {
+@MainActor private func ngEffectiveIsDark(for bar: UIView) -> Bool {
     let resolved = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
     if resolved != .unspecified { return resolved == .dark }
     return bar.traitCollection.userInterfaceStyle == .dark
+}
+
+@MainActor private func ngBarIsCustomizing(_ bar: UIView) -> Bool {
+    (bar as? UITabBar)?.isCustomizing ?? false
+}
+
+@MainActor private func ngBarUnselectedTint(_ bar: UIView) -> UIColor? {
+    (bar as? UITabBar)?.unselectedItemTintColor
 }
 
 private struct TabData: Equatable {
@@ -87,7 +95,7 @@ private struct TabData: Equatable {
     let isDark: Bool
     let isSearch: Bool
 
-    @MainActor init(_ item: UITabBarItem, _ control: UIView, in bar: UITabBar, index: Int, count: Int, selected: Bool, previous: TabData?) {
+    @MainActor init(_ item: UITabBarItem, _ control: UIView, in bar: UIView, index: Int, count: Int, selected: Bool, previous: TabData?) {
         identity = ObjectIdentifier(item)
         let dark = ngEffectiveIsDark(for: bar)
         isDark = dark
@@ -119,7 +127,7 @@ private struct TabData: Equatable {
         isSearch = NGSystemTabItemIsSearch(item, control, title)
     }
 
-    @MainActor init(douyinControl control: UIView, in bar: UITabBar, index: Int, previous: TabData?) {
+    @MainActor init(douyinControl control: UIView, in bar: UIView, index: Int, previous: TabData?) {
         identity = ObjectIdentifier(control)
         let effStyle = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
         isDark = effStyle == .dark || (effStyle == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
@@ -132,6 +140,50 @@ private struct TabData: Equatable {
         icon = textIcon
         selectedIcon = textIcon
         accessibility = rawTitle
+        badge = liveBadge
+        badgeColor = nil
+        enabled = NGSystemTabControlEnabled(control)
+        isSearch = false
+    }
+
+    @MainActor init(customControl control: UIView, in bar: UIView, index: Int, count: Int, selected: Bool, previous: TabData?) {
+        identity = ObjectIdentifier(control)
+        let dark = ngEffectiveIsDark(for: bar)
+        isDark = dark
+        let prev = previous?.isDark == dark ? previous : nil
+        let liveBadge = NGSystemTabBadgeValue(bar, control, index)
+        let rawTitle = NGTabPresentation.title(NGSystemTabButtonTitle(control, liveBadge))
+            ?? prev?.title
+        let wantsTextOnly = NGSystemTabCustomBarWantsTextOnly(bar)
+        if wantsTextOnly {
+            title = nil
+            let textIcon = NGSystemTabDouyinTextIcon(bar, rawTitle) ?? prev?.icon
+            icon = textIcon
+            selectedIcon = textIcon
+        } else {
+            let liveIcon = NGSystemTabCustomIconForState(bar, control, index, count, selected)
+            let otherIcon = NGSystemTabCustomIconForState(bar, control, index, count, !selected)
+            var resolvedNormal: UIImage?
+            var resolvedSelected: UIImage?
+            if selected {
+                resolvedSelected = liveIcon ?? prev?.selectedIcon ?? otherIcon ?? prev?.icon
+                resolvedNormal = prev?.icon ?? otherIcon ?? resolvedSelected
+            } else {
+                resolvedNormal = liveIcon ?? prev?.icon ?? otherIcon ?? prev?.selectedIcon
+                resolvedSelected = prev?.selectedIcon ?? otherIcon ?? resolvedNormal
+            }
+            if resolvedNormal == nil && resolvedSelected == nil, let t = rawTitle,
+               let textFallback = NGSystemTabDouyinTextIcon(bar, t) {
+                title = nil
+                icon = textFallback
+                selectedIcon = textFallback
+            } else {
+                title = rawTitle
+                icon = resolvedNormal
+                selectedIcon = resolvedSelected
+            }
+        }
+        accessibility = rawTitle ?? NGTabPresentation.shortLabel((control as? UIControl)?.accessibilityLabel)
         badge = liveBadge
         badgeColor = nil
         enabled = NGSystemTabControlEnabled(control)
@@ -154,7 +206,7 @@ private struct TabData: Equatable {
 }
 
 @MainActor private final class SystemTabsState {
-    weak var native: UITabBar?
+    weak var native: UIView?
     let glass = TheseusTabBar(frame: .zero)
     let nativeMask = CALayer()
     private var isDetached = false
@@ -206,14 +258,16 @@ private struct TabData: Equatable {
     private var lastPeriodicQQThemeRevision: UInt = 0
     private var lastPeriodicItemSnapshot: [(id: ObjectIdentifier, title: String?, badge: String?, badgeColor: UIColor?, accessibility: String?, enabled: Bool, image: ObjectIdentifier?, selectedImage: ObjectIdentifier?)] = []
 
-    init(_ bar: UITabBar) {
+    init(_ bar: UIView) {
         native = bar
         nativeMask.backgroundColor = UIColor.clear.cgColor
         glass.autoresizingMask = []
         let isDouyin = NGSystemTabIsDouyinBar(bar)
-        glass.barHeight = isDouyin ? NGTabBarAdaptiveLayout.douyinBarHeight : NGTabBarAdaptiveLayout.barHeight
+        let isCustom = NGSystemTabIsCustomBar(bar)
+        let isSlim = isDouyin || (isCustom && NGSystemTabCustomBarIsSlim(bar))
+        glass.barHeight = isSlim ? NGTabBarAdaptiveLayout.douyinBarHeight : NGTabBarAdaptiveLayout.barHeight
         glass.ngUseHostPosition = true
-        glass.ngDeferDragActivation = ngIsWeChatHost || NGSystemTabIsQQHost() || isDouyin
+        glass.ngDeferDragActivation = ngIsWeChatHost || NGSystemTabIsQQHost() || isDouyin || isCustom
         glass.ngActivateNative = { [weak self] index in self?.activate(index) }
         glass.ngOnInteractionEnded = { [weak self] in
             guard let self, self.pendingDeferredUpdate else { return }
@@ -231,6 +285,8 @@ private struct TabData: Equatable {
                 { [weak self] in self?.glass.selectedIndex ?? -1 },
                 { [weak self] in self?.glass.ngHostIsInteracting ?? false }
             )
+        } else if isCustom {
+            NGSystemTabAttachCustomGestures(glass, bar)
         }
     }
 
@@ -306,7 +362,11 @@ private struct TabData: Equatable {
                 guard let self else { return }
                 if self.isDouyinPlusAction {
                     if let bar = self.native {
-                        _ = NGActivateDouyinPlusButton(bar)
+                        if NGSystemTabIsDouyinBar(bar) {
+                            _ = NGActivateDouyinPlusButton(bar)
+                        } else if NGSystemTabIsCustomBar(bar) {
+                            _ = NGActivateCustomPlusButton(bar)
+                        }
                     }
                     return
                 }
@@ -334,7 +394,7 @@ private struct TabData: Equatable {
         !isDetached && Thread.isMainThread && !NGSystemTabIsCapturing()
     }
 
-    private func hasActiveAnimation(on bar: UITabBar, upTo win: UIWindow) -> Bool {
+    private func hasActiveAnimation(on bar: UIView, upTo win: UIWindow) -> Bool {
         let maxDepth = NGSystemTabIsQQHost() ? 12 : 6
         var layer: CALayer? = bar.layer
         var depth = 0
@@ -365,7 +425,7 @@ private struct TabData: Equatable {
         return false
     }
 
-    private func resolvedHostParent(for bar: UITabBar) -> (parent: UIView, qqPinned: Bool)? {
+    private func resolvedHostParent(for bar: UIView) -> (parent: UIView, qqPinned: Bool)? {
         if NGSystemTabIsQQHost(), let preferred = NGSystemTabPreferredHostView(bar) {
             return (preferred, true)
         }
@@ -373,10 +433,11 @@ private struct TabData: Equatable {
         return (parent, false)
     }
 
-    private func qqPinnedFrames(in host: UIView, window win: UIWindow, bar: UITabBar) -> (main: CGRect, search: CGRect?) {
+    private func qqPinnedFrames(in host: UIView, window win: UIWindow, bar: UIView) -> (main: CGRect, search: CGRect?) {
         let safeBottom = (host.window ?? win).safeAreaInsets.bottom
         let hasSearch = searchNativeIndex != nil
-        let mainCount = max(mainData.count, max((bar.items?.count ?? 2) - (hasSearch ? 1 : 0), 2))
+        let tabItemsCount = (bar as? UITabBar)?.items?.count ?? 2
+        let mainCount = max(mainData.count, max(tabItemsCount - (hasSearch ? 1 : 0), 2))
         let isRTL = bar.effectiveUserInterfaceLayoutDirection == .rightToLeft
         let layout = NGTabBarAdaptiveLayout.compute(
             barWidth: host.bounds.width,
@@ -405,7 +466,7 @@ private struct TabData: Equatable {
         return qqPinnedFrames(in: host, window: win, bar: bar).main
     }
 
-    func barRelativeSearchFrame(for bar: UITabBar) -> CGRect {
+    func barRelativeSearchFrame(for bar: UIView) -> CGRect {
         guard let search = searchButton else { return .zero }
         if NGSystemTabIsQQHost(), let sp = search.superview, sp !== bar.superview,
            let sWin = search.window, sWin === bar.window, !search.frame.isEmpty {
@@ -433,7 +494,7 @@ private struct TabData: Equatable {
         return .zero
     }
 
-    private func searchPresentationTarget(for bar: UITabBar) -> CGRect? {
+    private func searchPresentationTarget(for bar: UIView) -> CGRect? {
         guard searchButton != nil, !searchHostFrame.isEmpty else { return nil }
         let model = bar.layer
         let presentation = model.presentation()
@@ -462,7 +523,7 @@ private struct TabData: Equatable {
         return true
     }
 
-    func barRelativeOverlayFrame(for bar: UITabBar) -> CGRect {
+    func barRelativeOverlayFrame(for bar: UIView) -> CGRect {
         if NGSystemTabIsQQHost(), let sp = glass.superview, sp !== bar.superview,
            let gWin = glass.window, gWin === bar.window, !glass.frame.isEmpty {
             let mapped = bar.convert(glass.frame, from: sp)
@@ -492,7 +553,7 @@ private struct TabData: Equatable {
     }
 
     @discardableResult
-    private func ensureMountedAbove(_ bar: UITabBar) -> Bool {
+    private func ensureMountedAbove(_ bar: UIView) -> Bool {
         guard let resolved = resolvedHostParent(for: bar) else { return false }
         let parent = resolved.parent
         let secondary = NGSystemTabSecondaryHostView(bar)
@@ -539,7 +600,7 @@ private struct TabData: Equatable {
         return moved
     }
 
-    private func presentationFrame(for bar: UITabBar) -> (target: CGRect, opacity: CGFloat, matchesModel: Bool) {
+    private func presentationFrame(for bar: UIView) -> (target: CGRect, opacity: CGFloat, matchesModel: Bool) {
         let model = bar.layer
         let presentation = model.presentation()
         if presentation == nil, let keys = model.animationKeys(), !keys.isEmpty {
@@ -687,7 +748,7 @@ private struct TabData: Equatable {
                 interactive = false
             } else {
                 let barOpacity = CGFloat(bar.layer.presentation()?.opacity ?? bar.layer.opacity)
-                hidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || barOpacity <= 0.005
+                hidden = bar.isHidden || ngBarIsCustomizing(bar) || NGSystemTabSecondaryHidden(bar) || barOpacity <= 0.005
                 targetOpacity = barOpacity
                 interactive = !hidden && bar.isUserInteractionEnabled
             }
@@ -696,7 +757,7 @@ private struct TabData: Equatable {
         } else {
             let info = presentationFrame(for: bar)
             let offscreen = isOffscreen(info.target, parent: parent, in: win)
-            hidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
+            hidden = bar.isHidden || ngBarIsCustomizing(bar) || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
             targetFrame = info.target
             targetSearchFrame = searchPresentationTarget(for: bar)
             targetOpacity = info.opacity
@@ -768,7 +829,7 @@ private struct TabData: Equatable {
         }
     }
 
-    func repairForTouch(_ bar: UITabBar) {
+    func repairForTouch(_ bar: UIView) {
         guard canUpdate(), isPresented, let resolved = resolvedHostParent(for: bar), let win = bar.window else { return }
         let parent = resolved.parent
         if isBackgrounded && UIApplication.shared.applicationState != .background {
@@ -780,7 +841,7 @@ private struct TabData: Equatable {
         // trust the live visible model on touch so the first tap never drops.
         if resolved.qqPinned {
             if glass.superview === parent, NGSystemTabTransitionState(bar) == 0,
-               !bar.isHidden, !bar.isCustomizing, !NGSystemTabSecondaryHidden(bar),
+               !bar.isHidden, !ngBarIsCustomizing(bar), !NGSystemTabSecondaryHidden(bar),
                bar.alpha > 0.01, bar.isUserInteractionEnabled {
                 let pinned = qqPinnedFrames(in: parent, window: win, bar: bar)
                 let target = pinned.main
@@ -805,7 +866,7 @@ private struct TabData: Equatable {
                     if !search.isUserInteractionEnabled { search.isUserInteractionEnabled = true }
                 }
             }
-        } else if glass.superview === parent, !bar.isHidden, !bar.isCustomizing,
+        } else if glass.superview === parent, !bar.isHidden, !ngBarIsCustomizing(bar),
                   bar.alpha > 0.01, bar.isUserInteractionEnabled,
                   (bar.layer.animationKeys()?.isEmpty ?? true) {
             let baseOrigin = hasHostOffset
@@ -838,7 +899,7 @@ private struct TabData: Equatable {
         glass.ngHealStuckInteraction()
     }
 
-    func recordOffscreenPosition(for bar: UITabBar) {
+    func recordOffscreenPosition(for bar: UIView) {
         lastPeriodicBounds = bar.bounds
         lastPeriodicFrame = bar.frame
         lastPeriodicHidden = bar.isHidden
@@ -867,23 +928,26 @@ private struct TabData: Equatable {
         timer = next
     }
 
-    private func recordPeriodicSnapshot(for bar: UITabBar) {
+    private func recordPeriodicSnapshot(for bar: UIView) {
+        let tabBar = bar as? UITabBar
         lastPeriodicBounds = bar.bounds
         lastPeriodicFrame = bar.frame
         lastPeriodicTransform = bar.transform
         lastPeriodicHidden = bar.isHidden
         lastPeriodicAlpha = bar.alpha
-        lastPeriodicCustomizing = bar.isCustomizing
+        lastPeriodicCustomizing = ngBarIsCustomizing(bar)
         lastPeriodicUserInteraction = bar.isUserInteractionEnabled
-        lastPeriodicSelected = bar.selectedItem.map(ObjectIdentifier.init)
+        lastPeriodicSelected = tabBar?.selectedItem.map(ObjectIdentifier.init)
         lastPeriodicTint = bar.tintColor
-        lastPeriodicUnselectedTint = bar.unselectedItemTintColor
+        lastPeriodicUnselectedTint = ngBarUnselectedTint(bar)
         lastPeriodicDark = ngEffectiveIsDark(for: bar)
         lastPeriodicQQThemeRevision = NGSystemTabQQThemeRevision()
-        if NGSystemTabIsDouyinBar(bar) {
+        let isDouyin = NGSystemTabIsDouyinBar(bar)
+        let isCustom = NGSystemTabIsCustomBar(bar)
+        if isDouyin || isCustom {
             let buttons = NGSystemTabControls(bar, 0) ?? []
             let selIdx = NGSystemTabSelectedIndex(bar, buttons)
-            lastPeriodicDouyinPlus = NGSystemTabDouyinPlusButton(bar) != nil
+            lastPeriodicDouyinPlus = isDouyin ? (NGSystemTabDouyinPlusButton(bar) != nil) : (NGSystemTabCustomPlusButton(bar) != nil)
             lastPeriodicDouyinSelected = (selIdx >= 0 && selIdx < buttons.count) ? ObjectIdentifier(buttons[selIdx]) : nil
             lastPeriodicDouyinSnapshot = buttons.enumerated().map { idx, btn in
                 let b = NGSystemTabBadgeValue(bar, btn, idx)
@@ -895,14 +959,14 @@ private struct TabData: Equatable {
             lastPeriodicDouyinPlus = false
             lastPeriodicDouyinSelected = nil
             lastPeriodicDouyinSnapshot.removeAll()
-            lastPeriodicItemSnapshot = (bar.items ?? []).map {
+            lastPeriodicItemSnapshot = (tabBar?.items ?? []).map {
                 (ObjectIdentifier($0), $0.title, $0.badgeValue, $0.badgeColor, $0.accessibilityLabel, $0.isEnabled,
                  $0.image.map(ObjectIdentifier.init), $0.selectedImage.map(ObjectIdentifier.init))
             }
         }
     }
 
-    func needsPeriodicUpdate(for bar: UITabBar) -> Bool {
+    func needsPeriodicUpdate(for bar: UIView) -> Bool {
         if I27TBStandaloneSearchEnabled() != lastStandaloneSearchSetting ||
            I27TBAdaptiveWidthEnabled() != lastAdaptiveWidthSetting { return true }
         guard let win = bar.window, let resolved = resolvedHostParent(for: bar) else { return true }
@@ -933,7 +997,7 @@ private struct TabData: Equatable {
                 return false
             }
             let barOpacity = CGFloat(bar.layer.presentation()?.opacity ?? bar.layer.opacity)
-            let expectedHidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || barOpacity <= 0.005
+            let expectedHidden = bar.isHidden || ngBarIsCustomizing(bar) || NGSystemTabSecondaryHidden(bar) || barOpacity <= 0.005
             let expectedInteractive = !expectedHidden && bar.isUserInteractionEnabled
             if glass.isHidden != expectedHidden || glass.isUserInteractionEnabled != expectedInteractive { return true }
             if !expectedHidden {
@@ -943,7 +1007,7 @@ private struct TabData: Equatable {
         } else {
             let info = presentationFrame(for: bar)
             let offscreen = isOffscreen(info.target, parent: parent, in: win)
-            let expectedHidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
+            let expectedHidden = bar.isHidden || ngBarIsCustomizing(bar) || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
             let expectedInteractive = !expectedHidden && bar.isUserInteractionEnabled
             if glass.isHidden != expectedHidden || glass.isUserInteractionEnabled != expectedInteractive { return true }
             if !expectedHidden {
@@ -962,15 +1026,18 @@ private struct TabData: Equatable {
         if bar.bounds != lastPeriodicBounds || bar.frame != lastPeriodicFrame ||
            bar.transform != lastPeriodicTransform ||
            bar.isHidden != lastPeriodicHidden || bar.alpha != lastPeriodicAlpha ||
-           bar.isCustomizing != lastPeriodicCustomizing ||
+           ngBarIsCustomizing(bar) != lastPeriodicCustomizing ||
            bar.isUserInteractionEnabled != lastPeriodicUserInteraction { return true }
-        if bar.tintColor !== lastPeriodicTint || bar.unselectedItemTintColor !== lastPeriodicUnselectedTint { return true }
+        if bar.tintColor !== lastPeriodicTint || ngBarUnselectedTint(bar) !== lastPeriodicUnselectedTint { return true }
         if ngEffectiveIsDark(for: bar) != lastPeriodicDark { return true }
         if NGSystemTabQQThemeRevision() != lastPeriodicQQThemeRevision { return true }
         if glass.overrideUserInterfaceStyle != NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle) { return true }
         if glass.effectiveUserInterfaceLayoutDirection != bar.effectiveUserInterfaceLayoutDirection { return true }
-        if NGSystemTabIsDouyinBar(bar) {
-            if (NGSystemTabDouyinPlusButton(bar) != nil) != lastPeriodicDouyinPlus { return true }
+        let isDouyin = NGSystemTabIsDouyinBar(bar)
+        let isCustom = NGSystemTabIsCustomBar(bar)
+        if isDouyin || isCustom {
+            let curPlus = isDouyin ? (NGSystemTabDouyinPlusButton(bar) != nil) : (NGSystemTabCustomPlusButton(bar) != nil)
+            if curPlus != lastPeriodicDouyinPlus { return true }
             guard let buttons = NGSystemTabControls(bar, 0), buttons.count == lastPeriodicDouyinSnapshot.count else { return true }
             let selIdx = NGSystemTabSelectedIndex(bar, buttons)
             let curSel = (selIdx >= 0 && selIdx < buttons.count) ? ObjectIdentifier(buttons[selIdx]) : nil
@@ -985,8 +1052,9 @@ private struct TabData: Equatable {
             if hasActiveAnimation(on: bar, upTo: win) { startPresentationTracking() }
             return false
         }
-        if bar.selectedItem.map(ObjectIdentifier.init) != lastPeriodicSelected { return true }
-        let items = bar.items ?? []
+        let tabBar = bar as? UITabBar
+        if tabBar?.selectedItem.map(ObjectIdentifier.init) != lastPeriodicSelected { return true }
+        let items = tabBar?.items ?? []
         if items.count != lastPeriodicItemSnapshot.count { return true }
         let qqControls = NGSystemTabIsQQHost() ? NGSystemTabControls(bar, items.count) : nil
         for (i, item) in items.enumerated() {
@@ -1004,7 +1072,7 @@ private struct TabData: Equatable {
         return false
     }
 
-    func attach(to bar: UITabBar, in parent: UIView, at frame: CGRect) {
+    func attach(to bar: UIView, in parent: UIView, at frame: CGRect) {
         guard canUpdate(), !isPresented else { return }
         generation &+= 1
         let mount = generation
@@ -1045,7 +1113,7 @@ private struct TabData: Equatable {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: fallback)
     }
 
-    func reveal(in bar: UITabBar) {
+    func reveal(in bar: UIView) {
         guard canUpdate(), !isPresented else { return }
         isPresented = true
         CATransaction.begin()
@@ -1061,12 +1129,18 @@ private struct TabData: Equatable {
             let eff = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
             let dark = eff == .dark || (eff == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
             NGSystemTabStyleDouyinGlass(glass, dark)
+        } else if NGSystemTabIsCustomBar(bar) {
+            NGSystemTabRegisterCustomBar(bar)
+            NGSystemTabEnsureCustomBarHooks(bar)
+            let eff = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
+            let dark = eff == .dark || (eff == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
+            NGSystemTabStyleCustomGlass(glass, bar, dark)
         }
         glass.isUserInteractionEnabled = true
         glass.accessibilityElementsHidden = false
     }
 
-    private func syncAppearance(from bar: UITabBar) {
+    private func syncAppearance(from bar: UIView) {
         guard canUpdate() else { return }
         // A transient mismatch of inherited traits is not a native override.
         let style = bar.overrideUserInterfaceStyle
@@ -1075,10 +1149,13 @@ private struct TabData: Equatable {
         if NGSystemTabIsDouyinBar(bar) {
             let dark = resolved == .dark || (resolved == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
             NGSystemTabStyleDouyinGlass(glass, dark)
+        } else if NGSystemTabIsCustomBar(bar) {
+            let dark = resolved == .dark || (resolved == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
+            NGSystemTabStyleCustomGlass(glass, bar, dark)
         }
     }
 
-    func preserveReplacement(_ bar: UITabBar) {
+    func preserveReplacement(_ bar: UIView) {
         guard canUpdate(), isPresented, (glass.superview != nil || bar.superview != nil) else { return }
         if isBackgrounded && UIApplication.shared.applicationState != .background {
             isBackgrounded = false
@@ -1103,7 +1180,7 @@ private struct TabData: Equatable {
                 interactive = false
             } else {
                 let barOpacity = CGFloat(bar.layer.presentation()?.opacity ?? bar.layer.opacity)
-                hidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || barOpacity <= 0.005
+                hidden = bar.isHidden || ngBarIsCustomizing(bar) || NGSystemTabSecondaryHidden(bar) || barOpacity <= 0.005
                 targetOpacity = barOpacity
                 interactive = !hidden && bar.isUserInteractionEnabled
             }
@@ -1116,7 +1193,7 @@ private struct TabData: Equatable {
             } else {
                 offscreen = false
             }
-            hidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
+            hidden = bar.isHidden || ngBarIsCustomizing(bar) || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
             targetFrame = info.target
             targetSearchFrame = searchPresentationTarget(for: bar)
             targetOpacity = info.opacity
@@ -1284,6 +1361,8 @@ private struct TabData: Equatable {
             NGSystemTabSyncSecondaryMask(bar, false)
             if NGSystemTabIsDouyinBar(bar) {
                 NGSystemTabRegisterDouyinBar(nil)
+            } else if NGSystemTabIsCustomBar(bar) {
+                NGSystemTabRegisterCustomBar(nil)
             }
             if bar.layer.mask === nativeMask {
                 CATransaction.begin()
@@ -1305,13 +1384,16 @@ private struct TabData: Equatable {
         isBackgrounded = false
     }
 
-    func apply(_ tabs: [TabData], index: Int, bar: UITabBar, frame: CGRect, searchIndex: Int?, searchFrame: CGRect?, hostParent: UIView, hasDouyinPlus: Bool = false) {
+    func apply(_ tabs: [TabData], index: Int, bar: UIView, frame: CGRect, searchIndex: Int?, searchFrame: CGRect?, hostParent: UIView, hasDouyinPlus: Bool = false) {
         guard canUpdate() else { return }
         lastStandaloneSearchSetting = I27TBStandaloneSearchEnabled()
         lastAdaptiveWidthSetting = I27TBAdaptiveWidthEnabled()
         let isDouyin = NGSystemTabIsDouyinBar(bar)
+        let isCustom = NGSystemTabIsCustomBar(bar)
         if isDouyin { NGSystemTabRegisterDouyinBar(bar) }
-        let targetHeight = isDouyin ? NGTabBarAdaptiveLayout.douyinBarHeight : NGTabBarAdaptiveLayout.barHeight
+        else if isCustom { NGSystemTabRegisterCustomBar(bar) }
+        let isSlim = isDouyin || (isCustom && NGSystemTabCustomBarIsSlim(bar))
+        let targetHeight = isSlim ? NGTabBarAdaptiveLayout.douyinBarHeight : NGTabBarAdaptiveLayout.barHeight
         if glass.barHeight != targetHeight { glass.barHeight = targetHeight }
         if glass.superview == nil || glass.superview === bar.superview {
             hostOffset = CGPoint(x: frame.minX - bar.frame.minX, y: frame.minY - bar.frame.minY)
@@ -1335,7 +1417,12 @@ private struct TabData: Equatable {
         let effectiveStyle = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
         let isDark = ngEffectiveIsDark(for: bar)
         let selectedControl: UIView? = {
-            guard NGSystemTabIsQQHost(), let controls = NGSystemTabControls(bar, bar.items?.count ?? 0),
+            if isCustom {
+                guard let controls = NGSystemTabControls(bar, 0), index >= 0, index < controls.count else { return nil }
+                return controls[index]
+            }
+            guard NGSystemTabIsQQHost(), let tabBar = bar as? UITabBar,
+                  let controls = NGSystemTabControls(bar, tabBar.items?.count ?? 0),
                   index >= 0, index < controls.count else { return nil }
             return controls[index]
         }()
@@ -1344,22 +1431,25 @@ private struct TabData: Equatable {
         if isDouyin {
             selectedTint = NGSystemTabDouyinTintColor(true, isDark)
             unselected = NGSystemTabDouyinTintColor(false, isDark)
+        } else if isCustom {
+            selectedTint = NGSystemTabPreferredSelectedTint(bar, effectiveStyle, selectedControl)
+            unselected = NGSystemTabPreferredUnselectedTint(bar, effectiveStyle) ?? TheseusTabBar.nativeUnselectedTint
         } else if ngIsWeChatHost {
             selectedTint = bar.traitCollection.userInterfaceStyle == .dark ? .white : .black
-            unselected = bar.unselectedItemTintColor ?? TheseusTabBar.nativeUnselectedTint
+            unselected = ngBarUnselectedTint(bar) ?? TheseusTabBar.nativeUnselectedTint
         } else if NGSystemTabIsQQHost() {
             selectedTint = NGSystemTabPreferredSelectedTint(bar, effectiveStyle, selectedControl)
             unselected = NGSystemTabPreferredUnselectedTint(bar, effectiveStyle) ?? TheseusTabBar.nativeUnselectedTint
         } else {
             selectedTint = bar.tintColor
-            unselected = bar.unselectedItemTintColor ?? TheseusTabBar.nativeUnselectedTint
+            unselected = ngBarUnselectedTint(bar) ?? TheseusTabBar.nativeUnselectedTint
         }
         if glass.selectedTintColor != selectedTint { glass.selectedTintColor = selectedTint }
         if glass.unselectedTintColor != unselected { glass.unselectedTintColor = unselected }
 
         let mainTabs: [TabData]
         let searchTab: TabData?
-        let douyinPlusActive = isDouyin && hasDouyinPlus && searchFrame != nil && !searchFrame!.isEmpty
+        let douyinPlusActive = (isDouyin || isCustom) && hasDouyinPlus && searchFrame != nil && !searchFrame!.isEmpty
         if douyinPlusActive, let sFrame = searchFrame {
             mainTabs = tabs
             searchTab = nil
@@ -1485,7 +1575,7 @@ private struct TabData: Equatable {
         }
     }
 
-    private func sampleScroll(in bar: UITabBar) -> [ObjectIdentifier: CGPoint] {
+    private func sampleScroll(in bar: UIView) -> [ObjectIdentifier: CGPoint] {
         guard let win = bar.window, let root = win.rootViewController?.viewIfLoaded else { return [:] }
         let box = glass.convert(glass.bounds, to: win).insetBy(dx: -20, dy: -60)
         var queue: [UIView] = [root]
@@ -1504,13 +1594,14 @@ private struct TabData: Equatable {
     private func activate(_ index: Int) -> Int? {
         guard canUpdate(), let bar = native, !activationPending, data.indices.contains(index) else { return nil }
         let isDouyin = NGSystemTabIsDouyinBar(bar)
+        let isCustom = NGSystemTabIsCustomBar(bar)
         let buttons: [UIView]
-        if isDouyin {
-            guard let dyButtons = NGSystemTabControls(bar, 0), dyButtons.indices.contains(index),
-                  ObjectIdentifier(dyButtons[index]) == data[index].identity else { return nil }
-            buttons = dyButtons
+        if isDouyin || isCustom {
+            guard let customButtons = NGSystemTabControls(bar, 0), customButtons.indices.contains(index),
+                  ObjectIdentifier(customButtons[index]) == data[index].identity else { return nil }
+            buttons = customButtons
         } else {
-            guard let items = bar.items, items.indices.contains(index),
+            guard let tabBar = bar as? UITabBar, let items = tabBar.items, items.indices.contains(index),
                   let sysButtons = NGSystemTabControls(bar, items.count), sysButtons.indices.contains(index),
                   ObjectIdentifier(items[index]) == data[index].identity,
                   items[index].isEnabled else { return nil }
@@ -1531,7 +1622,7 @@ private struct TabData: Equatable {
             DispatchQueue.main.async(execute: work)
         }
         guard NGSystemTabControlEnabled(buttons[index]) else { return nil }
-        let protectHost = (NGSystemTabIsQQHost() || ngIsWeChatHost || isDouyin) && glass.window != nil
+        let protectHost = (NGSystemTabIsQQHost() || ngIsWeChatHost || isDouyin || isCustom) && glass.window != nil
         inTabActivation = true
         if protectHost { glass.ngBeginReparenting() }
         defer {
@@ -1572,8 +1663,8 @@ private struct TabData: Equatable {
 }
 
 @MainActor @objc(NGSystemTabsBridge) final class SystemTabsBridge: NSObject {
-    private static let states = NSMapTable<UITabBar, SystemTabsState>.weakToStrongObjects()
-    private static let observed = NSHashTable<UITabBar>.weakObjects()
+    private static let states = NSMapTable<UIView, SystemTabsState>.weakToStrongObjects()
+    private static let observed = NSHashTable<UIView>.weakObjects()
     private static var refreshGeneration: UInt64 = 0
     private static let hostThemeNotifications: [Notification.Name] = NGSystemTabHostThemeNotificationNames().map { Notification.Name($0) }
     private static let lifecycle: [NSObjectProtocol] = {
@@ -1611,23 +1702,23 @@ private struct TabData: Equatable {
         }
     }()
 
-    @objc(wakePresentation:) static func wakePresentation(_ bar: UITabBar) {
+    @objc(wakePresentation:) static func wakePresentation(_ bar: UIView) {
         guard Thread.isMainThread, I27TBIsEnabled(), !NGSystemTabIsCapturing() else { return }
         states.object(forKey: bar)?.wakePresentation()
     }
 
-    @objc(wakeTransition:duration:) static func wakeTransition(_ bar: UITabBar, duration: Double) {
+    @objc(wakeTransition:duration:) static func wakeTransition(_ bar: UIView, duration: Double) {
         guard Thread.isMainThread, I27TBIsEnabled(), !NGSystemTabIsCapturing() else { return }
         states.object(forKey: bar)?.wakePresentation(forDuration: max(duration, 0))
     }
 
-    @objc(suspend:) static func suspend(_ bar: UITabBar) {
+    @objc(suspend:) static func suspend(_ bar: UIView) {
         guard Thread.isMainThread, I27TBIsEnabled() else { return }
         guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
         states.object(forKey: bar)?.suspend()
     }
 
-    @objc(detach:) static func detach(_ bar: UITabBar) {
+    @objc(detach:) static func detach(_ bar: UIView) {
         guard Thread.isMainThread else { return }
         guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
         let state = states.object(forKey: bar)
@@ -1702,6 +1793,15 @@ private struct TabData: Equatable {
                 queue.append((child, depth + 1))
             }
         }
+        if NGSystemTabIsCustomTargetHost() {
+            for win in windows {
+                guard generation == refreshGeneration, I27TBIsEnabled() else { return }
+                guard !NGSystemTabIsCapturing() else { I27TBDeferUntilCaptureEnds(); return }
+                if let customBar = NGSystemTabFindCustomBarInWindow(win) {
+                    update(customBar)
+                }
+            }
+        }
     }
 
     private static func standaloneSearchIndex(in tabs: [TabData]) -> Int? {
@@ -1710,20 +1810,22 @@ private struct TabData: Equatable {
         return tabs[last].isSearch ? last : nil
     }
 
-    private static func layoutFrames(for bar: UITabBar, in win: UIWindow, parent: UIView, mainCount: Int, hasSearch: Bool) -> (main: CGRect, search: CGRect?)? {
+    private static func layoutFrames(for bar: UIView, in win: UIWindow, parent: UIView, mainCount: Int, hasSearch: Bool) -> (main: CGRect, search: CGRect?)? {
         let isDouyin = NGSystemTabIsDouyinBar(bar)
-        let barHeight = isDouyin ? NGTabBarAdaptiveLayout.douyinBarHeight : NGTabBarAdaptiveLayout.barHeight
-        let gap = isDouyin ? NGTabBarAdaptiveLayout.douyinSearchGap : NGTabBarAdaptiveLayout.searchGap
-        let minBarHeight: CGFloat = isDouyin ? 36 : 40
+        let isCustom = NGSystemTabIsCustomBar(bar)
+        let isSlim = isDouyin || (isCustom && NGSystemTabCustomBarIsSlim(bar))
+        let barHeight = isSlim ? NGTabBarAdaptiveLayout.douyinBarHeight : NGTabBarAdaptiveLayout.barHeight
+        let gap = isSlim ? NGTabBarAdaptiveLayout.douyinSearchGap : NGTabBarAdaptiveLayout.searchGap
+        let minBarHeight: CGFloat = (isDouyin || isCustom) ? 36 : 40
         let box = bar.convert(bar.bounds, to: win)
         let visibleBottom = win.bounds.maxY
         guard win.traitCollection.userInterfaceIdiom == .phone,
               box.width.isFinite, box.height.isFinite, box.minX.isFinite, box.minY.isFinite,
-              box.width >= 260, box.width >= win.bounds.width * 0.90,
-              box.height >= minBarHeight, box.height <= 112,
-              box.intersects(win.bounds), abs(box.maxY - visibleBottom) <= 12 else { return nil }
+              box.width >= 260, box.width >= win.bounds.width * 0.88,
+              box.height >= minBarHeight, box.height <= 116,
+              box.intersects(win.bounds), abs(box.maxY - visibleBottom) <= 16 else { return nil }
         let y: CGFloat
-        if isDouyin {
+        if isSlim {
             if win.safeAreaInsets.bottom >= 20 {
                 y = min(box.maxY, visibleBottom) - win.safeAreaInsets.bottom + 4 - barHeight
             } else {
@@ -1754,7 +1856,7 @@ private struct TabData: Equatable {
         return (mainResult, searchResult)
     }
 
-    @objc(update:) static func update(_ bar: UITabBar) {
+    @objc(update:) static func update(_ bar: UIView) {
         guard Thread.isMainThread else { return }
         guard I27TBIsEnabled() else {
             if NGSystemTabIsCapturing() { I27TBDeferUntilCaptureEnds(); return }
@@ -1783,7 +1885,7 @@ private struct TabData: Equatable {
         // These conditions suppress updates, not the claimed replacement. Model
         // or presentation alpha during a tab transition never restores native UI.
         guard UIApplication.shared.applicationState != .background,
-              !bar.isHidden, !bar.isCustomizing,
+              !bar.isHidden, !ngBarIsCustomizing(bar),
               bar.isUserInteractionEnabled else { return }
         if let previous, previous.isPresented,
            !previous.data.isEmpty,
@@ -1793,6 +1895,7 @@ private struct TabData: Equatable {
         }
         guard previous?.isPresented == true || (!UIAccessibility.isVoiceOverRunning && !UIAccessibility.isReduceTransparencyEnabled) else { return }
         let isDouyin = NGSystemTabIsDouyinBar(bar)
+        let isCustom = NGSystemTabIsCustomBar(bar)
         let oldData = previous?.data ?? []
         let tabs: [TabData]
         var index: Int
@@ -1825,12 +1928,35 @@ private struct TabData: Equatable {
             hasDouyinPlus = NGSystemTabDouyinPlusButton(bar) != nil
             mainCount = tabs.count
             hasStandaloneCircle = hasDouyinPlus
-        } else {
-            guard let items = bar.items, let buttons = NGSystemTabControls(bar, items.count) else {
+        } else if isCustom {
+            NGSystemTabEnsureCustomBarHooks(bar)
+            guard let buttons = NGSystemTabControls(bar, 0), buttons.count >= 2 else {
                 NGSystemTabNote("native-buttons-update-deferred", bar); return
             }
             index = NGSystemTabSelectedIndex(bar, buttons)
-            if index < 0 || index >= items.count, let selected = bar.selectedItem,
+            if index < 0 || index >= buttons.count { index = 0 }
+            guard previous?.isPresented == true || Bundle.hasTabMetalResources else {
+                NGSystemTabNote("resources-unavailable", bar); return
+            }
+            tabs = buttons.indices.map { i in
+                let btn = buttons[i]
+                return TabData(customControl: btn, in: bar, index: i, count: buttons.count, selected: i == index,
+                               previous: oldData.first { $0.identity == ObjectIdentifier(btn) }
+                                   ?? (oldData.indices.contains(i) ? oldData[i] : nil))
+            }
+            guard tabs.allSatisfy({ $0.icon != nil || $0.selectedIcon != nil || $0.title != nil }) else {
+                NGSystemTabNote("tab-content-update-deferred", bar); return
+            }
+            searchIndex = nil
+            hasDouyinPlus = NGSystemTabCustomPlusButton(bar) != nil
+            mainCount = tabs.count
+            hasStandaloneCircle = hasDouyinPlus
+        } else {
+            guard let tabBar = bar as? UITabBar, let items = tabBar.items, let buttons = NGSystemTabControls(bar, items.count) else {
+                NGSystemTabNote("native-buttons-update-deferred", bar); return
+            }
+            index = NGSystemTabSelectedIndex(bar, buttons)
+            if index < 0 || index >= items.count, let selected = tabBar.selectedItem,
                let found = items.firstIndex(where: { $0 === selected }) {
                 index = found
             }
@@ -1883,31 +2009,31 @@ private struct TabData: Equatable {
         state.apply(tabs, index: index, bar: bar, frame: frames.main, searchIndex: searchIndex, searchFrame: frames.search, hostParent: hostParent, hasDouyinPlus: hasDouyinPlus)
     }
 
-    @objc(usesOverlay:) static func usesOverlay(_ bar: UITabBar) -> Bool {
+    @objc(usesOverlay:) static func usesOverlay(_ bar: UIView) -> Bool {
         guard Thread.isMainThread, I27TBIsEnabled(), !NGSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return false }
         return state.glass.superview != nil && bar.layer.mask === state.nativeMask
     }
 
-    @objc(hasPresentedOverlay:) static func hasPresentedOverlay(_ bar: UITabBar) -> Bool {
+    @objc(hasPresentedOverlay:) static func hasPresentedOverlay(_ bar: UIView) -> Bool {
         guard Thread.isMainThread, I27TBIsEnabled(), !NGSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return false }
         return true
     }
 
-    @objc(overlayViewForBar:) static func overlayViewForBar(_ bar: UITabBar) -> UIView? {
+    @objc(overlayViewForBar:) static func overlayViewForBar(_ bar: UIView) -> UIView? {
         guard Thread.isMainThread, I27TBIsEnabled(), !NGSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return nil }
         return state.glass
     }
 
-    @objc(overlayFrameInBar:) static func overlayFrameInBar(_ bar: UITabBar) -> CGRect {
+    @objc(overlayFrameInBar:) static func overlayFrameInBar(_ bar: UIView) -> CGRect {
         guard Thread.isMainThread, I27TBIsEnabled(), !NGSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return .zero }
         return state.barRelativeOverlayFrame(for: bar)
     }
 
-    @objc(overlayForHitTest:) static func overlayForHitTest(_ bar: UITabBar) -> UIView? {
+    @objc(overlayForHitTest:) static func overlayForHitTest(_ bar: UIView) -> UIView? {
         guard Thread.isMainThread, I27TBIsEnabled(), !NGSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return nil }
         guard bar.layer.mask === state.nativeMask else { return nil }
@@ -1920,19 +2046,19 @@ private struct TabData: Equatable {
         return state.glass
     }
 
-    @objc(searchOverlayViewForBar:) static func searchOverlayViewForBar(_ bar: UITabBar) -> UIView? {
+    @objc(searchOverlayViewForBar:) static func searchOverlayViewForBar(_ bar: UIView) -> UIView? {
         guard Thread.isMainThread, I27TBIsEnabled(), !NGSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return nil }
         return state.searchButton
     }
 
-    @objc(searchOverlayFrameInBar:) static func searchOverlayFrameInBar(_ bar: UITabBar) -> CGRect {
+    @objc(searchOverlayFrameInBar:) static func searchOverlayFrameInBar(_ bar: UIView) -> CGRect {
         guard Thread.isMainThread, I27TBIsEnabled(), !NGSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return .zero }
         return state.barRelativeSearchFrame(for: bar)
     }
 
-    @objc(searchOverlayForHitTest:) static func searchOverlayForHitTest(_ bar: UITabBar) -> UIView? {
+    @objc(searchOverlayForHitTest:) static func searchOverlayForHitTest(_ bar: UIView) -> UIView? {
         guard Thread.isMainThread, I27TBIsEnabled(), !NGSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return nil }
         guard bar.layer.mask === state.nativeMask else { return nil }

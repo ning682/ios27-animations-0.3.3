@@ -10,7 +10,7 @@
 
 // The generator namespaces this *interface*, not the standalone conflict string.
 @interface NGSystemTabsBridge : NSObject
-+ (void)update:(UITabBar *)bar;
++ (void)update:(UIView *)bar;
 + (void)detachAll;
 + (void)refreshVisible;
 @end

@@ -153,4 +153,28 @@ check(all(tok in bridge for tok in [
     "NGSystemTabHostThemeNotificationNames", "NGSystemTabPreferredSelectedTint",
     "NGSystemTabPreferredUnselectedTint",
 ]), "QQ dark/light mode sync, revision tracking, notification subscription, and tint calibration present in Bridge.swift")
+check(all(tok in host for tok in [
+    "NGCustomHostProfile", "NGSystemTabIsCustomTargetHost", "NGSystemTabIsCustomBar",
+    "NGSystemTabFindCustomBarInWindow", "NGSystemTabRegisterCustomBar",
+    "NGSystemTabEnsureCustomBarHooks", "NGSystemTabStyleCustomGlass",
+    "NGSystemTabAttachCustomGestures", "NGSystemTabCustomPlusButton",
+    "NGActivateCustomPlusButton", "NGSystemTabCustomBarIsSlim",
+    "NGSystemTabCustomBarWantsTextOnly", "NGSystemTabCustomIconForState",
+    "NGCustomTabControls", "NGCustomSelectedIndex", "NGCustomActivateControl",
+    "NGImageIsMulticolor", "NGCustomRenderGlyphLabel", "NGInstallCustomTargetHooks",
+    "com.netease.cloudmusic", "com.taobao.taobao4iphone", "com.360buy.jdmobile",
+    "com.meituan.imeituan", "com.xunmeng.pinduoduo", "com.tencent.live4iphone",
+    "com.phoenix.video", "com.soda.music", "com.atebits.Tweetie2",
+    "com.zhiliaoapp.musically", "com.tongcheng.iphone", "CtClient",
+    "_TtC11XNavigation10TabBarView", "T1TabBarViewController",
+]), "12-app unified custom tabbar engine (all 12 bundle IDs, XNavigation/T1 classes, multicolor/glyph icons, 6-tier activation, dynamic subclass hooks) present in Host.m")
+check(all(tok in bridge for tok in [
+    "NGSystemTabIsCustomTargetHost", "NGSystemTabIsCustomBar",
+    "NGSystemTabFindCustomBarInWindow", "NGSystemTabRegisterCustomBar",
+    "NGSystemTabEnsureCustomBarHooks", "NGSystemTabStyleCustomGlass",
+    "NGSystemTabAttachCustomGestures", "NGSystemTabCustomPlusButton",
+    "NGActivateCustomPlusButton", "NGSystemTabCustomBarIsSlim",
+    "NGSystemTabCustomBarWantsTextOnly", "NGSystemTabCustomIconForState",
+    "init(customControl",
+]), "12-app unified custom UIView tabbar bridge support present in Bridge.swift")
 print("\n%d source checks passed. No linking/build/injection/runtime execution performed." % checks)

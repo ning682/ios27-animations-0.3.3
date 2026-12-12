@@ -1,5 +1,11 @@
 # История изменений
 
+## 0.3.47 — 液态底栏统一适配 12 款第三方 App（自定义 UIView / UITabBar 通用引擎）
+
+- **新增 12 款 App 统一自定义底栏引擎（`NGCustomHostProfile` / `NGSystemTabFindCustomBarInWindow` / `NGCustomTabControls` / `NGSystemTabEnsureCustomBarHooks`）**：定向覆盖网易云音乐（`com.netease.cloudmusic`）、淘宝（`com.taobao.taobao4iphone`）、京东（`com.360buy.jdmobile`）、美团（`com.meituan.imeituan`）、拼多多（`com.xunmeng.pinduoduo`）、腾讯视频（`com.tencent.live4iphone`）、红果短剧（`com.phoenix.video`）、汽水音乐（`com.soda.music`）、X（`com.atebits.Tweetie2`，支持 `XNavigation.TabBarView` 与 `T1TabBarViewController` 最多 6 栏纯图标 54pt 轻薄胶囊）、TikTok（`com.zhiliaoapp.musically`，扩展英文 `Create`/`Post`/`Camera`/`Home`/`Friends` 识别与独立 `+` 圆钮）、同程旅行（`com.tongcheng.iphone`）与中国电信（`CtClient`）；严格隔离于这 12 款进程，对系统应用、微信、QQ 与抖音既有路径零改动。
+- **支持纯 `UIView` 自定义底栏与四重防误判门禁**：将 `NGSystemTabsBridge`、`SystemTabsState`、图层 Mask 守护、快照/Portal 拦截与模态安全 `UIWindow -hitTest:withEvent:` 泛化至 `UIView`；通过类名白/黑名单（严格排除商品加购/结算栏、评论输入栏、迷你播放器、滑块与二级页 pushed VC）、底部几何与等宽比例校验（`maxW/minW <= 1.75`）、最深容器优先与首类锁定，仅对实际发现的具体底栏子类动态挂钩（绝不污染 `UIView.class`），并内置 0.35s–9s 自取消开屏广告引导扫描与父容器隐藏联动（二级页自动隐藏胶囊）。
+- **多形态图标/选态/切页/深浅色统一还原**：支持 `UIImageView`/`UIButton`/`CALayer.contents`/Lottie/PAG/GIF 与图标字体 `UILabel`（`omni.ttf`/`RooIconFont`/`iconfont.ttf`）提取，并经 `NGImageIsMulticolor` 自动保留彩色品牌原色图标与单色模板着染；4 级选中检测（`selectedIndex` -> `isSelected`/`status==2`/`UIAccessibilityTraitSelected`/`highlighted` -> 1-of-N 颜色离群 -> 末次激活缓存）、6 级安全切页激活链（`UIControl` -> 内层控件 -> `UITapGestureRecognizer` `_targets` -> `UICollectionView` -> 宿主控制器 -> 底栏选择器）以及深色页清透玻璃自动切换。
+
 ## 0.3.46 — 抖音液态底栏升级为清透玻璃档（去系统灰雾滤镜）
 
 - **主胶囊与独立拍摄 `+` 圆钮同步升级为清透玻璃（`NGDouyinPurifyClearBackdrop` / `NGSystemTabStyleDouyinGlass` / `NGSystemTabSearchButton`）**：在抖音深色视频流页自动剔除 `UIBlurEffectStyleSystemUltraThinMaterialDark` 底层 `CABackdropLayer` 附带的灰雾压暗滤镜（`luminanceCurveMap` / `colorMatrix` / `colorBrightness` / `vibrantDark` 等）及额外灰底着色子视图，仅保留柔和 `gaussianBlur`（半径柔和收敛至 `12.0`）与自然 `colorSaturate`（`<=1.30`）；将压底透明度从 `white:0.06 alpha:0.14` 降至 `white:0.0 alpha:0.04`，选中胶囊同步轻量化为 `white:1.0 alpha:0.12`，让背后视频色彩自然透出且保持图标文字清晰；切换至消息/我的等浅色页时自动完整还原系统浅色磨砂玻璃。

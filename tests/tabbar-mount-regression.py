@@ -78,10 +78,15 @@ S = _patch_standin(
 )
 S = _patch_standin(
     S,
+    '    weak var ngExcludedBar: UITabBar?',
+    '    weak var ngExcludedBar: UIView?',
+)
+S = _patch_standin(
+    S,
     '''func NGSystemTabBarIconForTab(_ bar: UITabBar, _ control: UIView, _ index: Int, _ count: Int) -> UIImage? {
     NGSystemTabButtonImage(control)
 }''',
-    '''func NGSystemTabBarIconForTab(_ bar: UITabBar, _ control: UIView, _ index: Int, _ count: Int) -> UIImage? {
+    '''func NGSystemTabBarIconForTab(_ bar: UIView, _ control: UIView, _ index: Int, _ count: Int) -> UIImage? {
     if let img = NGSystemTabButtonImage(control), NGSystemTabImageIsVisible(img) { return img }
     return testBarColumnIcons[index]
 }''',
@@ -89,23 +94,87 @@ S = _patch_standin(
 S = _patch_standin(
     S,
     'func NGSystemTabControls(_ bar: UITabBar, _ count: Int) -> [UIView]? { bar.controls }',
-    'func NGSystemTabControls(_ bar: UITabBar, _ count: Int) -> [UIView]? {\n    guard let controls = bar.controls else { return nil }\n    if testDouyinBar { return controls.count >= 2 ? controls : nil }\n    guard controls.count == count else { return nil }; return controls\n}',
+    '''func NGSystemTabControls(_ bar: UIView, _ count: Int) -> [UIView]? {
+    if testCustomTargetHost, let customBar = testCustomBarView, bar === customBar {
+        return testCustomControls.count >= 2 ? testCustomControls : nil
+    }
+    guard let tabBar = bar as? UITabBar, let controls = tabBar.controls else { return nil }
+    if testDouyinBar { return controls.count >= 2 ? controls : nil }
+    guard controls.count == count else { return nil }; return controls
+}''',
 )
 S = _patch_standin(
     S,
-    '''    if nativeAllowsSelection, let items = bar.items, index < items.count {
+    '''func NGSystemTabBarIconForState(_ bar: UITabBar, _ control: UIView, _ index: Int, _ count: Int, _ selected: Bool) -> UIImage? {
+    NGSystemTabBarIconForTab(bar, control, index, count)
+}
+func NGSystemTabBadgeValue(_ bar: UITabBar, _ control: UIView, _ index: Int) -> String? {
+    guard let items = bar.items, index >= 0, index < items.count else { return nil }
+    return items[index].badgeValue
+}
+func NGSystemTabSecondaryHostView(_ bar: UITabBar) -> UIView? { qqSecondaryHost }
+func NGSystemTabPreferredHostView(_ bar: UITabBar) -> UIView? { qqPreferredHost }
+func NGSystemTabTransitionState(_ bar: UITabBar) -> Int { qqTransitionState }
+func NGSystemTabSecondaryHidden(_ bar: UITabBar) -> Bool { qqSecondaryHidden }
+func NGSystemTabEffectiveStyle(_ bar: UITabBar, _ baseStyle: Style) -> Style { qqEffectiveStyleOverride ?? baseStyle }
+func NGSystemTabSyncSecondaryMask(_ bar: UITabBar, _ presented: Bool) { qqSecondaryMaskActive = presented && qqSecondaryHost != nil }
+func NGSystemTabControlSelected(_ control: UIView) -> Bool { (control as? UIControl)?.isSelected ?? false }
+func NGSystemTabControlEnabled(_ control: UIView) -> Bool { (control as? UIControl)?.isEnabled ?? true }
+func NGSystemTabSelectedIndex(_ bar: UITabBar, _ controls: [UIView]) -> Int {
+    if let selected = bar.selectedItem, let items = bar.items,
+       let index = items.firstIndex(where: { $0 === selected }), index < controls.count { return index }
+    for (index, control) in controls.enumerated() where NGSystemTabControlSelected(control) { return index }
+    return -1
+}
+var nativeActivations = 0
+var nativeAllowsSelection = true
+func NGActivateSystemTabControl(_ bar: UITabBar, _ control: UIView, _ index: Int) -> Bool {
+    nativeActivations += 1
+    if nativeAllowsSelection, let items = bar.items, index < items.count {
         bar.selectedItem = items[index]
         SystemTabsBridge.update(bar) // Synchronous native layout must not re-enter selection.
-    }''',
-    '''    if nativeAllowsSelection {
-        if testDouyinBar, let controls = bar.controls, index < controls.count {
+    }
+    return true
+}''',
+    '''func NGSystemTabBarIconForState(_ bar: UIView, _ control: UIView, _ index: Int, _ count: Int, _ selected: Bool) -> UIImage? {
+    NGSystemTabBarIconForTab(bar, control, index, count)
+}
+func NGSystemTabBadgeValue(_ bar: UIView, _ control: UIView, _ index: Int) -> String? {
+    guard let tabBar = bar as? UITabBar, let items = tabBar.items, index >= 0, index < items.count else { return nil }
+    return items[index].badgeValue
+}
+func NGSystemTabSecondaryHostView(_ bar: UIView) -> UIView? { qqSecondaryHost }
+func NGSystemTabPreferredHostView(_ bar: UIView) -> UIView? { qqPreferredHost }
+func NGSystemTabTransitionState(_ bar: UIView) -> Int { qqTransitionState }
+func NGSystemTabSecondaryHidden(_ bar: UIView) -> Bool { qqSecondaryHidden }
+func NGSystemTabEffectiveStyle(_ bar: UIView, _ baseStyle: Style) -> Style { qqEffectiveStyleOverride ?? baseStyle }
+func NGSystemTabSyncSecondaryMask(_ bar: UIView, _ presented: Bool) { qqSecondaryMaskActive = presented && qqSecondaryHost != nil }
+func NGSystemTabControlSelected(_ control: UIView) -> Bool { (control as? UIControl)?.isSelected ?? false }
+func NGSystemTabControlEnabled(_ control: UIView) -> Bool { (control as? UIControl)?.isEnabled ?? true }
+func NGSystemTabSelectedIndex(_ bar: UIView, _ controls: [UIView]) -> Int {
+    if let tabBar = bar as? UITabBar, let selected = tabBar.selectedItem, let items = tabBar.items,
+       let index = items.firstIndex(where: { $0 === selected }), index < controls.count { return index }
+    for (index, control) in controls.enumerated() where NGSystemTabControlSelected(control) { return index }
+    return -1
+}
+var nativeActivations = 0
+var nativeAllowsSelection = true
+func NGActivateSystemTabControl(_ bar: UIView, _ control: UIView, _ index: Int) -> Bool {
+    nativeActivations += 1
+    if nativeAllowsSelection {
+        if testCustomTargetHost, let customBar = testCustomBarView, bar === customBar, index < testCustomControls.count {
+            for (i, c) in testCustomControls.enumerated() { c.isSelected = (i == index) }
+            SystemTabsBridge.update(bar)
+        } else if testDouyinBar, let tabBar = bar as? UITabBar, let controls = tabBar.controls, index < controls.count {
             for (i, c) in controls.enumerated() { c.isSelected = (i == index) }
             SystemTabsBridge.update(bar)
-        } else if let items = bar.items, index < items.count {
-            bar.selectedItem = items[index]
+        } else if let tabBar = bar as? UITabBar, let items = tabBar.items, index < items.count {
+            tabBar.selectedItem = items[index]
             SystemTabsBridge.update(bar) // Synchronous native layout must not re-enter selection.
         }
-    }''',
+    }
+    return true
+}''',
 )
 S = _patch_standin(
     S,
@@ -122,6 +191,17 @@ var testDouyinBar = false
 var testDouyinPlusView: UIView? = nil
 var testDouyinPlusActivations = 0
 var testDouyinSameTabAttached = 0
+var testCustomTargetHost = false
+var testCustomBarView: UIView? = nil
+var testCustomControls: [UIControl] = []
+var testCustomPlusView: UIView? = nil
+var testCustomPlusActivations = 0
+var testCustomSlim = false
+var testCustomTextOnly = false
+var testCustomHooksEnsured = 0
+var testCustomGesturesAttached = 0
+var testCustomGlassDark: Bool? = nil
+var testCustomRegisteredBar: UIView? = nil
 var testDeferred = 0
 var testNotes: [String] = []
 var testWatchedBarLayers: [ObjectIdentifier: CALayer] = [:]
@@ -138,27 +218,48 @@ func I27TBStandaloneSearchEnabled() -> Bool { testEnabled && testStandaloneSearc
 func I27TBAdaptiveWidthEnabled() -> Bool { testEnabled && testAdaptiveWidth }
 func I27TBDeferUntilCaptureEnds() { testDeferred += 1 }
 func NGSystemTabIsDouyinHost() -> Bool { testDouyinHost }
-func NGSystemTabIsDouyinBar(_ bar: UITabBar) -> Bool { testDouyinHost && testDouyinBar }
-func NGSystemTabDouyinPlusButton(_ bar: UITabBar) -> UIView? { (testDouyinHost && testDouyinBar) ? testDouyinPlusView : nil }
-func NGActivateDouyinPlusButton(_ bar: UITabBar) -> Bool {
+func NGSystemTabIsDouyinBar(_ bar: UIView) -> Bool { testDouyinHost && testDouyinBar }
+func NGSystemTabDouyinPlusButton(_ bar: UIView) -> UIView? { (testDouyinHost && testDouyinBar) ? testDouyinPlusView : nil }
+func NGActivateDouyinPlusButton(_ bar: UIView) -> Bool {
     guard testDouyinHost, testDouyinBar, testDouyinPlusView != nil else { return false }
     testDouyinPlusActivations += 1
     return true
 }
-func NGSystemTabDouyinTextIcon(_ bar: UITabBar, _ title: String?) -> UIImage? {
+func NGSystemTabDouyinTextIcon(_ bar: UIView, _ title: String?) -> UIImage? {
     guard let title, !title.isEmpty else { return nil }
     return UIImage()
 }
-func NGSystemTabDouyinPlusIcon(_ bar: UITabBar) -> UIImage? { UIImage() }
+func NGSystemTabDouyinPlusIcon(_ bar: UIView) -> UIImage? { UIImage() }
 func NGSystemTabDouyinTintColor(_ selected: Bool, _ dark: Bool) -> UIColor {
     if dark { return selected ? .white : .clear }
     return selected ? .black : .clear
 }
-func NGSystemTabAttachDouyinSameTabTap(_ glass: UIView, _ bar: UITabBar, _ selectedIndexProvider: @escaping () -> Int, _ isDraggingProvider: @escaping () -> Bool) {
+func NGSystemTabAttachDouyinSameTabTap(_ glass: UIView, _ bar: UIView, _ selectedIndexProvider: @escaping () -> Int, _ isDraggingProvider: @escaping () -> Bool) {
     testDouyinSameTabAttached += 1
 }
+func NGSystemTabIsCustomTargetHost() -> Bool { testCustomTargetHost }
+func NGSystemTabIsCustomBar(_ bar: UIView) -> Bool { testCustomTargetHost && testCustomBarView === bar }
+func NGSystemTabFindCustomBarInWindow(_ window: UIWindow) -> UIView? {
+    guard testCustomTargetHost, let b = testCustomBarView, b.window === window else { return nil }
+    return b
+}
+func NGSystemTabRegisterCustomBar(_ bar: UIView?) { testCustomRegisteredBar = bar }
+func NGSystemTabEnsureCustomBarHooks(_ bar: UIView) { testCustomHooksEnsured += 1 }
+func NGSystemTabStyleCustomGlass(_ glass: UIView, _ bar: UIView, _ dark: Bool) { testCustomGlassDark = dark }
+func NGSystemTabAttachCustomGestures(_ glass: UIView, _ bar: UIView) { testCustomGesturesAttached += 1 }
+func NGSystemTabCustomPlusButton(_ bar: UIView) -> UIView? { (testCustomTargetHost && testCustomBarView === bar) ? testCustomPlusView : nil }
+func NGActivateCustomPlusButton(_ bar: UIView) -> Bool {
+    guard testCustomTargetHost, testCustomBarView === bar, testCustomPlusView != nil else { return false }
+    testCustomPlusActivations += 1
+    return true
+}
+func NGSystemTabCustomBarIsSlim(_ bar: UIView) -> Bool { testCustomTargetHost && testCustomBarView === bar && testCustomSlim }
+func NGSystemTabCustomBarWantsTextOnly(_ bar: UIView) -> Bool { testCustomTargetHost && testCustomBarView === bar && testCustomTextOnly }
+func NGSystemTabCustomIconForState(_ bar: UIView, _ control: UIView, _ index: Int, _ count: Int, _ selected: Bool) -> UIImage? {
+    NGSystemTabButtonImage(control)
+}
 var testDouyinGlassDark: Bool? = nil
-var testDouyinRegisteredBar: UITabBar? = nil
+var testDouyinRegisteredBar: UIView? = nil
 var testQQThemeRevision: UInt = 0
 var testQQHostThemeNotificationNames: [String] = []
 var testQQSelectedTintOverride: UIColor? = nil
@@ -166,18 +267,19 @@ var testQQUnselectedTintOverride: UIColor? = nil
 func NGSystemTabQQThemeRevision() -> UInt { testQQThemeRevision }
 func NGSystemTabBumpQQThemeRevision() { testQQThemeRevision &+= 1 }
 func NGSystemTabHostThemeNotificationNames() -> [String] { testQQHostThemeNotificationNames }
-func NGSystemTabPreferredSelectedTint(_ bar: UITabBar, _ effectiveStyle: Style, _ selectedControl: UIView?) -> UIColor {
+func NGSystemTabPreferredSelectedTint(_ bar: UIView, _ effectiveStyle: Style, _ selectedControl: UIView?) -> UIColor {
     testQQSelectedTintOverride ?? bar.tintColor
 }
-func NGSystemTabPreferredUnselectedTint(_ bar: UITabBar, _ effectiveStyle: Style) -> UIColor? {
+func NGSystemTabPreferredUnselectedTint(_ bar: UIView, _ effectiveStyle: Style) -> UIColor? {
     if let override = testQQUnselectedTintOverride { return override }
-    if qqHostMode && effectiveStyle == .dark && bar.unselectedItemTintColor === UIColor.black { return nil }
-    return bar.unselectedItemTintColor
+    let unsel = (bar as? UITabBar)?.unselectedItemTintColor
+    if qqHostMode && effectiveStyle == .dark && unsel === UIColor.black { return nil }
+    return unsel
 }
 func NGSystemTabStyleDouyinGlass(_ glass: UIView, _ dark: Bool) {
     testDouyinGlassDark = dark
 }
-func NGSystemTabRegisterDouyinBar(_ bar: UITabBar?) {
+func NGSystemTabRegisterDouyinBar(_ bar: UIView?) {
     testDouyinRegisteredBar = bar
 }
 func NGSystemTabItemIsSearch(_ item: UITabBarItem, _ control: UIView, _ title: String?) -> Bool {
@@ -204,10 +306,10 @@ func NGSystemTabTeardownSearchButton(_ button: UIView) {
     button.isUserInteractionEnabled = false
     button.removeFromSuperview()
 }
-func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) { testNotes.append(reason) }
+func NGSystemTabNote(_ reason: String, _ bar: UIView?) { testNotes.append(reason) }
 func NGSystemTabIsCapturing() -> Bool { testCapturing }
-func NGSystemTabWatchBarLayer(_ bar: UITabBar, _ mask: CALayer) { testWatchedBarLayers[ObjectIdentifier(bar.layer)] = mask }
-func NGSystemTabUnwatchBarLayer(_ bar: UITabBar) { testWatchedBarLayers.removeValue(forKey: ObjectIdentifier(bar.layer)) }''',
+func NGSystemTabWatchBarLayer(_ bar: UIView, _ mask: CALayer) { testWatchedBarLayers[ObjectIdentifier(bar.layer)] = mask }
+func NGSystemTabUnwatchBarLayer(_ bar: UIView) { testWatchedBarLayers.removeValue(forKey: ObjectIdentifier(bar.layer)) }''',
 )
 B = B.replace('import UIKit', '').replace('import QuartzCore', '')
 B = re.sub(r'@objc(?:\([^)]*\))?\s*', '', B).replace('@MainActor ', '')

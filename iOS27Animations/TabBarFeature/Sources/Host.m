@@ -14,19 +14,20 @@
 // The implementation lives in Swift; this narrow ObjC interface avoids importing a
 // generated Swift header into the bridging header's own module.
 @interface NGSystemTabsBridge : NSObject
-+ (void)update:(UITabBar *)bar;
-+ (void)detach:(UITabBar *)bar;
-+ (void)suspend:(UITabBar *)bar;
-+ (void)wakePresentation:(UITabBar *)bar;
-+ (void)wakeTransition:(UITabBar *)bar duration:(double)duration;
-+ (BOOL)usesOverlay:(UITabBar *)bar;
-+ (BOOL)hasPresentedOverlay:(UITabBar *)bar;
-+ (UIView * _Nullable)overlayViewForBar:(UITabBar *)bar;
-+ (CGRect)overlayFrameInBar:(UITabBar *)bar;
-+ (UIView * _Nullable)overlayForHitTest:(UITabBar *)bar;
-+ (UIView * _Nullable)searchOverlayViewForBar:(UITabBar *)bar;
-+ (CGRect)searchOverlayFrameInBar:(UITabBar *)bar;
-+ (UIView * _Nullable)searchOverlayForHitTest:(UITabBar *)bar;
++ (void)update:(UIView *)bar;
++ (void)detach:(UIView *)bar;
++ (void)suspend:(UIView *)bar;
++ (void)refreshVisible;
++ (void)wakePresentation:(UIView *)bar;
++ (void)wakeTransition:(UIView *)bar duration:(double)duration;
++ (BOOL)usesOverlay:(UIView *)bar;
++ (BOOL)hasPresentedOverlay:(UIView *)bar;
++ (UIView * _Nullable)overlayViewForBar:(UIView *)bar;
++ (CGRect)overlayFrameInBar:(UIView *)bar;
++ (UIView * _Nullable)overlayForHitTest:(UIView *)bar;
++ (UIView * _Nullable)searchOverlayViewForBar:(UIView *)bar;
++ (CGRect)searchOverlayFrameInBar:(UIView *)bar;
++ (UIView * _Nullable)searchOverlayForHitTest:(UIView *)bar;
 @end
 
 // Keep declarations before every static function (including upstream helpers).
@@ -35,7 +36,7 @@ static BOOL NGImageLooksLikeSearch(UIImage *image);
 static CGFloat NGSearchRimCoverage(CGFloat distance, CGFloat normalX, CGFloat normalY);
 static CGFloat NGSearchGlowSample(const CGFloat *values, NSUInteger count, CGFloat depth);
 static NSArray *NGSearchCircleEdgeImages(CGSize size, CGFloat scale, BOOL isDark);
-static void NGRenderSearchOverlaySubtree(UITabBar *bar, UIView *wrap, CGRect rect, BOOL afterUpdates);
+static void NGRenderSearchOverlaySubtree(UIView *bar, UIView *wrap, CGRect rect, BOOL afterUpdates);
 static UIView *NGHit(UITabBar *bar, SEL cmd, CGPoint pt, UIEvent *event);
 static BOOL NGInstallHit(Class cls);
 static UIControlEvents NGActivationEvent(UIControl *control);
@@ -44,22 +45,22 @@ static BOOL NGTabClassNameIgnored(const char *cname);
 static UIImage *NGTabImageFromLayer(CALayer *layer, CGFloat scale);
 static UIImage *NGTabSnapshotIconView(UIView *view, CGFloat scale);
 static UIImage *NGTabExtractImageFromSubtree(UIView *root, CGFloat maxSlotWidth, CGFloat scale, BOOL allowSnapshot);
-static NSArray<UIView *> *NGValidatedControls(UITabBar *bar, NSMutableArray<UIView *> *controls, NSUInteger count);
-static BOOL NGIsBaseBar(UITabBar *bar);
+static NSArray<UIView *> *NGValidatedControls(UIView *bar, NSMutableArray<UIView *> *controls, NSUInteger count);
+static BOOL NGIsBaseBar(UIView *bar);
 static NSInteger NGFindWatchedLayerIndex(CALayer *layer);
 static BOOL NGIsWatchedLayerPtrFast(void *ptr);
 static void NGRemoveWatchedSlot(NSUInteger idx);
 static void NGRemovePortalSlot(NSUInteger idx);
 static void NGTrackPortalOverlay(CALayer *portalLayer);
 static BOOL NGHasTrackedPortalOverlay(CALayer *portalLayer);
-static UITabBar *NGFindWatchedBarForLayer(CALayer *layer, BOOL *outIsExact);
-static UITabBar *NGFindWatchedBarForView(UIView *view, BOOL *outIsExact);
+static UIView *NGFindWatchedBarForLayer(CALayer *layer, BOOL *outIsExact);
+static UIView *NGFindWatchedBarForView(UIView *view, BOOL *outIsExact);
 static void NGRenderOverlayInContextUnlocked(UIView *overlay, CGRect frameInBar, CGContextRef ctx);
 static void NGRenderOverlayInContext(UIView *overlay, CGRect frameInBar, CGContextRef ctx);
 static UIImage *NGRenderOverlayImage(UIView *overlay, CGRect frameInBar, CGFloat pad, CGFloat scale);
-static UIView *NGMakeOverlaySnapshotView(UITabBar *bar, CGRect rect, BOOL afterUpdates);
+static UIView *NGMakeOverlaySnapshotView(UIView *bar, CGRect rect, BOOL afterUpdates);
 static void NGClearPortalOverlay(CALayer *portalLayer);
-static void NGApplyPortalOverlay(CALayer *portalLayer, UITabBar *bar);
+static void NGApplyPortalOverlay(CALayer *portalLayer, UIView *bar);
 static void NGPortalSetSourceLayer(CALayer *portalLayer, SEL cmd, CALayer *sourceLayer);
 static void NGPortalViewSetSourceView(UIView *portalView, SEL cmd, UIView *sourceView);
 static id NGPortalViewInitWithSourceView(UIView *portalView, SEL cmd, UIView *sourceView);
@@ -75,7 +76,7 @@ static void NGRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx);
 static IMP NGFindSubclassOrigIMP(Class cls, SEL sel, IMP fallback);
 static void NGEnsureSubclassSnapshotHooks(Class cls);
 static void NGLayout(UITabBar *bar, SEL cmd);
-static void NGWakeBarForHost(UITabBar *bar, double qqDuration);
+static void NGWakeBarForHost(UIView *bar, double qqDuration);
 static void NGWindow(UITabBar *bar, SEL cmd);
 static void NGSelected(UITabBar *bar, SEL cmd, UITabBarItem *item);
 static void NGSuperview(UITabBar *bar, SEL cmd);
@@ -191,7 +192,7 @@ static BOOL NGInvokeTapGestureTargets(UIView *root);
 static BOOL NGDouyinActivateControl(UITabBar *bar, UIView *control, NSInteger index);
 static void NGDouyinAttachTouchShield(UIView *view);
 static void NGDouyinWrapGlassGestures(UIView *glass);
-static BOOL NGDouyinViewIsAboveBar(UIView *candidate, UITabBar *bar, UIView *overlay, UIView *searchOverlay);
+static BOOL NGDouyinViewIsAboveBar(UIView *candidate, UIView *bar, UIView *overlay, UIView *searchOverlay);
 static UIView *NGDouyinWindowHit(UIWindow *window, SEL cmd, CGPoint pt, UIEvent *event);
 static void NGDouyinLogTreeOnce(UITabBar *bar, NSArray<UIView *> *controls, UIView *plus);
 static void NGDouyinScheduleBarUpdate(UITabBar *bar);
@@ -201,6 +202,49 @@ static void NGDouyinBarSetHidden(UITabBar *bar, SEL cmd, BOOL hidden);
 static void NGDouyinButtonSetStatus(UIView *button, SEL cmd, NSInteger status);
 static void NGDouyinBadgeLayout(UIView *badgeContainer, SEL cmd);
 static void NGInstallDouyinHooks(void);
+static NSInteger NGCustomHostProfile(void);
+static BOOL NGCustomClassNameBlacklisted(const char *cname);
+static BOOL NGCustomClassNameLooksLikeTabBar(const char *cname);
+static BOOL NGCustomClassNameLooksLikeTabSlot(const char *cname);
+static BOOL NGCustomViewHasDisqualifyingDescendant(UIView *view);
+static BOOL NGCustomViewIsInPushedDetailController(UIView *view);
+static BOOL NGCustomViewHasBarGeometry(UIView *view, UIWindow *win);
+static BOOL NGCustomViewIsChrome(UIView *view);
+static BOOL NGCustomViewIsPlusCandidate(UIView *view);
+static BOOL NGCustomViewIsInteractiveSlot(UIView *view);
+static NSArray<UIView *> *NGCustomValidatedControls(UIView *bar, NSMutableArray<UIView *> *controls, NSUInteger maxCount);
+static NSArray<UIView *> *NGCustomTabControls(UIView *bar);
+static UIView *NGCustomControllerTabBarCandidate(UIViewController *rootVC);
+static void NGCustomLogOnce(UIView *bar, NSArray<UIView *> *controls, UIView *plus, BOOL dark);
+static BOOL NGImageIsMulticolor(UIImage *image);
+static UIImage *NGCustomRenderGlyphLabel(UILabel *label, CGFloat scale);
+static UIImage *NGCustomApplyImageRenderingMode(UIImage *image, BOOL forceTemplate);
+static NSString *NGCustomCleanA11yTitle(NSString *raw);
+static NSString *NGCustomButtonTitle(UIView *control, NSString *badgeValue);
+static NSString *NGCustomBadgeValue(UIView *control);
+static UILabel *NGCustomPrimaryTitleLabel(UIView *control, NSString *badgeValue);
+static BOOL NGCustomViewHasSelectedFlag(UIView *view);
+static NSInteger NGCustomSelectedIndex(UIView *bar, NSArray<UIView *> *controls);
+static NSInteger NGCustomBarVisualIsDark(UIView *bar, NSArray<UIView *> *controls);
+static UIUserInterfaceStyle NGCustomEffectiveStyle(UIView *bar, UIUserInterfaceStyle baseStyle);
+static UIColor *NGCustomPreferredSelectedTint(UIView *bar, UIUserInterfaceStyle effectiveStyle, UIView *selectedControl);
+static UIColor *NGCustomPreferredUnselectedTint(UIView *bar, UIUserInterfaceStyle effectiveStyle);
+static BOOL NGCustomActivateControl(UIView *bar, UIView *control, NSInteger index);
+static void NGCustomScheduleBarUpdate(UIView *bar);
+static IMP NGCustomFindOrigIMP(Class cls, SEL sel);
+static void NGCustomBarLayout(UIView *bar, SEL cmd);
+static void NGCustomBarDidMoveToWindow(UIView *bar, SEL cmd);
+static void NGCustomBarDidMoveToSuperview(UIView *bar, SEL cmd);
+static void NGCustomBarSetHidden(UIView *bar, SEL cmd, BOOL hidden);
+static void NGCustomBarSetAlpha(UIView *bar, SEL cmd, CGFloat alpha);
+static void NGCustomBarSetFrame(UIView *bar, SEL cmd, CGRect frame);
+static void NGCustomBarSetBounds(UIView *bar, SEL cmd, CGRect bounds);
+static void NGCustomBarSetCenter(UIView *bar, SEL cmd, CGPoint center);
+static void NGCustomBarSetTransform(UIView *bar, SEL cmd, CGAffineTransform transform);
+static void NGCustomBarTraitChanged(UIView *bar, SEL cmd, UITraitCollection *prev);
+static UIView *NGCustomBarHit(UIView *bar, SEL cmd, CGPoint pt, UIEvent *event);
+static void NGInstallManagedWindowHitHook(void);
+static void NGInstallCustomTargetHooks(void);
 static void NGInstallAll(void);
 
 typedef UIView *(*NGHitIMP)(UITabBar *, SEL, CGPoint, UIEvent *);
@@ -386,15 +430,22 @@ static BOOL NGDouyinViewIsPlusCandidate(UIView *view) {
     Class innerCls = NGDouyinPlusInnerButtonClass();
     if (innerCls && [view isKindOfClass:innerCls]) return YES;
     const char *cname = class_getName([view class]);
-    if (cname && strcasestr(cname, "tabbar") != NULL && strcasestr(cname, "plus") != NULL) {
+    if (cname && strcasestr(cname, "tabbar") != NULL &&
+        (strcasestr(cname, "plus") != NULL || strcasestr(cname, "create") != NULL ||
+         strcasestr(cname, "publish") != NULL || strcasestr(cname, "camera") != NULL)) {
         return YES;
     }
     if (![view isKindOfClass:UILabel.class] && ![view isKindOfClass:UIImageView.class]) {
         NSString *a11y = [view.accessibilityLabel stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (a11y.length > 0 && a11y.length <= 8) {
+        if (a11y.length > 0 && a11y.length <= 16) {
+            NSString *lower = a11y.lowercaseString;
             if ([a11y isEqualToString:@"拍摄"] || [a11y isEqualToString:@"发布"] ||
                 [a11y isEqualToString:@"创作"] || [a11y isEqualToString:@"加号"] ||
-                [a11y containsString:@"拍摄"] || [a11y containsString:@"发布"]) {
+                [a11y containsString:@"拍摄"] || [a11y containsString:@"发布"] ||
+                [lower isEqualToString:@"create"] || [lower isEqualToString:@"post"] ||
+                [lower isEqualToString:@"camera"] || [lower isEqualToString:@"publish"] ||
+                [lower isEqualToString:@"record"] || [lower isEqualToString:@"plus"] ||
+                [lower isEqualToString:@"upload"] || [lower isEqualToString:@"add"]) {
                 return YES;
             }
         }
@@ -427,14 +478,14 @@ static BOOL NGDouyinViewHasInteractiveAction(UIView *view) {
 
 static __weak UITabBar *NGDouyinActiveBar;
 
-void NGSystemTabRegisterDouyinBar(UITabBar * _Nullable bar) {
+void NGSystemTabRegisterDouyinBar(UIView * _Nullable bar) {
     if (!NSThread.isMainThread) return;
     if (!bar) {
         NGDouyinActiveBar = nil;
         return;
     }
-    if (NGSystemTabIsDouyinBar(bar)) {
-        NGDouyinActiveBar = bar;
+    if (NGSystemTabIsDouyinBar(bar) && [bar isKindOfClass:UITabBar.class]) {
+        NGDouyinActiveBar = (UITabBar *)bar;
     }
 }
 
@@ -447,10 +498,10 @@ BOOL NGSystemTabIsDouyinHost(void) {
     return isDouyin;
 }
 
-BOOL NGSystemTabIsDouyinBar(UITabBar *bar) {
+BOOL NGSystemTabIsDouyinBar(UIView *bar) {
     if (!NGSystemTabIsDouyinHost() || !bar) return NO;
     Class cls = NGDouyinTabBarClass();
-    return cls != nil && [bar isKindOfClass:cls];
+    return cls != nil && [bar isKindOfClass:cls] && [bar isKindOfClass:UITabBar.class];
 }
 
 static UITabBar *NGFindDouyinBarForView(UIView *view) {
@@ -559,8 +610,9 @@ static NSArray<UIView *> *NGDouyinTabControls(UITabBar *bar) {
     return validated;
 }
 
-UIView *NGSystemTabDouyinPlusButton(UITabBar *bar) {
-    if (!NGSystemTabIsDouyinBar(bar) || !bar.window) return nil;
+UIView *NGSystemTabDouyinPlusButton(UIView *barView) {
+    if (!NGSystemTabIsDouyinBar(barView) || !barView.window) return nil;
+    UITabBar *bar = (UITabBar *)barView;
     Class btnCls = NGDouyinGeneralButtonClass();
     Class sysBtnCls = NGTabBarButtonClass();
     // 1. Search inside AWENormalModeTabBar (skipping background/skin/blur chrome).
@@ -769,7 +821,10 @@ static UIUserInterfaceStyle NGDouyinEffectiveStyle(UITabBar *bar, UIUserInterfac
         }
         // 2. Fallback via accessibilityLabel (unaffected by DYYY title replacement).
         NSString *a11y = selected.accessibilityLabel;
-        if ([a11y isEqualToString:@"首页"] || [a11y containsString:@"朋友"]) {
+        if ([a11y isEqualToString:@"首页"] || [a11y containsString:@"朋友"] ||
+            [a11y caseInsensitiveCompare:@"Home"] == NSOrderedSame ||
+            [a11y caseInsensitiveCompare:@"Friends"] == NSOrderedSame ||
+            [a11y caseInsensitiveCompare:@"For You"] == NSOrderedSame) {
             return UIUserInterfaceStyleDark;
         }
     }
@@ -779,7 +834,7 @@ static UIUserInterfaceStyle NGDouyinEffectiveStyle(UITabBar *bar, UIUserInterfac
         : UIUserInterfaceStyleLight;
 }
 
-UIImage *NGSystemTabDouyinTextIcon(UITabBar *bar, NSString *title) {
+UIImage *NGSystemTabDouyinTextIcon(UIView *bar, NSString *title) {
     NSString *trimmed = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (trimmed.length == 0) return nil;
     CGFloat scale = bar.traitCollection.displayScale;
@@ -836,7 +891,7 @@ UIImage *NGSystemTabDouyinTextIcon(UITabBar *bar, NSString *title) {
     return templated;
 }
 
-UIImage *NGSystemTabDouyinPlusIcon(UITabBar *bar) {
+UIImage *NGSystemTabDouyinPlusIcon(UIView *bar) {
     UIImageSymbolConfiguration *cfg =
         [UIImageSymbolConfiguration configurationWithPointSize:19.0 weight:UIImageSymbolWeightSemibold];
     UIImage *sym = [UIImage systemImageNamed:@"plus" withConfiguration:cfg];
@@ -938,7 +993,7 @@ static void NGDouyinPurifyClearBackdrop(UIVisualEffectView *platter, BOOL clearD
 }
 
 void NGSystemTabStyleDouyinGlass(UIView *glass, BOOL dark) {
-    if (!glass || !NGSystemTabIsDouyinHost()) return;
+    if (!glass || (!NGSystemTabIsDouyinHost() && !NGSystemTabIsCustomTargetHost())) return;
     BOOL reduce = UIAccessibilityIsReduceTransparencyEnabled();
     NSNumber *targetMode = @(dark ? (reduce ? 3 : 2) : (reduce ? 1 : 0));
 
@@ -1160,8 +1215,9 @@ static BOOL NGDouyinActivateControl(UITabBar *bar, UIView *control, NSInteger in
     return NO;
 }
 
-BOOL NGActivateDouyinPlusButton(UITabBar *bar) {
-    if (!NSThread.isMainThread || NGSystemTabIsCapturing() || !NGSystemTabIsDouyinBar(bar)) return NO;
+BOOL NGActivateDouyinPlusButton(UIView *barView) {
+    if (!NSThread.isMainThread || NGSystemTabIsCapturing() || !NGSystemTabIsDouyinBar(barView)) return NO;
+    UITabBar *bar = (UITabBar *)barView;
     UIView *plus = NGSystemTabDouyinPlusButton(bar);
     if (!plus || !plus.window) return NO;
 
@@ -1277,7 +1333,7 @@ shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRec
 static char NGDouyinTouchShieldKey;
 
 static void NGDouyinAttachTouchShield(UIView *view) {
-    if (!view || !NGSystemTabIsDouyinHost()) return;
+    if (!view || (!NGSystemTabIsDouyinHost() && !NGSystemTabIsCustomTargetHost())) return;
     if (objc_getAssociatedObject(view, &NGDouyinTouchShieldKey) != nil) return;
     NGDouyinTouchShieldGesture *shield = [[NGDouyinTouchShieldGesture alloc] init];
     [view addGestureRecognizer:shield];
@@ -1354,7 +1410,7 @@ shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)otherGestureRecog
 static char NGDouyinGlassGestureProxiesKey;
 
 static void NGDouyinWrapGlassGestures(UIView *glass) {
-    if (!glass || !NGSystemTabIsDouyinHost()) return;
+    if (!glass || (!NGSystemTabIsDouyinHost() && !NGSystemTabIsCustomTargetHost())) return;
     if (objc_getAssociatedObject(glass, &NGDouyinGlassGestureProxiesKey) != nil) return;
     NSMutableArray<NGDouyinGlassGestureDelegate *> *proxies = [NSMutableArray array];
     for (UIGestureRecognizer *gr in glass.gestureRecognizers) {
@@ -1369,7 +1425,7 @@ static void NGDouyinWrapGlassGestures(UIView *glass) {
 }
 
 void NGSystemTabAttachDouyinSameTabTap(UIView *glass,
-                                       UITabBar *bar,
+                                       UIView *bar,
                                        NSInteger (^selectedIndexProvider)(void),
                                        BOOL (^isDraggingProvider)(void)) {
     (void)selectedIndexProvider;
@@ -1655,7 +1711,7 @@ static NSArray<UIView *> *NGQQTabControls(UITabBar *bar, NSInteger expectedCount
     return NGValidatedControls(bar, buttons, count);
 }
 
-void NGSystemTabNote(NSString *reason, UITabBar *bar) {
+void NGSystemTabNote(NSString *reason, UIView *bar) {
     static NSMutableDictionary<NSString *, NSNumber *> *counts;
     static dispatch_queue_t logQueue;
     static dispatch_once_t queueOnce;
@@ -1665,7 +1721,8 @@ void NGSystemTabNote(NSString *reason, UITabBar *bar) {
     NSInteger count = [counts[key] integerValue];
     if (count >= 8) return;
     counts[key] = @(count + 1);
-    NSString *line = [NSString stringWithFormat:@"%@ %@ bars=%lu selected=%@ view=%.0fx%.0f\n", [NSDate date], key, (unsigned long)bar.items.count, bar.selectedItem ? @"yes" : @"no", bar.bounds.size.width, bar.bounds.size.height];
+    UITabBar *tb = [bar isKindOfClass:UITabBar.class] ? (UITabBar *)bar : nil;
+    NSString *line = [NSString stringWithFormat:@"%@ %@ bars=%lu selected=%@ view=%.0fx%.0f\n", [NSDate date], key, (unsigned long)tb.items.count, tb.selectedItem ? @"yes" : @"no", bar.bounds.size.width, bar.bounds.size.height];
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/TheseusSystemTabs.log"];
     dispatch_once(&queueOnce, ^{
         dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
@@ -1683,7 +1740,7 @@ void NGSystemTabNote(NSString *reason, UITabBar *bar) {
     });
 }
 
-static NSArray<UIView *> *NGValidatedControls(UITabBar *bar, NSMutableArray<UIView *> *controls, NSUInteger count) {
+static NSArray<UIView *> *NGValidatedControls(UIView *bar, NSMutableArray<UIView *> *controls, NSUInteger count) {
     if (controls.count != count) return nil;
     [controls sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
         CGFloat ax = [a convertPoint:CGPointMake(CGRectGetMidX(a.bounds), CGRectGetMidY(a.bounds)) toView:bar].x;
@@ -1703,36 +1760,49 @@ static NSArray<UIView *> *NGValidatedControls(UITabBar *bar, NSMutableArray<UIVi
     return controls;
 }
 
-NSArray<UIView *> *NGSystemTabControls(UITabBar *bar, NSInteger expectedCount) {
-    if (NGSystemTabIsDouyinBar(bar)) return NGDouyinTabControls(bar);
-    if (expectedCount < 2 || expectedCount > 5 || !bar.window) return nil;
+NSArray<UIView *> *NGSystemTabControls(UIView *bar, NSInteger expectedCount) {
+    if (!bar || !bar.window) return nil;
+    if (NGSystemTabIsDouyinBar(bar)) return NGDouyinTabControls((UITabBar *)bar);
+    if (![bar isKindOfClass:UITabBar.class]) {
+        return NGSystemTabIsCustomTargetHost() ? NGCustomTabControls(bar) : nil;
+    }
+    UITabBar *tabBar = (UITabBar *)bar;
+    if (expectedCount < 2 || expectedCount > 5) {
+        if (NGSystemTabIsCustomTargetHost()) return NGCustomTabControls(bar);
+        return nil;
+    }
     NSUInteger count = (NSUInteger)expectedCount;
 
     // Only UIKit-generated tab buttons qualify; custom bars remain untouched.
     Class button = NGTabBarButtonClass();
-    if (!button) return nil;
+    if (!button) return NGSystemTabIsCustomTargetHost() ? NGCustomTabControls(bar) : nil;
     NSMutableArray<UIView *> *controls = [NSMutableArray arrayWithCapacity:count];
-    NSMutableArray<UIView *> *queue = [bar.subviews mutableCopy];
+    NSMutableArray<UIView *> *queue = [tabBar.subviews mutableCopy];
     for (NSUInteger index = 0; index < queue.count && index < 128; index++) {
         UIView *view = queue[index];
         if (view.hidden) continue;
         if ([view isKindOfClass:button] && [view isKindOfClass:UIControl.class]) {
-            if (CGRectIsEmpty(view.bounds)) return nil;
+            if (CGRectIsEmpty(view.bounds)) { [controls removeAllObjects]; break; }
             [controls addObject:view];
         } else {
             [queue addObjectsFromArray:view.subviews];
         }
-        if (queue.count > 128 || controls.count > count) return nil;
+        if (queue.count > 128 || controls.count > count) { [controls removeAllObjects]; break; }
     }
-    NSArray<UIView *> *validated = NGValidatedControls(bar, controls, count);
+    NSArray<UIView *> *validated = NGValidatedControls(tabBar, controls, count);
     if (validated) return validated;
-    if (NGSystemTabIsQQHost()) return NGQQTabControls(bar, expectedCount);
+    if (NGSystemTabIsQQHost()) return NGQQTabControls(tabBar, expectedCount);
+    if (NGSystemTabIsCustomTargetHost()) return NGCustomTabControls(bar);
     return nil;
 }
 
 NSString *NGSystemTabButtonTitle(UIView *control, NSString *badgeValue) {
     if (NGSystemTabIsDouyinHost() && [control isKindOfClass:NGDouyinGeneralButtonClass()]) {
         return NGDouyinButtonTitle(control, badgeValue);
+    }
+    if (NGSystemTabIsCustomTargetHost() &&
+        !(NGTabBarButtonClass() && [control isKindOfClass:NGTabBarButtonClass()])) {
+        return NGCustomButtonTitle(control, badgeValue);
     }
     if (NGSystemTabIsQQHost() && [control isKindOfClass:NGQQButtonClass()]) {
         SEL lblSel = NSSelectorFromString(@"titleLabel");
@@ -1917,7 +1987,7 @@ UIImage *NGSystemTabButtonImage(UIView *control) {
     return NGTabExtractImageFromSubtree(control, slotW, scale, NO);
 }
 
-UIImage *NGSystemTabBarIconForTab(UITabBar *bar, UIView *control, NSInteger index, NSInteger count) {
+UIImage *NGSystemTabBarIconForTab(UIView *bar, UIView *control, NSInteger index, NSInteger count) {
     CGFloat scale = bar.traitCollection.displayScale;
     if (!isfinite(scale) || scale <= 0) scale = bar.window.screen.scale ?: UIScreen.mainScreen.scale;
     CGRect slot = control ? [control convertRect:control.bounds toView:bar] : CGRectZero;
@@ -2037,24 +2107,31 @@ static UIImage *NGQQExtractButtonIcon(UIView *control, BOOL selected, CGFloat sc
     return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
 }
 
-UIImage *NGSystemTabBarIconForState(UITabBar *bar, UIView *control, NSInteger index, NSInteger count, BOOL selected) {
+UIImage *NGSystemTabBarIconForState(UIView *bar, UIView *control, NSInteger index, NSInteger count, BOOL selected) {
     if (NGSystemTabIsQQHost() && control && [control isKindOfClass:NGQQButtonClass()]) {
         CGFloat scale = bar.traitCollection.displayScale;
         if (!isfinite(scale) || scale <= 0) scale = bar.window.screen.scale ?: UIScreen.mainScreen.scale;
         UIImage *qqImg = NGQQExtractButtonIcon(control, selected, scale);
         if (qqImg) return qqImg;
     }
+    if (NGSystemTabIsCustomBar(bar)) {
+        return NGSystemTabCustomIconForState(bar, control, index, count, selected);
+    }
     return NGSystemTabBarIconForTab(bar, control, index, count);
 }
 
-NSString *NGSystemTabBadgeValue(UITabBar *bar, UIView *control, NSInteger index) {
+NSString *NGSystemTabBadgeValue(UIView *bar, UIView *control, NSInteger index) {
     if (NGSystemTabIsDouyinBar(bar)) {
         return NGDouyinBadgeValue(control);
     }
-    NSArray<UITabBarItem *> *items = bar.items;
+    UITabBar *tabBar = [bar isKindOfClass:UITabBar.class] ? (UITabBar *)bar : nil;
+    NSArray<UITabBarItem *> *items = tabBar.items;
     if (index >= 0 && (NSUInteger)index < items.count) {
         NSString *native = items[(NSUInteger)index].badgeValue;
         if (native.length > 0) return native;
+    }
+    if (NGSystemTabIsCustomBar(bar)) {
+        return NGCustomBadgeValue(control);
     }
     if (!NGSystemTabIsQQHost() || !control) return nil;
     UIView *root = NGFindQQToolBarRootView(control);
@@ -2109,16 +2186,16 @@ NSString *NGSystemTabBadgeValue(UITabBar *bar, UIView *control, NSInteger index)
     return nil;
 }
 
-UIView *NGSystemTabSecondaryHostView(UITabBar *bar) {
-    if (!NGSystemTabIsQQHost() || !bar) return nil;
-    UIView *skin = NGFindQQSkinTabBar(bar);
+UIView *NGSystemTabSecondaryHostView(UIView *bar) {
+    if (!NGSystemTabIsQQHost() || ![bar isKindOfClass:UITabBar.class]) return nil;
+    UIView *skin = NGFindQQSkinTabBar((UITabBar *)bar);
     if (!skin || [skin isDescendantOfView:bar]) return nil;
     return skin;
 }
 
-UIView *NGSystemTabPreferredHostView(UITabBar *bar) {
-    if (!NGSystemTabIsQQHost() || !bar) return nil;
-    UITabBarController *tbc = NGFindQQTabBarController(bar);
+UIView *NGSystemTabPreferredHostView(UIView *bar) {
+    if (!NGSystemTabIsQQHost() || ![bar isKindOfClass:UITabBar.class]) return nil;
+    UITabBarController *tbc = NGFindQQTabBarController((UITabBar *)bar);
     if (!tbc) return nil;
 
     // Case 1: Selected tab is a UINavigationController -> mount on its root VC view
@@ -2163,9 +2240,9 @@ UIView *NGSystemTabPreferredHostView(UITabBar *bar) {
     return nil;
 }
 
-NSInteger NGSystemTabTransitionState(UITabBar *bar) {
-    if (!NGSystemTabIsQQHost() || !bar) return 0;
-    UITabBarController *tbc = NGFindQQTabBarController(bar);
+NSInteger NGSystemTabTransitionState(UIView *bar) {
+    if (!NGSystemTabIsQQHost() || ![bar isKindOfClass:UITabBar.class]) return 0;
+    UITabBarController *tbc = NGFindQQTabBarController((UITabBar *)bar);
     if (!tbc) return 0;
     BOOL inSecondary = NO;
     UIViewController *selVC = tbc.selectedViewController;
@@ -2182,17 +2259,32 @@ NSInteger NGSystemTabTransitionState(UITabBar *bar) {
     return inSecondary ? 2 : 0;
 }
 
-BOOL NGSystemTabSecondaryHidden(UITabBar *bar) {
-    if (!NGSystemTabIsQQHost() || !bar) return NO;
-    UIView *skin = NGFindQQSkinTabBar(bar);
-    if (!skin) return NO;
-    if (skin.hidden) return YES;
-    CGFloat opacity = skin.alpha;
-    if (skin.layer.animationKeys.count > 0) {
-        CALayer *pres = skin.layer.presentationLayer;
-        if (pres) opacity = pres.opacity;
+BOOL NGSystemTabSecondaryHidden(UIView *bar) {
+    if (!bar) return NO;
+    if (NGSystemTabIsQQHost() && [bar isKindOfClass:UITabBar.class]) {
+        UIView *skin = NGFindQQSkinTabBar((UITabBar *)bar);
+        if (!skin) return NO;
+        if (skin.hidden) return YES;
+        CGFloat opacity = skin.alpha;
+        if (skin.layer.animationKeys.count > 0) {
+            CALayer *pres = skin.layer.presentationLayer;
+            if (pres) opacity = pres.opacity;
+        }
+        return opacity <= 0.01;
     }
-    return opacity <= 0.01;
+    if (NGSystemTabIsCustomBar(bar)) {
+        UIView *cur = bar.superview;
+        UIWindow *win = bar.window;
+        for (int hop = 0; cur && cur != win && hop < 12; ++hop) {
+            if (cur.hidden || cur.alpha <= 0.01) return YES;
+            if (cur.layer.animationKeys.count > 0) {
+                CALayer *pres = cur.layer.presentationLayer;
+                if (pres && pres.opacity <= 0.01) return YES;
+            }
+            cur = cur.superview;
+        }
+    }
+    return NO;
 }
 
 static BOOL NGQQCallZeroArgBoolMethod(id obj, SEL sel, BOOL *outVal) {
@@ -2456,10 +2548,12 @@ NSArray<NSString *> *NGSystemTabHostThemeNotificationNames(void) {
     return cached ?: @[];
 }
 
-UIUserInterfaceStyle NGSystemTabEffectiveStyle(UITabBar *bar, UIUserInterfaceStyle baseStyle) {
-    if (NGSystemTabIsDouyinBar(bar)) return NGDouyinEffectiveStyle(bar, baseStyle);
-    if (!NGSystemTabIsQQHost() || !bar) return baseStyle;
-    UIView *skin = NGFindQQSkinTabBar(bar);
+UIUserInterfaceStyle NGSystemTabEffectiveStyle(UIView *bar, UIUserInterfaceStyle baseStyle) {
+    if (NGSystemTabIsDouyinBar(bar)) return NGDouyinEffectiveStyle((UITabBar *)bar, baseStyle);
+    if (NGSystemTabIsCustomBar(bar)) return NGCustomEffectiveStyle(bar, baseStyle);
+    if (!NGSystemTabIsQQHost() || ![bar isKindOfClass:UITabBar.class]) return baseStyle;
+    UITabBar *tabBar = (UITabBar *)bar;
+    UIView *skin = NGFindQQSkinTabBar(tabBar);
     if (skin) {
         NSNumber *tabDark = objc_getAssociatedObject(skin, &NGQQSkinDarkStyleAssocKey);
         if (tabDark != nil && tabDark.boolValue) return UIUserInterfaceStyleDark;
@@ -2479,7 +2573,7 @@ UIUserInterfaceStyle NGSystemTabEffectiveStyle(UITabBar *bar, UIUserInterfaceSty
         }
     }
 
-    NSInteger visDark = NGQQInspectVisualDarkState(bar, skin);
+    NSInteger visDark = NGQQInspectVisualDarkState(tabBar, skin);
     if (mgrDark == 0) {
         // QQ theme managers explicitly report Light mode: only stay Dark if live
         // visual cues confirm a dark-styled sub-tab; never let a stale skin flag
@@ -2492,12 +2586,15 @@ UIUserInterfaceStyle NGSystemTabEffectiveStyle(UITabBar *bar, UIUserInterfaceSty
     if (visDark == 0 || skinDark == 0) return UIUserInterfaceStyleLight;
 
     if (baseStyle != UIUserInterfaceStyleUnspecified) return baseStyle;
-    UIUserInterfaceStyle barStyle = bar.traitCollection.userInterfaceStyle;
+    UIUserInterfaceStyle barStyle = tabBar.traitCollection.userInterfaceStyle;
     if (barStyle != UIUserInterfaceStyleUnspecified) return barStyle;
     return baseStyle;
 }
 
-UIColor *NGSystemTabPreferredSelectedTint(UITabBar *bar, UIUserInterfaceStyle effectiveStyle, UIView * _Nullable selectedControl) {
+UIColor *NGSystemTabPreferredSelectedTint(UIView *bar, UIUserInterfaceStyle effectiveStyle, UIView * _Nullable selectedControl) {
+    if (NGSystemTabIsCustomBar(bar)) {
+        return NGCustomPreferredSelectedTint(bar, effectiveStyle, selectedControl);
+    }
     UIColor *fallback = bar.tintColor ?: UIColor.systemBlueColor;
     if (!NGSystemTabIsQQHost() || !bar) return fallback;
     BOOL isDark = (effectiveStyle == UIUserInterfaceStyleDark) ||
@@ -2526,9 +2623,13 @@ UIColor *NGSystemTabPreferredSelectedTint(UITabBar *bar, UIUserInterfaceStyle ef
     return isDark ? [UIColor.systemBlueColor resolvedColorWithTraitCollection:traits] : fallback;
 }
 
-UIColor * _Nullable NGSystemTabPreferredUnselectedTint(UITabBar *bar, UIUserInterfaceStyle effectiveStyle) {
-    if (!NGSystemTabIsQQHost() || !bar) return bar.unselectedItemTintColor;
-    UIColor *raw = bar.unselectedItemTintColor;
+UIColor * _Nullable NGSystemTabPreferredUnselectedTint(UIView *bar, UIUserInterfaceStyle effectiveStyle) {
+    if (NGSystemTabIsCustomBar(bar)) {
+        return NGCustomPreferredUnselectedTint(bar, effectiveStyle);
+    }
+    UITabBar *tabBar = [bar isKindOfClass:UITabBar.class] ? (UITabBar *)bar : nil;
+    if (!NGSystemTabIsQQHost() || !tabBar) return tabBar.unselectedItemTintColor;
+    UIColor *raw = tabBar.unselectedItemTintColor;
     if (!raw) return nil;
     BOOL isDark = (effectiveStyle == UIUserInterfaceStyleDark) ||
         (effectiveStyle == UIUserInterfaceStyleUnspecified && bar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
@@ -2733,9 +2834,9 @@ static void NGQQSuppressTransitionBars(UITabBar *bar) {
     }
 }
 
-void NGSystemTabSyncSecondaryMask(UITabBar *bar, BOOL presented) {
+void NGSystemTabSyncSecondaryMask(UIView *bar, BOOL presented) {
     if (!NGSystemTabIsQQHost() || !pthread_main_np()) return;
-    UIView *skin = bar ? NGFindQQSkinTabBar(bar) : nil;
+    UIView *skin = [bar isKindOfClass:UITabBar.class] ? NGFindQQSkinTabBar((UITabBar *)bar) : nil;
     if (!presented || !skin) {
         CALayer *prev = NGQQSkinWatchedLayer;
         if (prev && NGQQSkinMaskLayer && prev.mask == NGQQSkinMaskLayer) {
@@ -2773,8 +2874,8 @@ void NGSystemTabSyncSecondaryMask(UITabBar *bar, BOOL presented) {
         if (layer.mask != NGQQSkinMaskLayer) layer.mask = NGQQSkinMaskLayer;
         [CATransaction commit];
     }
-    if (NGSystemTabTransitionState(bar) == 1) {
-        NGQQSuppressTransitionBars(bar);
+    if (NGSystemTabTransitionState(bar) == 1 && [bar isKindOfClass:UITabBar.class]) {
+        NGQQSuppressTransitionBars((UITabBar *)bar);
     }
 }
 
@@ -2799,13 +2900,17 @@ BOOL NGSystemTabControlEnabled(UIView *control) {
     if (NGSystemTabIsDouyinHost() && [control isKindOfClass:NGDouyinGeneralButtonClass()]) {
         return !control.hidden && control.alpha > 0.01;
     }
+    if (NGSystemTabIsCustomTargetHost() &&
+        !(NGTabBarButtonClass() && [control isKindOfClass:NGTabBarButtonClass()])) {
+        return !control.hidden && control.alpha > 0.01;
+    }
     if ([control isKindOfClass:UIControl.class]) return ((UIControl *)control).enabled;
     return YES;
 }
 
-NSInteger NGSystemTabSelectedIndex(UITabBar *bar, NSArray<UIView *> *controls) {
+NSInteger NGSystemTabSelectedIndex(UIView *bar, NSArray<UIView *> *controls) {
     if (NGSystemTabIsDouyinBar(bar)) {
-        UITabBarController *tbc = NGDouyinTabBarController(bar);
+        UITabBarController *tbc = NGDouyinTabBarController((UITabBar *)bar);
         if (tbc) {
             NSInteger curSel = (NSInteger)tbc.selectedIndex;
             for (NSUInteger i = 0; i < controls.count; i++) {
@@ -2818,19 +2923,23 @@ NSInteger NGSystemTabSelectedIndex(UITabBar *bar, NSArray<UIView *> *controls) {
         }
         return -1;
     }
-    if (bar.selectedItem && bar.items) {
-        NSUInteger index = [bar.items indexOfObjectIdenticalTo:bar.selectedItem];
+    if (NGSystemTabIsCustomBar(bar)) {
+        return NGCustomSelectedIndex(bar, controls);
+    }
+    UITabBar *tabBar = [bar isKindOfClass:UITabBar.class] ? (UITabBar *)bar : nil;
+    if (tabBar.selectedItem && tabBar.items) {
+        NSUInteger index = [tabBar.items indexOfObjectIdenticalTo:tabBar.selectedItem];
         if (index != NSNotFound && index < controls.count) return (NSInteger)index;
     }
     for (NSUInteger i = 0; i < controls.count; i++) {
         if (NGSystemTabControlSelected(controls[i])) return (NSInteger)i;
     }
-    if (NGSystemTabIsQQHost()) {
+    if (NGSystemTabIsQQHost() && tabBar) {
         Class tbcCls = NGQQTabBarControllerClass();
         SEL appSel = NSSelectorFromString(@"appQQTabBarController");
         if (tbcCls && appSel && [tbcCls respondsToSelector:appSel]) {
             id tbc = ((id (*)(id, SEL))objc_msgSend)(tbcCls, appSel);
-            if ([tbc isKindOfClass:UITabBarController.class] && ((UITabBarController *)tbc).tabBar == bar) {
+            if ([tbc isKindOfClass:UITabBarController.class] && ((UITabBarController *)tbc).tabBar == tabBar) {
                 NSUInteger idx = ((UITabBarController *)tbc).selectedIndex;
                 if (idx < controls.count) return (NSInteger)idx;
             }
@@ -2951,15 +3060,19 @@ static BOOL NGQQActivateControl(UITabBar *bar, UIView *control, NSInteger index)
     return YES;
 }
 
-BOOL NGActivateSystemTabControl(UITabBar *bar, UIView *control, NSInteger index) {
+BOOL NGActivateSystemTabControl(UIView *bar, UIView *control, NSInteger index) {
     if (!NSThread.isMainThread || NGSystemTabIsCapturing()) return NO;
     if (!bar || !control || !control.window || !bar.window || index < 0) return NO;
     if (NGSystemTabIsDouyinBar(bar) && [control isKindOfClass:NGDouyinGeneralButtonClass()]) {
-        return NGDouyinActivateControl(bar, control, index);
+        return NGDouyinActivateControl((UITabBar *)bar, control, index);
     }
-    if (NGSystemTabIsQQHost() && [control isKindOfClass:NGQQButtonClass()]) {
-        return NGQQActivateControl(bar, control, index);
+    if (NGSystemTabIsQQHost() && [bar isKindOfClass:UITabBar.class] && [control isKindOfClass:NGQQButtonClass()]) {
+        return NGQQActivateControl((UITabBar *)bar, control, index);
     }
+    if (NGSystemTabIsCustomBar(bar)) {
+        return NGCustomActivateControl(bar, control, index);
+    }
+    if (![bar isKindOfClass:UITabBar.class]) return NO;
     Class buttonClass = NGTabBarButtonClass();
     if (![control isKindOfClass:buttonClass] || ![control isKindOfClass:UIControl.class]) return NO;
     UIControl *button = (UIControl *)control;
@@ -3023,16 +3136,17 @@ NSString *NGTabResourceBundlePath(void) {
     return nil;
 }
 
-static BOOL NGIsBaseBar(UITabBar *bar) {
-    return pthread_main_np() && I27TBIsEnabled() && !NGSystemTabIsCapturing() &&
-           [bar isKindOfClass:UITabBar.class];
+static BOOL NGIsBaseBar(UIView *bar) {
+    if (!pthread_main_np() || !I27TBIsEnabled() || NGSystemTabIsCapturing() || !bar) return NO;
+    if ([bar isKindOfClass:UITabBar.class]) return YES;
+    return NGSystemTabIsCustomBar(bar);
 }
 
 #define NG_MAX_WATCHED_BARS 16
 static void *NGWatchedLayerPtrs[NG_MAX_WATCHED_BARS];
 static void *NGWatchedMaskPtrs[NG_MAX_WATCHED_BARS];
 static _Atomic(void *) NGWatchedLayerPtrsAtomic[NG_MAX_WATCHED_BARS];
-static __weak UITabBar *NGWatchedBars[NG_MAX_WATCHED_BARS];
+static __weak UIView *NGWatchedBars[NG_MAX_WATCHED_BARS];
 static __weak CALayer *NGWatchedMasks[NG_MAX_WATCHED_BARS];
 static NSUInteger NGWatchedCount;
 static atomic_uint NGWatchedCountAtomic = ATOMIC_VAR_INIT(0);
@@ -3141,7 +3255,7 @@ static BOOL NGHasTrackedPortalOverlay(CALayer *portalLayer) {
 static char NGPortalOverlayLayerKey;
 static Class NGPortalLayerClass;
 
-static UITabBar *NGFindWatchedBarForLayer(CALayer *layer, BOOL *outIsExact) {
+static UIView *NGFindWatchedBarForLayer(CALayer *layer, BOOL *outIsExact) {
     if (outIsExact) *outIsExact = NO;
     if (!layer || NGWatchedCount == 0) return nil;
     void *qqSkinPtr = atomic_load_explicit(&NGQQSkinLayerPtrAtomic, memory_order_relaxed);
@@ -3159,7 +3273,7 @@ static UITabBar *NGFindWatchedBarForLayer(CALayer *layer, BOOL *outIsExact) {
         }
         NSInteger idx = NGFindWatchedLayerIndex(cur);
         if (idx >= 0) {
-            UITabBar *bar = NGWatchedBars[idx];
+            UIView *bar = NGWatchedBars[idx];
             CALayer *expected = NGWatchedMasks[idx];
             if (!bar || !expected || bar.layer != cur) {
                 NGRemoveWatchedSlot((NSUInteger)idx);
@@ -3173,7 +3287,7 @@ static UITabBar *NGFindWatchedBarForLayer(CALayer *layer, BOOL *outIsExact) {
     return nil;
 }
 
-static UITabBar *NGFindWatchedBarForView(UIView *view, BOOL *outIsExact) {
+static UIView *NGFindWatchedBarForView(UIView *view, BOOL *outIsExact) {
     if (outIsExact) *outIsExact = NO;
     if (!view || NGWatchedCount == 0) return nil;
     Class qqSkinCls = NGSystemTabIsQQHost() ? NGQQSkinTabBarClass() : Nil;
@@ -3186,25 +3300,23 @@ static UITabBar *NGFindWatchedBarForView(UIView *view, BOOL *outIsExact) {
                 return qqBar;
             }
         }
-        if ([cur isKindOfClass:UITabBar.class]) {
-            NSInteger idx = NGFindWatchedLayerIndex(cur.layer);
-            if (idx >= 0) {
-                UITabBar *bar = NGWatchedBars[idx];
-                CALayer *expected = NGWatchedMasks[idx];
-                if (!bar || !expected || bar != cur) {
-                    NGRemoveWatchedSlot((NSUInteger)idx);
-                    return nil;
-                }
-                if (outIsExact) *outIsExact = (hop == 0);
-                return bar;
+        NSInteger idx = NGFindWatchedLayerIndex(cur.layer);
+        if (idx >= 0) {
+            UIView *bar = NGWatchedBars[idx];
+            CALayer *expected = NGWatchedMasks[idx];
+            if (!bar || !expected || bar != cur) {
+                NGRemoveWatchedSlot((NSUInteger)idx);
+                return nil;
             }
+            if (outIsExact) *outIsExact = (hop == 0);
+            return bar;
         }
         cur = cur.superview;
     }
     return nil;
 }
 
-void NGSystemTabWatchBarLayer(UITabBar *bar, CALayer *mask) {
+void NGSystemTabWatchBarLayer(UIView *bar, CALayer *mask) {
     if (!pthread_main_np() || !bar || !mask) return;
     CALayer *layer = bar.layer;
     if (!layer) return;
@@ -3219,11 +3331,11 @@ void NGSystemTabWatchBarLayer(UITabBar *bar, CALayer *mask) {
         }
     }
     Class barCls = object_getClass(bar);
-    if (barCls && barCls != UITabBar.class) {
+    if (barCls && barCls != UITabBar.class && barCls != UIView.class) {
         NGEnsureSubclassSnapshotHooks(barCls);
     }
     for (NSUInteger i = 0; i < NGWatchedCount; ) {
-        UITabBar *existingBar = NGWatchedBars[i];
+        UIView *existingBar = NGWatchedBars[i];
         CALayer *existingMask = NGWatchedMasks[i];
         if (!existingBar || !existingMask) {
             NGRemoveWatchedSlot(i);
@@ -3250,11 +3362,11 @@ void NGSystemTabWatchBarLayer(UITabBar *bar, CALayer *mask) {
     }
 }
 
-void NGSystemTabUnwatchBarLayer(UITabBar *bar) {
+void NGSystemTabUnwatchBarLayer(UIView *bar) {
     if (!pthread_main_np() || !bar || NGWatchedCount == 0) return;
     void *ptr = (__bridge void *)bar.layer;
     for (NSUInteger i = 0; i < NGWatchedCount; ) {
-        UITabBar *existingBar = NGWatchedBars[i];
+        UIView *existingBar = NGWatchedBars[i];
         if (!existingBar || existingBar == bar || (ptr && NGWatchedLayerPtrs[i] == ptr)) {
             NGRemoveWatchedSlot(i);
             continue;
@@ -3328,7 +3440,7 @@ static UIImage *NGRenderOverlayImage(UIView *overlay, CGRect frameInBar, CGFloat
     }];
 }
 
-static UIView *NGMakeOverlaySnapshotView(UITabBar *bar, CGRect rect, BOOL afterUpdates) {
+static UIView *NGMakeOverlaySnapshotView(UIView *bar, CGRect rect, BOOL afterUpdates) {
     UIView *overlay = [NGSystemTabsBridge overlayViewForBar:bar];
     CGRect frameInBar = [NGSystemTabsBridge overlayFrameInBar:bar];
     if (!overlay || CGRectIsEmpty(frameInBar) || CGRectIsEmpty(rect)) return nil;
@@ -3356,8 +3468,8 @@ static UIView *NGMakeOverlaySnapshotView(UITabBar *bar, CGRect rect, BOOL afterU
         snap = [overlay snapshotViewAfterScreenUpdates:YES];
     }
     if (snap) {
-        if (NGSystemTabIsDouyinHost() &&
-            NGDouyinEffectiveStyle(bar, bar.traitCollection.userInterfaceStyle) == UIUserInterfaceStyleDark) {
+        if ((NGSystemTabIsDouyinBar(bar) || NGSystemTabIsCustomBar(bar)) &&
+            NGSystemTabEffectiveStyle(bar, bar.traitCollection.userInterfaceStyle) == UIUserInterfaceStyleDark) {
             NGSystemTabStyleDouyinGlass(snap, YES);
         }
         snap.frame = shifted;
@@ -3401,7 +3513,7 @@ static void NGClearPortalOverlay(CALayer *portalLayer) {
     }
 }
 
-static void NGApplyPortalOverlay(CALayer *portalLayer, UITabBar *bar) {
+static void NGApplyPortalOverlay(CALayer *portalLayer, UIView *bar) {
     if (!portalLayer || !bar) return;
     if (NGSystemTabIsQQHost() && NGSystemTabPreferredHostView(bar) != nil) {
         NGClearPortalOverlay(portalLayer);
@@ -3483,7 +3595,7 @@ static void NGPortalSetSourceLayer(CALayer *portalLayer, SEL cmd, CALayer *sourc
         atomic_load_explicit(&NGWatchedCountAtomic, memory_order_relaxed) > 0 &&
         pthread_main_np() && !NGSystemTabIsCapturing()) {
         BOOL exact = NO;
-        UITabBar *bar = NGFindWatchedBarForLayer(sourceLayer, &exact);
+        UIView *bar = NGFindWatchedBarForLayer(sourceLayer, &exact);
         if (bar && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
             NGOrigPortalSetSourceLayer(portalLayer, cmd, nil);
             if (exact) NGApplyPortalOverlay(portalLayer, bar);
@@ -3516,7 +3628,7 @@ static void NGPortalViewSetSourceView(UIView *portalView, SEL cmd, UIView *sourc
         return;
     }
     BOOL exact = NO;
-    UITabBar *bar = NGFindWatchedBarForView(sourceView, &exact);
+    UIView *bar = NGFindWatchedBarForView(sourceView, &exact);
     if (bar && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
         CALayer *layer = portalView.layer;
         if (NGOrigPortalSetSourceLayer && NGPortalLayerClass && [layer isKindOfClass:NGPortalLayerClass]) {
@@ -3534,7 +3646,7 @@ static id NGPortalViewInitWithSourceView(UIView *portalView, SEL cmd, UIView *so
         atomic_load_explicit(&NGWatchedCountAtomic, memory_order_relaxed) > 0 &&
         pthread_main_np() && !NGSystemTabIsCapturing()) {
         BOOL exact = NO;
-        UITabBar *bar = NGFindWatchedBarForView(sourceView, &exact);
+        UIView *bar = NGFindWatchedBarForView(sourceView, &exact);
         if (bar && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
             CALayer *layer = res.layer;
             if (NGOrigPortalSetSourceLayer && NGPortalLayerClass && [layer isKindOfClass:NGPortalLayerClass]) {
@@ -3698,7 +3810,7 @@ static void NGSetMask(CALayer *layer, SEL cmd, CALayer *mask) {
         }
         NSInteger idx = NGFindWatchedLayerIndex(layer);
         if (idx >= 0) {
-            UITabBar *bar = NGWatchedBars[idx];
+            UIView *bar = NGWatchedBars[idx];
             CALayer *expected = NGWatchedMasks[idx];
             if (!bar || !expected || bar.layer != layer) {
                 NGRemoveWatchedSlot((NSUInteger)idx);
@@ -3721,7 +3833,7 @@ static void NGRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx) {
     }
     {
         BOOL exact = NO;
-        UITabBar *directBar = NGFindWatchedBarForLayer(layer, &exact);
+        UIView *directBar = NGFindWatchedBarForLayer(layer, &exact);
         if (directBar && [NGSystemTabsBridge hasPresentedOverlay:directBar]) {
             if (!exact) return;
             if (NGSystemTabIsQQHost() && NGSystemTabPreferredHostView(directBar) != nil) {
@@ -3737,14 +3849,14 @@ static void NGRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx) {
             }
         }
 
-        UITabBar *matchedBars[NG_MAX_WATCHED_BARS];
+        UIView *matchedBars[NG_MAX_WATCHED_BARS];
         UIView *matchedOverlays[NG_MAX_WATCHED_BARS];
         BOOL savedBarHidden[NG_MAX_WATCHED_BARS];
         BOOL savedOverlayHidden[NG_MAX_WATCHED_BARS];
         NSUInteger matchCount = 0;
 
         for (NSUInteger i = 0; i < NGWatchedCount; ) {
-            UITabBar *bar = NGWatchedBars[i];
+            UIView *bar = NGWatchedBars[i];
             CALayer *expected = NGWatchedMasks[i];
             if (!bar || !expected || (__bridge void *)bar.layer != NGWatchedLayerPtrs[i]) {
                 NGRemoveWatchedSlot(i);
@@ -3794,7 +3906,7 @@ static void NGRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx) {
             [CATransaction commit];
 
             for (NSUInteger k = 0; k < matchCount; ++k) {
-                UITabBar *bar = matchedBars[k];
+                UIView *bar = matchedBars[k];
                 UIView *overlay = matchedOverlays[k];
                 if (!overlay || savedBarHidden[k] || bar.alpha <= 0.01) continue;
                 CGRect frameInBar = [NGSystemTabsBridge overlayFrameInBar:bar];
@@ -3813,7 +3925,7 @@ static void NGRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx) {
 }
 
 static void NGEnsureSubclassSnapshotHooks(Class cls) {
-    if (!cls || cls == UITabBar.class) return;
+    if (!cls || cls == UITabBar.class || cls == UIView.class) return;
     for (NSUInteger i = 0; i < NGCheckedSubclassCount; ++i) {
         if (NGCheckedSubclasses[i] == cls) return;
     }
@@ -3878,7 +3990,7 @@ static void NGLayout(UITabBar *bar, SEL cmd) {
     }
 }
 
-static void NGWakeBarForHost(UITabBar *bar, double qqDuration) {
+static void NGWakeBarForHost(UIView *bar, double qqDuration) {
     if (NGSystemTabIsQQHost()) [NGSystemTabsBridge wakeTransition:bar duration:qqDuration];
     else [NGSystemTabsBridge wakePresentation:bar];
 }
@@ -5955,7 +6067,7 @@ void NGSystemTabTeardownSearchButton(UIView *button) {
     [btn removeFromSuperview];
 }
 
-static void NGRenderSearchOverlaySubtree(UITabBar *bar, UIView *wrap, CGRect rect, BOOL afterUpdates) {
+static void NGRenderSearchOverlaySubtree(UIView *bar, UIView *wrap, CGRect rect, BOOL afterUpdates) {
     UIView *searchOverlay = [NGSystemTabsBridge searchOverlayViewForBar:bar];
     CGRect searchFrame = [NGSystemTabsBridge searchOverlayFrameInBar:bar];
     if (!searchOverlay || CGRectIsEmpty(searchFrame)) return;
@@ -6008,7 +6120,9 @@ static void (*NGOrigDouyinBarSetHidden)(UITabBar *, SEL, BOOL);
 static void (*NGOrigDouyinButtonSetStatus)(UIView *, SEL, NSInteger);
 static void (*NGOrigDouyinBadgeLayout)(UIView *, SEL);
 
-static BOOL NGDouyinViewIsAboveBar(UIView *candidate, UITabBar *bar, UIView *overlay, UIView *searchOverlay) {
+static __weak UIView *NGCustomActiveBar;
+
+static BOOL NGDouyinViewIsAboveBar(UIView *candidate, UIView *bar, UIView *overlay, UIView *searchOverlay) {
     if (!candidate || !bar || candidate == bar || [candidate isDescendantOfView:bar]) return NO;
     if ([bar isDescendantOfView:candidate]) return NO;
     if (overlay && (candidate == overlay || [candidate isDescendantOfView:overlay])) return NO;
@@ -6047,8 +6161,9 @@ static UIView *NGDouyinWindowHit(UIWindow *window, SEL cmd, CGPoint pt, UIEvent 
     if (NGDouyinInWindowHit || !pthread_main_np() || !I27TBIsEnabled() || NGSystemTabIsCapturing()) {
         return origHit;
     }
-    UITabBar *bar = NGDouyinActiveBar;
-    if (!bar || bar.window != window || bar.hidden || bar.alpha <= 0.01 || !bar.userInteractionEnabled) {
+    UIView *bar = NGDouyinActiveBar ?: NGCustomActiveBar;
+    if (!bar || bar.window != window || bar.hidden || bar.alpha <= 0.01 ||
+        !bar.userInteractionEnabled || NGSystemTabSecondaryHidden(bar)) {
         return origHit;
     }
     if (![NGSystemTabsBridge usesOverlay:bar]) return origHit;
@@ -6230,9 +6345,1476 @@ static void NGInstallDouyinHooks(void) {
         }
     }
 
-    // Window-level hit-test passthrough (strictly Douyin-only, modal-safe LCA z-order check)
-    // so touches on the floating liquid capsule & standalone + button are never swallowed by
-    // Douyin container views before reaching the overlay.
+    NGInstallManagedWindowHitHook();
+    NGSystemTabNote(@"douyin-hooks-installed", nil);
+}
+
+#pragma mark - 12-App Unified Custom TabBar Engine
+
+typedef NS_ENUM(NSInteger, NGCustomAppID) {
+    NGCustomAppNone = 0,
+    NGCustomAppNetEase = 1,
+    NGCustomAppTaobao = 2,
+    NGCustomAppJD = 3,
+    NGCustomAppMeituan = 4,
+    NGCustomAppPinduoduo = 5,
+    NGCustomAppTencentVideo = 6,
+    NGCustomAppHongguo = 7,
+    NGCustomAppSodaMusic = 8,
+    NGCustomAppX = 9,
+    NGCustomAppTikTok = 10,
+    NGCustomAppTongcheng = 11,
+    NGCustomAppChinaTelecom = 12,
+};
+
+static NSInteger NGCustomHostProfile(void) {
+    static NSInteger cached = -1;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSBundle *bundle = NSBundle.mainBundle;
+        NSString *bid = bundle.bundleIdentifier ?: @"";
+        NSString *exe = bundle.executableURL.lastPathComponent ?: @"";
+        if ([bid isEqualToString:@"com.netease.cloudmusic"] || [bid hasPrefix:@"com.netease.cloudmusic."] ||
+            [exe isEqualToString:@"neteasemusic"]) {
+            cached = NGCustomAppNetEase;
+        } else if ([bid isEqualToString:@"com.taobao.taobao4iphone"] || [bid hasPrefix:@"com.taobao.taobao4iphone."] ||
+                   [exe isEqualToString:@"Taobao4iPhone"]) {
+            cached = NGCustomAppTaobao;
+        } else if ([bid isEqualToString:@"com.360buy.jdmobile"] || [bid hasPrefix:@"com.360buy.jdmobile."] ||
+                   [exe isEqualToString:@"JD4iPhone"]) {
+            cached = NGCustomAppJD;
+        } else if ([bid isEqualToString:@"com.meituan.imeituan"] || [bid hasPrefix:@"com.meituan.imeituan."] ||
+                   [exe isEqualToString:@"imeituan"]) {
+            cached = NGCustomAppMeituan;
+        } else if ([bid isEqualToString:@"com.xunmeng.pinduoduo"] || [bid hasPrefix:@"com.xunmeng.pinduoduo."] ||
+                   [exe isEqualToString:@"pinduoduo"]) {
+            cached = NGCustomAppPinduoduo;
+        } else if ([bid isEqualToString:@"com.tencent.live4iphone"] || [bid hasPrefix:@"com.tencent.live4iphone."] ||
+                   [exe isEqualToString:@"live4iphoneRel"]) {
+            cached = NGCustomAppTencentVideo;
+        } else if ([bid isEqualToString:@"com.phoenix.video"] || [bid hasPrefix:@"com.phoenix.video."] ||
+                   [exe isEqualToString:@"Eggplant"]) {
+            cached = NGCustomAppHongguo;
+        } else if ([bid isEqualToString:@"com.soda.music"] || [bid hasPrefix:@"com.soda.music."] ||
+                   [exe isEqualToString:@"SchubertAppStore"]) {
+            cached = NGCustomAppSodaMusic;
+        } else if ([bid isEqualToString:@"com.atebits.Tweetie2"] || [bid hasPrefix:@"com.atebits.Tweetie2."] ||
+                   [exe isEqualToString:@"Twitter"] ||
+                   NSClassFromString(@"_TtC11XNavigation10TabBarView") != Nil ||
+                   NSClassFromString(@"T1TabBarViewController") != Nil) {
+            cached = NGCustomAppX;
+        } else if ([bid isEqualToString:@"com.zhiliaoapp.musically"] || [bid hasPrefix:@"com.zhiliaoapp.musically."] ||
+                   [exe isEqualToString:@"TikTok"]) {
+            cached = NGCustomAppTikTok;
+        } else if ([bid isEqualToString:@"com.tongcheng.iphone"] || [bid hasPrefix:@"com.tongcheng.iphone."] ||
+                   [exe isEqualToString:@"TCTravel_IPhone_release"]) {
+            cached = NGCustomAppTongcheng;
+        } else if ([bid isEqualToString:@"CtClient"] || [bid hasPrefix:@"CtClient."] ||
+                   [exe isEqualToString:@"CTPocket"]) {
+            cached = NGCustomAppChinaTelecom;
+        } else {
+            cached = NGCustomAppNone;
+        }
+    });
+    return cached;
+}
+
+BOOL NGSystemTabIsCustomTargetHost(void) {
+    return NGCustomHostProfile() != NGCustomAppNone;
+}
+
+static Class NGCustomVerifiedBarClass;
+static char NGCustomBarTagKey;
+static char NGCustomLastIndexKey;
+
+void NGSystemTabRegisterCustomBar(UIView * _Nullable bar) {
+    if (!NSThread.isMainThread) return;
+    if (!bar) {
+        NGCustomActiveBar = nil;
+        return;
+    }
+    if (NGSystemTabIsCustomBar(bar)) {
+        NGCustomActiveBar = bar;
+        Class cls = object_getClass(bar);
+        if (cls && cls != UIView.class && cls != UITabBar.class && !NGCustomVerifiedBarClass) {
+            NGCustomVerifiedBarClass = cls;
+        }
+        static BOOL gCustomLoggedOnce = NO;
+        if (!gCustomLoggedOnce) {
+            NSArray<UIView *> *controls = NGCustomTabControls(bar);
+            if (controls.count >= 2) {
+                gCustomLoggedOnce = YES;
+                BOOL dark = (NGCustomEffectiveStyle(bar, bar.traitCollection.userInterfaceStyle) == UIUserInterfaceStyleDark);
+                NGCustomLogOnce(bar, controls, NGSystemTabCustomPlusButton(bar), dark);
+            }
+        }
+    }
+}
+
+BOOL NGSystemTabIsCustomBar(UIView *bar) {
+    if (!bar || !NGSystemTabIsCustomTargetHost()) return NO;
+    if (NGSystemTabIsDouyinBar(bar)) return NO;
+    if (NGSystemTabIsQQHost() && [bar isKindOfClass:UITabBar.class]) return NO;
+    if (objc_getAssociatedObject(bar, &NGCustomBarTagKey) != nil) return YES;
+    if (![bar isKindOfClass:UITabBar.class]) {
+        if (NGCustomVerifiedBarClass && [bar isKindOfClass:NGCustomVerifiedBarClass]) return YES;
+        const char *cname = class_getName(object_getClass(bar));
+        if (NGCustomClassNameLooksLikeTabBar(cname) && !NGCustomClassNameBlacklisted(cname)) return YES;
+        return NO;
+    }
+    // For a UITabBar inside one of the 12 target apps: if UIKit's native UITabBarButton
+    // children are absent or hidden (or bar.items is empty), treat it as a custom bar.
+    UITabBar *tabBar = (UITabBar *)bar;
+    Class sysBtn = NGTabBarButtonClass();
+    NSUInteger nativeCount = 0;
+    if (sysBtn && tabBar.items.count >= 2) {
+        for (UIView *sub in tabBar.subviews) {
+            if (!sub.hidden && sub.alpha > 0.01 && [sub isKindOfClass:sysBtn] && !CGRectIsEmpty(sub.bounds)) {
+                nativeCount++;
+            }
+        }
+        if (nativeCount == tabBar.items.count) return NO;
+    }
+    return YES;
+}
+
+static BOOL NGCustomClassNameBlacklisted(const char *cname) {
+    if (!cname || !cname[0]) return YES;
+    static const char *const kBlocked[] = {
+        "Theseus", "NGSystemTab", "_UIBarBackground", "UIVisualEffect",
+        "UIToolbar", "Toolbar", "ToolBar", "ActionBar", "BuyBar", "CartBar",
+        "Checkout", "OrderBar", "GoodsBar", "ProductBar", "DetailBar", "ShopBar",
+        "Comment", "InputBar", "InputAccessory", "ChatBar", "Keyboard",
+        "MiniPlayer", "PlayBar", "PlayerBar", "PlayerControl", "LiveRoom",
+        "Popup", "Sheet", "Alert", "Dialog", "Toast", "Banner", "AdView",
+        "Segment", "TopTab", "CategoryBar", "NavBar", "NavigationBar",
+        "Floating", "FloatBar", "GiftBar", "Sticker", "SearchBar",
+        "WKWebView", "FlutterView", "ScrollBar", "Slider", "ProgressBar",
+    };
+    for (size_t i = 0; i < sizeof(kBlocked) / sizeof(kBlocked[0]); ++i) {
+        if (strcasestr(cname, kBlocked[i]) != NULL) return YES;
+    }
+    return NO;
+}
+
+static BOOL NGCustomClassNameLooksLikeTabBar(const char *cname) {
+    if (!cname || !cname[0]) return NO;
+    static const char *const kTokens[] = {
+        "TabBar", "Tabbar", "TabStrip", "TabContainer", "TabMenu",
+        "BottomTab", "MainTab", "HomeTab", "FootTab", "TFNCustomTabBar",
+        "XNavigation10TabBarView", "TabBarView",
+    };
+    for (size_t i = 0; i < sizeof(kTokens) / sizeof(kTokens[0]); ++i) {
+        if (strcasestr(cname, kTokens[i]) != NULL) return YES;
+    }
+    return NO;
+}
+
+static BOOL NGCustomClassNameLooksLikeTabSlot(const char *cname) {
+    if (!cname || !cname[0]) return NO;
+    static const char *const kTokens[] = {
+        "TabItem", "TabBtn", "TabButton", "TabCell", "TabView",
+        "TabControl", "TabBarItem", "TabBarButton", "IndexTabControl",
+        "T1TabView", "TabBarItemView",
+    };
+    for (size_t i = 0; i < sizeof(kTokens) / sizeof(kTokens[0]); ++i) {
+        if (strcasestr(cname, kTokens[i]) != NULL) return YES;
+    }
+    return NO;
+}
+
+static BOOL NGCustomViewHasDisqualifyingDescendant(UIView *view) {
+    if (!view) return YES;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:view];
+    for (NSUInteger i = 0; i < q.count && i < 64; ++i) {
+        UIView *v = q[i];
+        if ([v isKindOfClass:UITextField.class] ||
+            [v isKindOfClass:UITextView.class] ||
+            [v isKindOfClass:UISlider.class] ||
+            [v isKindOfClass:UISearchBar.class]) {
+            return YES;
+        }
+        if (q.count + v.subviews.count <= 64) [q addObjectsFromArray:v.subviews];
+    }
+    return NO;
+}
+
+static BOOL NGCustomViewIsInPushedDetailController(UIView *view) {
+    if (!view) return NO;
+    UIResponder *r = view.nextResponder;
+    for (int hop = 0; r && hop < 12; ++hop) {
+        if ([r isKindOfClass:UIViewController.class]) {
+            UIViewController *vc = (UIViewController *)r;
+            if ([vc isKindOfClass:UITabBarController.class]) return NO;
+            const char *vname = class_getName(object_getClass(vc));
+            if (vname && (strcasestr(vname, "TabBar") != NULL || strcasestr(vname, "Main") != NULL ||
+                          strcasestr(vname, "Root") != NULL)) {
+                return NO;
+            }
+            UINavigationController *nav = vc.navigationController;
+            if (nav && nav.viewControllers.count > 1 && nav.viewControllers.firstObject != vc) {
+                return YES;
+            }
+            return NO;
+        }
+        r = r.nextResponder;
+    }
+    return NO;
+}
+
+static BOOL NGCustomViewHasBarGeometry(UIView *view, UIWindow *win) {
+    if (!view || !win || view.hidden || view.alpha <= 0.01) return NO;
+    CGRect box = [view convertRect:view.bounds toView:win];
+    CGFloat winW = win.bounds.size.width;
+    CGFloat winH = win.bounds.size.height;
+    if (!isfinite(box.origin.x) || !isfinite(box.origin.y) ||
+        !isfinite(box.size.width) || !isfinite(box.size.height)) return NO;
+    if (winW < 260.0 || winH < 400.0) return NO;
+    if (box.size.width < winW * 0.88) return NO;
+    if (box.size.height < 42.0 || box.size.height > 116.0 || box.size.height >= winH * 0.20) return NO;
+    if (fabs(CGRectGetMaxY(box) - winH) > 16.0) return NO;
+    if (!CGRectIntersectsRect(box, win.bounds)) return NO;
+    return YES;
+}
+
+static BOOL NGCustomViewIsChrome(UIView *view) {
+    if (!view) return YES;
+    if ([view isKindOfClass:UIVisualEffectView.class]) return YES;
+    const char *cname = class_getName(object_getClass(view));
+    if (!cname) return NO;
+    if (strstr(cname, "_UIBarBackground") != NULL ||
+        strstr(cname, "Theseus") != NULL ||
+        strstr(cname, "NGSystemTab") != NULL ||
+        strcasestr(cname, "Shadow") != NULL ||
+        strcasestr(cname, "Separator") != NULL ||
+        strcasestr(cname, "Divider") != NULL ||
+        strcasestr(cname, "Hairline") != NULL ||
+        strcasestr(cname, "Backdrop") != NULL ||
+        strcasestr(cname, "BlurView") != NULL ||
+        strcasestr(cname, "BackgroundView") != NULL ||
+        strcasestr(cname, "BgView") != NULL ||
+        strcasestr(cname, "SkinView") != NULL ||
+        strcasestr(cname, "Indicator") != NULL) {
+        return YES;
+    }
+    // Thin horizontal divider lines.
+    if (view.bounds.size.height <= 2.5 && view.bounds.size.width > 40.0) return YES;
+    return NO;
+}
+
+static BOOL NGCustomViewIsPlusCandidate(UIView *view) {
+    if (!view) return NO;
+    NSInteger profile = NGCustomHostProfile();
+    if (profile != NGCustomAppTikTok && profile != NGCustomAppHongguo) return NO;
+    return NGDouyinViewIsPlusCandidate(view);
+}
+
+static BOOL NGCustomViewIsInteractiveSlot(UIView *view) {
+    if (!view || view.hidden || view.alpha <= 0.01) return NO;
+    if ([view isKindOfClass:UIControl.class]) return YES;
+    if ([view isKindOfClass:UICollectionViewCell.class]) return YES;
+    const char *cname = class_getName(object_getClass(view));
+    if (NGCustomClassNameLooksLikeTabSlot(cname)) return YES;
+    for (UIGestureRecognizer *gr in view.gestureRecognizers) {
+        if (gr.enabled && [gr isKindOfClass:UITapGestureRecognizer.class]) return YES;
+    }
+    return NO;
+}
+
+static NSArray<UIView *> *NGCustomValidatedControls(UIView *bar, NSMutableArray<UIView *> *controls, NSUInteger maxCount) {
+    if (!bar || controls.count < 2 || controls.count > maxCount) return nil;
+    CGFloat barW = bar.bounds.size.width;
+    if (!isfinite(barW) || barW < 240.0) return nil;
+    [controls sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        CGFloat ax = [a convertPoint:CGPointMake(CGRectGetMidX(a.bounds), CGRectGetMidY(a.bounds)) toView:bar].x;
+        CGFloat bx = [b convertPoint:CGPointMake(CGRectGetMidX(b.bounds), CGRectGetMidY(b.bounds)) toView:bar].x;
+        return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+    }];
+    if (bar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft) {
+        controls = [[controls.reverseObjectEnumerator allObjects] mutableCopy];
+    }
+    CGFloat minW = CGFLOAT_MAX, maxW = 0.0;
+    CGFloat firstMidY = NAN;
+    CGFloat prevMidX = NAN;
+    CGFloat prevMaxX = -CGFLOAT_MAX;
+    CGFloat coveredW = 0.0;
+    CGRect insetBounds = CGRectInset(bar.bounds, -6.0, -10.0);
+    for (UIView *c in controls) {
+        CGRect f = [c convertRect:c.bounds toView:bar];
+        if (!isfinite(f.origin.x) || !isfinite(f.origin.y) ||
+            !isfinite(f.size.width) || !isfinite(f.size.height)) return nil;
+        if (f.size.width < 26.0 || f.size.height < 22.0) return nil;
+        CGFloat midX = CGRectGetMidX(f);
+        CGFloat midY = CGRectGetMidY(f);
+        if (!CGRectContainsPoint(insetBounds, CGPointMake(midX, midY))) return nil;
+        if (isfinite(firstMidY) && fabs(midY - firstMidY) > 18.0) return nil;
+        if (!isfinite(firstMidY)) firstMidY = midY;
+        if (isfinite(prevMidX) && fabs(midX - prevMidX) < 16.0) return nil;
+        if (bar.effectiveUserInterfaceLayoutDirection != UIUserInterfaceLayoutDirectionRightToLeft) {
+            if (prevMaxX > -1e6 && f.origin.x < prevMaxX - 12.0) return nil;
+            prevMaxX = CGRectGetMaxX(f);
+        }
+        prevMidX = midX;
+        if (f.size.width < minW) minW = f.size.width;
+        if (f.size.width > maxW) maxW = f.size.width;
+        coveredW += f.size.width;
+    }
+    if (minW <= 0.0 || (maxW / minW) > 1.75) return nil;
+    if (coveredW < barW * 0.52) return nil;
+    return controls;
+}
+
+static NSArray<UIView *> *NGCustomTabControls(UIView *bar) {
+    if (!bar || !bar.window || !NGSystemTabIsCustomTargetHost()) return nil;
+    NSUInteger maxSlots = (NGCustomHostProfile() == NGCustomAppX) ? 6 : 5;
+    Class sysBtn = NGTabBarButtonClass();
+
+    // 1. Check explicit tabViews / tabButtons / itemViews / buttons arrays exposed on bar or its VC.
+    static NSArray<NSString *> *arraySels;
+    static dispatch_once_t selOnce;
+    dispatch_once(&selOnce, ^{
+        arraySels = @[@"tabViews", @"tabButtons", @"tabBarButtons", @"itemViews", @"tabItems", @"buttons"];
+    });
+    id sources[2] = { bar, nil };
+    UIResponder *resp = bar.nextResponder;
+    for (int hop = 0; resp && hop < 6; ++hop) {
+        if ([resp isKindOfClass:UIViewController.class]) { sources[1] = resp; break; }
+        resp = resp.nextResponder;
+    }
+    for (int s = 0; s < 2; ++s) {
+        id src = sources[s];
+        if (!src) continue;
+        for (NSString *name in arraySels) {
+            SEL sel = NSSelectorFromString(name);
+            Method m = sel ? class_getInstanceMethod(object_getClass(src), sel) : NULL;
+            if (!m || method_getNumberOfArguments(m) != 2) continue;
+            char ret[16] = {0};
+            method_getReturnType(m, ret, sizeof(ret));
+            if (ret[0] != '@') continue;
+            id arrObj = ((id (*)(id, SEL))objc_msgSend)(src, sel);
+            if (![arrObj isKindOfClass:NSArray.class]) continue;
+            NSArray *arr = (NSArray *)arrObj;
+            if (arr.count < 2 || arr.count > maxSlots + 1) continue;
+            NSMutableArray<UIView *> *found = [NSMutableArray arrayWithCapacity:arr.count];
+            for (id elem in arr) {
+                if (![elem isKindOfClass:UIView.class]) continue;
+                UIView *v = (UIView *)elem;
+                if (v.hidden || v.alpha <= 0.01 || CGRectIsEmpty(v.bounds)) continue;
+                if (![v isDescendantOfView:bar]) continue;
+                if (NGCustomViewIsPlusCandidate(v)) continue;
+                [found addObject:v];
+            }
+            NSArray<UIView *> *valid = NGCustomValidatedControls(bar, found, maxSlots);
+            if (valid) return valid;
+        }
+    }
+
+    // 2. BFS inside bar for interactive slot views (UIControl / TabItem / TabView / UICollectionViewCell / tap-gesture view).
+    NSMutableArray<UIView *> *slots = [NSMutableArray arrayWithCapacity:maxSlots];
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithCapacity:32];
+    NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithCapacity:32];
+    for (UIView *sub in bar.subviews) {
+        [queue addObject:sub];
+        [depths addObject:@(1)];
+    }
+    for (NSUInteger i = 0; i < queue.count && i < 192; ++i) {
+        UIView *sub = queue[i];
+        NSInteger depth = depths[i].integerValue;
+        if (sub.hidden || sub.alpha <= 0.01) continue;
+        if (NGCustomViewIsChrome(sub)) continue;
+        if (sysBtn && [sub isKindOfClass:sysBtn]) continue;
+        if (NGCustomViewIsPlusCandidate(sub)) continue;
+        if (NGCustomViewIsInteractiveSlot(sub)) {
+            CGRect f = [sub convertRect:sub.bounds toView:bar];
+            // Skip full-bar wrapper views (e.g. a container spanning >= 85% width with a tap gesture).
+            if (f.size.width >= 26.0 && f.size.width < bar.bounds.size.width * 0.65 && f.size.height >= 22.0) {
+                [slots addObject:sub];
+                continue;
+            }
+        }
+        if (depth < 4 && queue.count + sub.subviews.count <= 192) {
+            for (UIView *child in sub.subviews) {
+                [queue addObject:child];
+                [depths addObject:@(depth + 1)];
+            }
+        }
+    }
+    NSArray<UIView *> *validSlots = NGCustomValidatedControls(bar, slots, maxSlots);
+    if (validSlots) return validSlots;
+
+    // 3. Uniform side-by-side non-chrome children (for bars using a single bar-level tap gesture / touchesEnded).
+    NSArray<UIView *> *containers = @[bar];
+    for (UIView *sub in bar.subviews) {
+        if (!sub.hidden && sub.alpha > 0.01 && !NGCustomViewIsChrome(sub) &&
+            sub.bounds.size.width >= bar.bounds.size.width * 0.85 && sub.subviews.count >= 2 && sub.subviews.count <= maxSlots + 2) {
+            containers = @[bar, sub];
+            break;
+        }
+    }
+    for (UIView *c in containers) {
+        NSMutableArray<UIView *> *row = [NSMutableArray arrayWithCapacity:maxSlots];
+        for (UIView *sub in c.subviews) {
+            if (sub.hidden || sub.alpha <= 0.01 || NGCustomViewIsChrome(sub)) continue;
+            if (sysBtn && [sub isKindOfClass:sysBtn]) continue;
+            if (NGCustomViewIsPlusCandidate(sub)) continue;
+            if ([sub isKindOfClass:UILabel.class] || [sub isKindOfClass:UIImageView.class]) continue;
+            CGRect f = [sub convertRect:sub.bounds toView:bar];
+            if (f.size.width >= 28.0 && f.size.width < bar.bounds.size.width * 0.60 && f.size.height >= 24.0) {
+                [row addObject:sub];
+            }
+        }
+        NSArray<UIView *> *validRow = NGCustomValidatedControls(bar, row, maxSlots);
+        if (validRow) return validRow;
+    }
+    return nil;
+}
+
+static UIView *NGCustomControllerTabBarCandidate(UIViewController *rootVC) {
+    if (!rootVC) return nil;
+    static NSArray<NSString *> *propNames;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        propNames = @[
+            @"tabBar", @"customTabBar", @"tabBarView", @"bottomTabBar",
+            @"mainTabBar", @"nmTabBar", @"jdTabBar", @"tbTabBar",
+            @"pddTabBar", @"mtTabBar", @"ctTabBar", @"tctTabBar",
+        ];
+    });
+    NSMutableArray<UIViewController *> *vcs = [NSMutableArray arrayWithObject:rootVC];
+    for (NSUInteger i = 0; i < vcs.count && i < 16; ++i) {
+        UIViewController *vc = vcs[i];
+        if ([vc isKindOfClass:UITabBarController.class]) {
+            UITabBar *tb = ((UITabBarController *)vc).tabBar;
+            if (tb.window) return tb;
+        }
+        for (NSString *name in propNames) {
+            SEL sel = NSSelectorFromString(name);
+            Method m = sel ? class_getInstanceMethod(object_getClass(vc), sel) : NULL;
+            if (!m || method_getNumberOfArguments(m) != 2) continue;
+            char ret[16] = {0};
+            method_getReturnType(m, ret, sizeof(ret));
+            if (ret[0] != '@') continue;
+            id obj = ((id (*)(id, SEL))objc_msgSend)(vc, sel);
+            if ([obj isKindOfClass:UIView.class] && ((UIView *)obj).window != nil) {
+                UIView *cand = (UIView *)obj;
+                const char *cname = class_getName(object_getClass(cand));
+                if (!NGCustomClassNameBlacklisted(cname) &&
+                    NGCustomViewHasBarGeometry(cand, cand.window) &&
+                    NGCustomTabControls(cand) != nil) {
+                    return cand;
+                }
+            }
+        }
+        if ([vc isKindOfClass:UINavigationController.class]) {
+            UIViewController *first = ((UINavigationController *)vc).viewControllers.firstObject;
+            if (first && ![vcs containsObject:first]) [vcs addObject:first];
+        }
+        for (UIViewController *child in vc.childViewControllers) {
+            if (vcs.count < 16 && ![vcs containsObject:child]) [vcs addObject:child];
+        }
+    }
+    return nil;
+}
+
+static void NGCustomLogOnce(UIView *bar, NSArray<UIView *> *controls, UIView *plus, BOOL dark) {
+    static BOOL gLogged = NO;
+    if (gLogged || !bar) return;
+    gLogged = YES;
+    NSString *barCls = NSStringFromClass(object_getClass(bar));
+    NSString *slotCls = controls.firstObject ? NSStringFromClass(object_getClass(controls.firstObject)) : @"none";
+    NSString *superCls = bar.superview ? NSStringFromClass(object_getClass(bar.superview)) : @"nil";
+    NSString *note = [NSString stringWithFormat:@"custom-bar:profile=%ld,cls=%@,slot=%@,n=%lu,plus=%d,dark=%d,super=%@",
+                      (long)NGCustomHostProfile(), barCls, slotCls,
+                      (unsigned long)controls.count, plus != nil ? 1 : 0, dark ? 1 : 0, superCls];
+    NGSystemTabNote(note, bar);
+}
+
+UIView * _Nullable NGSystemTabFindCustomBarInWindow(UIWindow *window) {
+    if (!window || !NGSystemTabIsCustomTargetHost()) return nil;
+    if (NGSystemTabIsDouyinHost() && NGDouyinActiveBar && NGDouyinActiveBar.window == window) {
+        return nil;
+    }
+
+    // Fast path 1: already verified active bar in this window.
+    UIView *active = NGCustomActiveBar;
+    if (active && active.window == window && !active.hidden && active.alpha > 0.01 &&
+        NGCustomViewHasBarGeometry(active, window)) {
+        return active;
+    }
+
+    // Fast path 2: root view controller's exposed tabBar / customTabBar / tabBarView.
+    UIView *vcCand = NGCustomControllerTabBarCandidate(window.rootViewController);
+    if (vcCand && vcCand.window == window && !NGSystemTabIsDouyinBar(vcCand)) {
+        objc_setAssociatedObject(vcCand, &NGCustomBarTagKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return vcCand;
+    }
+
+    // Fast path 3: bounded bottom-docked BFS with strict 4-gate safety filter.
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:window];
+    NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@(0)];
+    UIView *bestNamed = nil;
+    NSInteger bestNamedDepth = -1;
+    UIView *bestGeneric = nil;
+    NSInteger bestGenericDepth = -1;
+    Class xNavBarCls = NSClassFromString(@"_TtC11XNavigation10TabBarView") ?: NSClassFromString(@"XNavigation.TabBarView");
+    Class tfnBarCls = NSClassFromString(@"TFNCustomTabBar");
+
+    for (NSUInteger i = 0; i < queue.count && i < 512; ++i) {
+        UIView *view = queue[i];
+        NSInteger depth = depths[i].integerValue;
+        if (view != window) {
+            if (view.hidden || view.alpha <= 0.01) continue;
+            const char *cname = class_getName(object_getClass(view));
+            if (NGCustomClassNameBlacklisted(cname)) continue;
+            if (NGSystemTabIsDouyinBar(view)) continue;
+
+            if (NGCustomViewHasBarGeometry(view, window) &&
+                !NGCustomViewHasDisqualifyingDescendant(view) &&
+                !NGCustomViewIsInPushedDetailController(view)) {
+                BOOL isExactKnown = (xNavBarCls && [view isKindOfClass:xNavBarCls]) ||
+                                    (tfnBarCls && [view isKindOfClass:tfnBarCls]) ||
+                                    (NGCustomVerifiedBarClass && [view isKindOfClass:NGCustomVerifiedBarClass]);
+                BOOL namedLikeTabBar = isExactKnown || [view isKindOfClass:UITabBar.class] ||
+                                       NGCustomClassNameLooksLikeTabBar(cname);
+                NSArray<UIView *> *slots = NGCustomTabControls(view);
+                if (slots) {
+                    BOOL slotNamed = NO;
+                    for (UIView *sl in slots) {
+                        if (NGCustomClassNameLooksLikeTabSlot(class_getName(object_getClass(sl)))) {
+                            slotNamed = YES;
+                            break;
+                        }
+                    }
+                    if (isExactKnown) {
+                        objc_setAssociatedObject(view, &NGCustomBarTagKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        return view;
+                    }
+                    if (namedLikeTabBar || slotNamed) {
+                        if (depth >= bestNamedDepth) {
+                            bestNamed = view;
+                            bestNamedDepth = depth;
+                        }
+                    } else if (!NGCustomVerifiedBarClass && slots.count >= 3 && depth >= bestGenericDepth) {
+                        bestGeneric = view;
+                        bestGenericDepth = depth;
+                    }
+                }
+            }
+        }
+        if (depth < 20 && queue.count + view.subviews.count <= 512) {
+            for (UIView *child in view.subviews) {
+                [queue addObject:child];
+                [depths addObject:@(depth + 1)];
+            }
+        }
+    }
+    UIView *winner = bestNamed ?: bestGeneric;
+    if (winner) {
+        objc_setAssociatedObject(winner, &NGCustomBarTagKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return winner;
+}
+
+UIView * _Nullable NGSystemTabCustomPlusButton(UIView *bar) {
+    if (!bar || !bar.window || !NGSystemTabIsCustomBar(bar)) return nil;
+    NSInteger profile = NGCustomHostProfile();
+    if (profile != NGCustomAppTikTok && profile != NGCustomAppHongguo) return nil;
+    NSMutableArray<UIView *> *queue = [bar.subviews mutableCopy];
+    for (NSUInteger i = 0; i < queue.count && i < 128; ++i) {
+        UIView *sub = queue[i];
+        if (sub.hidden || sub.alpha <= 0.01 || NGCustomViewIsChrome(sub)) continue;
+        if (NGCustomViewIsPlusCandidate(sub) && !CGRectIsEmpty(sub.bounds) && NGDouyinViewHasInteractiveAction(sub)) {
+            return sub;
+        }
+        if (queue.count + sub.subviews.count <= 128) [queue addObjectsFromArray:sub.subviews];
+    }
+    return nil;
+}
+
+BOOL NGActivateCustomPlusButton(UIView *bar) {
+    if (!NSThread.isMainThread || NGSystemTabIsCapturing() || !NGSystemTabIsCustomBar(bar)) return NO;
+    UIView *plus = NGSystemTabCustomPlusButton(bar);
+    if (!plus || !plus.window) return NO;
+    return NGCustomActivateControl(bar, plus, -1);
+}
+
+BOOL NGSystemTabCustomBarIsSlim(UIView *bar) {
+    if (!bar) return NO;
+    if (NGSystemTabIsDouyinBar(bar)) return YES;
+    NSInteger profile = NGCustomHostProfile();
+    if (profile == NGCustomAppX || profile == NGCustomAppTikTok) return YES;
+    if (profile == NGCustomAppHongguo || profile == NGCustomAppSodaMusic) {
+        return NGSystemTabCustomBarWantsTextOnly(bar);
+    }
+    return NO;
+}
+
+BOOL NGSystemTabCustomBarWantsTextOnly(UIView *bar) {
+    if (!bar || !NGSystemTabIsCustomBar(bar)) return NO;
+    NSInteger profile = NGCustomHostProfile();
+    if (profile != NGCustomAppTikTok && profile != NGCustomAppHongguo && profile != NGCustomAppSodaMusic) {
+        return NO;
+    }
+    NSArray<UIView *> *controls = NGCustomTabControls(bar);
+    if (controls.count < 2) return NO;
+    CGFloat scale = bar.traitCollection.displayScale;
+    if (!isfinite(scale) || scale <= 0.0) scale = 3.0;
+    NSUInteger withTitle = 0, withImage = 0;
+    for (UIView *c in controls) {
+        if (NGCustomButtonTitle(c, nil).length > 0) withTitle++;
+        if (NGTabExtractImageFromSubtree(c, MAX(c.bounds.size.width, 64.0), scale, NO) != nil) withImage++;
+    }
+    return withTitle >= controls.count && withImage == 0;
+}
+
+static BOOL NGImageIsMulticolor(UIImage *image) {
+    CGImageRef cg = image.CGImage;
+    if (!cg) return NO;
+    const size_t w = 16, h = 16;
+    uint8_t buf[16 * 16 * 4];
+    memset(buf, 0, sizeof(buf));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(buf, w, h, 8, w * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return NO;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cg);
+    CGContextRelease(ctx);
+
+    NSUInteger opaqueCount = 0;
+    NSUInteger chromaCount = 0;
+    BOOL hasRed = NO, hasGreen = NO, hasBlue = NO;
+    CGFloat minLuma = 1.0, maxLuma = 0.0;
+    for (size_t i = 0; i < w * h; ++i) {
+        uint8_t a = buf[i * 4 + 3];
+        if (a < 48) continue;
+        opaqueCount++;
+        CGFloat af = (CGFloat)a / 255.0;
+        CGFloat r = MIN(1.0, ((CGFloat)buf[i * 4 + 0] / 255.0) / af);
+        CGFloat g = MIN(1.0, ((CGFloat)buf[i * 4 + 1] / 255.0) / af);
+        CGFloat b = MIN(1.0, ((CGFloat)buf[i * 4 + 2] / 255.0) / af);
+        CGFloat mx = MAX(r, MAX(g, b));
+        CGFloat mn = MIN(r, MIN(g, b));
+        CGFloat luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if (luma < minLuma) minLuma = luma;
+        if (luma > maxLuma) maxLuma = luma;
+        if ((mx - mn) > 0.24) {
+            chromaCount++;
+            if (r > g + 0.18 && r > b + 0.18) hasRed = YES;
+            if (g > r + 0.18 && g > b + 0.18) hasGreen = YES;
+            if (b > r + 0.18 && b > g + 0.18) hasBlue = YES;
+        }
+    }
+    if (opaqueCount == 0) return NO;
+    int hueBuckets = (hasRed ? 1 : 0) + (hasGreen ? 1 : 0) + (hasBlue ? 1 : 0);
+    if (hueBuckets >= 2) return YES;
+    // Brand-colored single-hue filled icons (e.g. Taobao orange, JD red, Meituan yellow)
+    // with substantial colorful pixels and luminance variation preserve original rendering.
+    if (chromaCount >= MAX((NSUInteger)6, opaqueCount / 5) && (maxLuma - minLuma) > 0.22) {
+        return YES;
+    }
+    return NO;
+}
+
+static UIImage *NGCustomRenderGlyphLabel(UILabel *label, CGFloat scale) {
+    if (!label || label.hidden || label.alpha <= 0.01) return nil;
+    NSString *text = label.text;
+    if (text.length == 0 || text.length > 2) return nil;
+    UIFont *font = label.font;
+    if (!font || font.pointSize < 16.0) return nil;
+    unichar ch = [text characterAtIndex:0];
+    BOOL isPUA = (ch >= 0xE000 && ch <= 0xF8FF);
+    if (!isPUA && font.pointSize < 20.0) return nil;
+    CGSize sz = CGSizeMake(28.0, 28.0);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    fmt.scale = (isfinite(scale) && scale > 0.0) ? scale : 3.0;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt];
+    UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        (void)ctx;
+        NSDictionary *attrs = @{
+            NSFontAttributeName: font,
+            NSForegroundColorAttributeName: UIColor.whiteColor,
+        };
+        CGSize m = [text sizeWithAttributes:attrs];
+        CGRect r = CGRectMake((sz.width - m.width) * 0.5, (sz.height - m.height) * 0.5, m.width, m.height);
+        [text drawInRect:r withAttributes:attrs];
+    }];
+    return NGSystemTabImageIsVisible(img) ? [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] : nil;
+}
+
+static UIImage *NGCustomApplyImageRenderingMode(UIImage *image, BOOL forceTemplate) {
+    if (!image) return nil;
+    if (forceTemplate) return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    if (NGImageIsMulticolor(image)) {
+        return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    }
+    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+UIImage * _Nullable NGSystemTabCustomIconForState(UIView *bar, UIView *control, NSInteger index, NSInteger count, BOOL selected) {
+    if (!bar || !control) return nil;
+    CGFloat scale = bar.traitCollection.displayScale;
+    if (!isfinite(scale) || scale <= 0.0) scale = bar.window.screen.scale ?: UIScreen.mainScreen.scale;
+    CGFloat slotW = MAX(control.bounds.size.width, 64.0);
+    BOOL forceTemplate = (NGCustomHostProfile() == NGCustomAppX || NGCustomHostProfile() == NGCustomAppTikTok);
+
+    // 1. UIButton explicit state images.
+    if ([control isKindOfClass:UIButton.class]) {
+        UIButton *btn = (UIButton *)control;
+        UIImage *img = selected
+            ? ([btn imageForState:UIControlStateSelected] ?: [btn imageForState:UIControlStateHighlighted] ?: btn.currentImage)
+            : ([btn imageForState:UIControlStateNormal] ?: btn.currentImage);
+        if (NGSystemTabImageIsVisible(img)) {
+            return NGCustomApplyImageRenderingMode(img, forceTemplate);
+        }
+    }
+
+    // 2. Direct UIImageView / UIButton / CALayer.contents inside slot.
+    UIImage *direct = NGTabExtractImageFromSubtree(control, slotW, scale, NO);
+    if (NGSystemTabImageIsVisible(direct)) {
+        return NGCustomApplyImageRenderingMode(direct, forceTemplate);
+    }
+
+    // 3. Icon-font UILabel (e.g. Taobao omni.ttf, Meituan RooIconFont, Soda Music iconfont.ttf).
+    NSMutableArray<UIView *> *q = [control.subviews mutableCopy];
+    for (NSUInteger i = 0; i < q.count && i < 48; ++i) {
+        UIView *v = q[i];
+        if (v.hidden || v.alpha <= 0.01) continue;
+        if ([v isKindOfClass:UILabel.class]) {
+            UIImage *glyph = NGCustomRenderGlyphLabel((UILabel *)v, scale);
+            if (glyph) return glyph;
+        }
+        if (q.count + v.subviews.count <= 48) [q addObjectsFromArray:v.subviews];
+    }
+
+    // 4. Snapshot vector/Lottie/PAG/GIF/custom icon subview cleanly (excluding text labels & badges).
+    UIImage *snapped = NGSystemTabBarIconForTab(bar, control, index, count);
+    if (NGSystemTabImageIsVisible(snapped)) {
+        return NGCustomApplyImageRenderingMode(snapped, forceTemplate);
+    }
+    return nil;
+}
+
+static NSString *NGCustomCleanA11yTitle(NSString *raw) {
+    if (!raw.length) return nil;
+    NSString *s = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSArray<NSString *> *seps = @[@",", @"，", @"。", @" "];
+    for (NSString *sep in seps) {
+        NSRange r = [s rangeOfString:sep];
+        if (r.location != NSNotFound && r.location >= 1) {
+            NSString *head = [s substringToIndex:r.location];
+            if (head.length >= 1 && head.length <= 8) s = head;
+        }
+    }
+    s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (s.length == 0 || s.length > 8) return nil;
+    return s;
+}
+
+static UILabel *NGCustomPrimaryTitleLabel(UIView *control, NSString *badgeValue) {
+    if (!control) return nil;
+    UILabel *best = nil;
+    CGFloat bestY = -CGFLOAT_MAX;
+    NSMutableArray<UIView *> *q = [control.subviews mutableCopy];
+    for (NSUInteger i = 0; i < q.count && i < 48; ++i) {
+        UIView *v = q[i];
+        if (v.hidden || v.alpha <= 0.01) continue;
+        const char *cname = class_getName(object_getClass(v));
+        if (cname && (strcasestr(cname, "badge") != NULL || strcasestr(cname, "reddot") != NULL ||
+                      strcasestr(cname, "unread") != NULL || strcasestr(cname, "bubble") != NULL ||
+                      strcasestr(cname, "corner") != NULL || strcasestr(cname, "tag") != NULL)) {
+            continue;
+        }
+        if ([v isKindOfClass:UILabel.class]) {
+            UILabel *lbl = (UILabel *)v;
+            NSString *t = [lbl.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (t.length == 0 || t.length > 10) continue;
+            if (badgeValue.length > 0 && [t isEqualToString:badgeValue]) continue;
+            // Skip icon-font PUA glyphs.
+            unichar ch = [t characterAtIndex:0];
+            if (t.length <= 2 && ch >= 0xE000 && ch <= 0xF8FF) continue;
+            // Skip pure numeric badge text.
+            NSCharacterSet *nonDigits = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789+"] invertedSet];
+            if ([t rangeOfCharacterFromSet:nonDigits].location == NSNotFound) continue;
+            CGRect f = [lbl convertRect:lbl.bounds toView:control];
+            if (CGRectGetMidY(f) > bestY) {
+                bestY = CGRectGetMidY(f);
+                best = lbl;
+            }
+            continue;
+        }
+        if (q.count + v.subviews.count <= 48) [q addObjectsFromArray:v.subviews];
+    }
+    return best;
+}
+
+static NSString *NGCustomButtonTitle(UIView *control, NSString *badgeValue) {
+    if (!control) return nil;
+    if (NGCustomHostProfile() == NGCustomAppX) return nil;
+    UILabel *lbl = NGCustomPrimaryTitleLabel(control, badgeValue);
+    if (lbl.text.length > 0) {
+        return [lbl.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    }
+    if ([control isKindOfClass:UIButton.class]) {
+        NSString *bt = [((UIButton *)control).currentTitle stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (bt.length > 0 && bt.length <= 10 && ![bt isEqualToString:badgeValue]) return bt;
+    }
+    NSString *a11y = NGCustomCleanA11yTitle(control.accessibilityLabel);
+    if (a11y.length > 0 && ![a11y isEqualToString:badgeValue]) return a11y;
+    return nil;
+}
+
+static NSString *NGCustomBadgeValue(UIView *control) {
+    if (!control) return nil;
+    NSMutableArray<UIView *> *q = [control.subviews mutableCopy];
+    BOOL sawRedDot = NO;
+    CGRect cb = control.bounds;
+    for (NSUInteger i = 0; i < q.count && i < 48; ++i) {
+        UIView *v = q[i];
+        if (v.hidden || v.alpha <= 0.01 || CGRectIsEmpty(v.bounds)) continue;
+        const char *cname = class_getName(object_getClass(v));
+        BOOL looksBadge = (cname != NULL) &&
+            (strcasestr(cname, "badge") != NULL || strcasestr(cname, "reddot") != NULL ||
+             strcasestr(cname, "unread") != NULL || strcasestr(cname, "remind") != NULL ||
+             strcasestr(cname, "redpoint") != NULL);
+        if (looksBadge) {
+            // Check if badge exposes a visible numeric label inside.
+            if ([v isKindOfClass:UILabel.class]) {
+                NSString *t = [((UILabel *)v).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if (t.length > 0 && t.length <= 4) return t;
+            }
+            for (UIView *sub in v.subviews) {
+                if (!sub.hidden && sub.alpha > 0.01 && [sub isKindOfClass:UILabel.class]) {
+                    NSString *t = [((UILabel *)sub).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                    if (t.length > 0 && t.length <= 4) return t;
+                }
+            }
+            if (v.bounds.size.width >= 4.0 && v.bounds.size.height >= 4.0 &&
+                v.bounds.size.width <= 36.0 && v.bounds.size.height <= 24.0) {
+                sawRedDot = YES;
+            }
+            continue;
+        }
+        // Heuristic: small reddish pill/dot in top-right quadrant of slot.
+        if (v.bounds.size.width >= 5.0 && v.bounds.size.width <= 34.0 &&
+            v.bounds.size.height >= 5.0 && v.bounds.size.height <= 20.0) {
+            CGRect f = [v convertRect:v.bounds toView:control];
+            if (CGRectGetMidX(f) >= cb.size.width * 0.45 && CGRectGetMidY(f) <= cb.size.height * 0.55) {
+                UIColor *bg = v.backgroundColor;
+                if (bg) {
+                    CGFloat r = 0, g = 0, b = 0, a = 0;
+                    if ([bg getRed:&r green:&g blue:&b alpha:&a] && a > 0.7 && r > 0.75 && g < 0.35 && b < 0.35) {
+                        if ([v isKindOfClass:UILabel.class]) {
+                            NSString *t = [((UILabel *)v).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                            if (t.length > 0 && t.length <= 4) return t;
+                        }
+                        sawRedDot = YES;
+                        continue;
+                    }
+                }
+            }
+        }
+        if (q.count + v.subviews.count <= 48) [q addObjectsFromArray:v.subviews];
+    }
+    return sawRedDot ? @"\u200B" : nil;
+}
+
+static BOOL NGCustomViewHasSelectedFlag(UIView *view) {
+    if (!view) return NO;
+    if ([view isKindOfClass:UIControl.class] && ((UIControl *)view).selected) return YES;
+    if ((view.accessibilityTraits & UIAccessibilityTraitSelected) != 0) return YES;
+    static NSArray<NSString *> *boolSels;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        boolSels = @[@"isSelected", @"selected", @"isChecked", @"isActive", @"isCurrent"];
+    });
+    for (NSString *name in boolSels) {
+        SEL sel = NSSelectorFromString(name);
+        if (!sel || ![view respondsToSelector:sel]) continue;
+        Method m = class_getInstanceMethod(object_getClass(view), sel);
+        if (!m || method_getNumberOfArguments(m) != 2) continue;
+        char ret[16] = {0};
+        method_getReturnType(m, ret, sizeof(ret));
+        if (ret[0] == 'B' || ret[0] == 'c') {
+            if (((BOOL (*)(id, SEL))objc_msgSend)(view, sel)) return YES;
+        }
+    }
+    SEL statusSel = NSSelectorFromString(@"status");
+    if (statusSel && [view respondsToSelector:statusSel]) {
+        Method m = class_getInstanceMethod(object_getClass(view), statusSel);
+        if (m && method_getNumberOfArguments(m) == 2) {
+            char ret[16] = {0};
+            method_getReturnType(m, ret, sizeof(ret));
+            if (ret[0] == 'q' || ret[0] == 'Q' || ret[0] == 'l' || ret[0] == 'L' || ret[0] == 'i' || ret[0] == 'I') {
+                NSInteger st = (NSInteger)((long long (*)(id, SEL))objc_msgSend)(view, statusSel);
+                if (st == 2) return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static NSInteger NGCustomSelectedIndex(UIView *bar, NSArray<UIView *> *controls) {
+    if (!bar || controls.count == 0) return -1;
+    NSUInteger n = controls.count;
+
+    // 1. Check UITabBar.selectedItem or owning controller / bar selectedIndex.
+    if ([bar isKindOfClass:UITabBar.class]) {
+        UITabBar *tb = (UITabBar *)bar;
+        if (tb.selectedItem && tb.items.count == n) {
+            NSUInteger idx = [tb.items indexOfObjectIdenticalTo:tb.selectedItem];
+            if (idx != NSNotFound && idx < n) return (NSInteger)idx;
+        }
+    }
+    UIResponder *r = bar.nextResponder;
+    for (int hop = 0; r && hop < 8; ++hop) {
+        if ([r isKindOfClass:UITabBarController.class]) {
+            NSUInteger idx = ((UITabBarController *)r).selectedIndex;
+            if (idx < n) return (NSInteger)idx;
+            break;
+        }
+        if ([r isKindOfClass:UIViewController.class]) {
+            const char *vname = class_getName(object_getClass(r));
+            if (vname && strcasestr(vname, "TabBar") != NULL) {
+                SEL sel = NSSelectorFromString(@"selectedIndex");
+                Method m = sel ? class_getInstanceMethod(object_getClass(r), sel) : NULL;
+                if (m && method_getNumberOfArguments(m) == 2) {
+                    char ret[16] = {0};
+                    method_getReturnType(m, ret, sizeof(ret));
+                    if (ret[0] == 'q' || ret[0] == 'Q' || ret[0] == 'l' || ret[0] == 'L' || ret[0] == 'i' || ret[0] == 'I') {
+                        NSInteger idx = (NSInteger)((long long (*)(id, SEL))objc_msgSend)(r, sel);
+                        if (idx >= 0 && (NSUInteger)idx < n) return idx;
+                    }
+                }
+            }
+        }
+        r = r.nextResponder;
+    }
+    for (NSString *selName in @[@"selectedIndex", @"currentIndex", @"selectedTabIndex"]) {
+        SEL sel = NSSelectorFromString(selName);
+        Method m = sel ? class_getInstanceMethod(object_getClass(bar), sel) : NULL;
+        if (m && method_getNumberOfArguments(m) == 2) {
+            char ret[16] = {0};
+            method_getReturnType(m, ret, sizeof(ret));
+            if (ret[0] == 'q' || ret[0] == 'Q' || ret[0] == 'l' || ret[0] == 'L' || ret[0] == 'i' || ret[0] == 'I') {
+                NSInteger idx = (NSInteger)((long long (*)(id, SEL))objc_msgSend)(bar, sel);
+                if (idx >= 0 && (NSUInteger)idx < n) return idx;
+            }
+        }
+    }
+
+    // 2. Explicit selected / accessibilityTraits / highlighted flag (must be unique 1-of-N).
+    NSInteger uniqueFlag = -1;
+    NSUInteger flagCount = 0;
+    for (NSUInteger i = 0; i < n; ++i) {
+        if (NGCustomViewHasSelectedFlag(controls[i])) {
+            uniqueFlag = (NSInteger)i;
+            flagCount++;
+        }
+    }
+    if (flagCount == 1) return uniqueFlag;
+
+    // Also check direct UIControl / UIImageView child highlight state.
+    uniqueFlag = -1;
+    flagCount = 0;
+    for (NSUInteger i = 0; i < n; ++i) {
+        BOOL hit = NO;
+        for (UIView *sub in controls[i].subviews) {
+            if ([sub isKindOfClass:UIControl.class] && ((UIControl *)sub).selected) { hit = YES; break; }
+            if ([sub isKindOfClass:UIImageView.class] && ((UIImageView *)sub).highlighted) { hit = YES; break; }
+            if ((sub.accessibilityTraits & UIAccessibilityTraitSelected) != 0) { hit = YES; break; }
+        }
+        if (hit) { uniqueFlag = (NSInteger)i; flagCount++; }
+    }
+    if (flagCount == 1) return uniqueFlag;
+
+    // 3. Unique 1-of-N visual outlier on primary UILabel textColor (e.g. Taobao orange / JD red / NetEase red vs gray).
+    if (n >= 3) {
+        CGFloat rs[6] = {0}, gs[6] = {0}, bs[6] = {0};
+        BOOL hasColor[6] = {NO};
+        NSUInteger colorCount = 0;
+        UITraitCollection *tc = bar.traitCollection;
+        for (NSUInteger i = 0; i < n && i < 6; ++i) {
+            UILabel *lbl = NGCustomPrimaryTitleLabel(controls[i], nil);
+            UIColor *col = lbl.textColor ? [lbl.textColor resolvedColorWithTraitCollection:tc] : nil;
+            CGFloat rr = 0, gg = 0, bb = 0, aa = 0;
+            if (col && [col getRed:&rr green:&gg blue:&bb alpha:&aa] && aa > 0.1) {
+                rs[i] = rr; gs[i] = gg; bs[i] = bb;
+                hasColor[i] = YES;
+                colorCount++;
+            }
+        }
+        if (colorCount == n) {
+            for (NSUInteger cand = 0; cand < n; ++cand) {
+                BOOL othersMatch = YES;
+                NSUInteger baseIdx = (cand == 0) ? 1 : 0;
+                for (NSUInteger j = 0; j < n; ++j) {
+                    if (j == cand) continue;
+                    CGFloat d = fabs(rs[j] - rs[baseIdx]) + fabs(gs[j] - gs[baseIdx]) + fabs(bs[j] - bs[baseIdx]);
+                    if (d > 0.10) { othersMatch = NO; break; }
+                }
+                if (othersMatch) {
+                    CGFloat diff = fabs(rs[cand] - rs[baseIdx]) + fabs(gs[cand] - gs[baseIdx]) + fabs(bs[cand] - bs[baseIdx]);
+                    if (diff > 0.14) return (NSInteger)cand;
+                }
+            }
+        }
+    }
+
+    // 4. Last-activated fallback index cached on bar.
+    NSNumber *cached = objc_getAssociatedObject(bar, &NGCustomLastIndexKey);
+    if (cached && cached.integerValue >= 0 && (NSUInteger)cached.integerValue < n) {
+        return cached.integerValue;
+    }
+    return 0;
+}
+
+static NSInteger NGCustomBarVisualIsDark(UIView *bar, NSArray<UIView *> *controls) {
+    if (!bar) return -1;
+    UITraitCollection *tc = bar.traitCollection;
+    // 1. Inspect bar background & immediate opaque background subviews.
+    NSMutableArray<UIView *> *bgCandidates = [NSMutableArray arrayWithObject:bar];
+    for (UIView *sub in bar.subviews) {
+        if (!sub.hidden && sub.alpha > 0.3 && sub.bounds.size.width >= bar.bounds.size.width * 0.85) {
+            [bgCandidates addObject:sub];
+        }
+    }
+    for (UIView *v in bgCandidates) {
+        UIColor *bg = v.backgroundColor;
+        if (!bg) continue;
+        UIColor *resolved = [bg resolvedColorWithTraitCollection:tc];
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if ([resolved getRed:&r green:&g blue:&b alpha:&a] && a >= 0.45) {
+            CGFloat luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            if (luma < 0.30) return 1;
+            if (luma > 0.72) return 0;
+        }
+    }
+    // 2. Inspect label brightness across slots (bright white text => dark bar; dark charcoal => light bar).
+    NSUInteger lightText = 0, darkText = 0;
+    for (UIView *c in controls) {
+        UILabel *lbl = NGCustomPrimaryTitleLabel(c, nil);
+        if (!lbl || !lbl.textColor) continue;
+        CGFloat luma = 0;
+        if (NGColorLuminance([lbl.textColor resolvedColorWithTraitCollection:tc], &luma)) {
+            if (luma > 0.78) lightText++;
+            else if (luma < 0.35) darkText++;
+        }
+    }
+    if (lightText > 0 && darkText == 0) return 1;
+    if (darkText > 0 && lightText == 0) return 0;
+    return -1;
+}
+
+static UIUserInterfaceStyle NGCustomEffectiveStyle(UIView *bar, UIUserInterfaceStyle baseStyle) {
+    if (!bar) return baseStyle;
+    NSArray<UIView *> *controls = NGCustomTabControls(bar);
+    NSInteger visDark = NGCustomBarVisualIsDark(bar, controls);
+    if (visDark == 1) return UIUserInterfaceStyleDark;
+    if (visDark == 0) return UIUserInterfaceStyleLight;
+    if (baseStyle != UIUserInterfaceStyleUnspecified) return baseStyle;
+    UIUserInterfaceStyle ts = bar.traitCollection.userInterfaceStyle;
+    if (ts != UIUserInterfaceStyleUnspecified) return ts;
+    // Video/music dark-first defaults when ambiguous.
+    NSInteger profile = NGCustomHostProfile();
+    if (profile == NGCustomAppTikTok || profile == NGCustomAppSodaMusic) {
+        return UIUserInterfaceStyleDark;
+    }
+    return UIUserInterfaceStyleLight;
+}
+
+static UIColor *NGCustomPreferredSelectedTint(UIView *bar, UIUserInterfaceStyle effectiveStyle, UIView *selectedControl) {
+    BOOL isDark = (effectiveStyle == UIUserInterfaceStyleDark) ||
+        (effectiveStyle == UIUserInterfaceStyleUnspecified && bar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    UITraitCollection *traits = [UITraitCollection traitCollectionWithUserInterfaceStyle:
+        (isDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight)];
+    if (NGCustomHostProfile() == NGCustomAppX || NGCustomHostProfile() == NGCustomAppTikTok) {
+        return isDark ? UIColor.whiteColor : UIColor.blackColor;
+    }
+    if (selectedControl) {
+        UILabel *lbl = NGCustomPrimaryTitleLabel(selectedControl, nil);
+        CGFloat chroma = 0, luma = 0;
+        if (lbl.textColor && NGColorRelativeLuminance(lbl.textColor, traits, &chroma, &luma)) {
+            BOOL ok = isDark ? ((chroma > 0.18 && luma >= 0.14) || luma >= 0.45) : (luma <= 0.78);
+            if (ok) return [lbl.textColor resolvedColorWithTraitCollection:traits];
+        }
+    }
+    return isDark ? UIColor.whiteColor : (bar.tintColor ?: UIColor.systemBlueColor);
+}
+
+static UIColor *NGCustomPreferredUnselectedTint(UIView *bar, UIUserInterfaceStyle effectiveStyle) {
+    BOOL isDark = (effectiveStyle == UIUserInterfaceStyleDark) ||
+        (effectiveStyle == UIUserInterfaceStyleUnspecified && bar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    if (isDark) {
+        return [UIColor colorWithWhite:1.0 alpha:0.62];
+    }
+    return [UIColor colorWithWhite:0.0 alpha:0.56];
+}
+
+void NGSystemTabStyleCustomGlass(UIView *glass, UIView *bar, BOOL dark) {
+    if (!glass || !NGSystemTabIsCustomTargetHost()) return;
+    (void)bar;
+    // Reuse the verified 0.3.46 clear dark glass purifier so dark pages (TikTok, Hongguo,
+    // Soda Music, X dark, Taobao/PDD video tabs) stay crystal-clear instead of muddy gray,
+    // and light pages automatically restore crisp system light liquid glass.
+    NGSystemTabStyleDouyinGlass(glass, dark);
+}
+
+void NGSystemTabAttachCustomGestures(UIView *glass, UIView *bar) {
+    (void)bar;
+    if (!glass || !NGSystemTabIsCustomTargetHost()) return;
+    NGDouyinWrapGlassGestures(glass);
+}
+
+static BOOL NGCustomActivateControl(UIView *bar, UIView *control, NSInteger index) {
+    if (!bar || !control || !control.window) return NO;
+    BOOL fired = NO;
+
+    // 1. Direct UIControl target-action on control itself (TouchUpInside / Primary / TouchDown).
+    if ([control isKindOfClass:UIControl.class]) {
+        UIControl *ctrl = (UIControl *)control;
+        UIControlEvents ev = NGDouyinActivationEvents(ctrl);
+        if (ev) {
+            [ctrl sendActionsForControlEvents:ev];
+            fired = YES;
+        }
+    }
+
+    // 2. Inner UIControl inside control.
+    if (!fired) {
+        NSMutableArray<UIView *> *q = [control.subviews mutableCopy];
+        for (NSUInteger i = 0; i < q.count && i < 32; ++i) {
+            UIView *sub = q[i];
+            if (sub.hidden || sub.alpha <= 0.01) continue;
+            if ([sub isKindOfClass:UIControl.class]) {
+                UIControl *ctrl = (UIControl *)sub;
+                UIControlEvents ev = NGDouyinActivationEvents(ctrl);
+                if (ev) {
+                    [ctrl sendActionsForControlEvents:ev];
+                    fired = YES;
+                    break;
+                }
+            }
+            if (q.count + sub.subviews.count <= 32) [q addObjectsFromArray:sub.subviews];
+        }
+    }
+
+    // 3. UITapGestureRecognizer target-action on control or its subviews.
+    if (!fired) {
+        if (NGInvokeTapGestureTargets(control)) {
+            fired = YES;
+        }
+    }
+
+    // 4. UICollectionViewCell-based tab bar: drive selectItemAtIndexPath + delegate.
+    if (!fired && [control isKindOfClass:UICollectionViewCell.class]) {
+        UICollectionViewCell *cell = (UICollectionViewCell *)control;
+        UIView *cur = cell.superview;
+        UICollectionView *cv = nil;
+        for (int hop = 0; cur && hop < 4; ++hop) {
+            if ([cur isKindOfClass:UICollectionView.class]) { cv = (UICollectionView *)cur; break; }
+            cur = cur.superview;
+        }
+        if (cv) {
+            NSIndexPath *ip = [cv indexPathForCell:cell];
+            if (ip) {
+                [cv selectItemAtIndexPath:ip animated:NO scrollPosition:UICollectionViewScrollPositionNone];
+                if ([cv.delegate respondsToSelector:@selector(collectionView:didSelectItemAtIndexPath:)]) {
+                    [cv.delegate collectionView:cv didSelectItemAtIndexPath:ip];
+                }
+                fired = YES;
+            }
+        }
+    }
+
+    // 5. Owning UITabBarController or custom tab controller / bar index switchers.
+    if (!fired && index >= 0) {
+        UIResponder *r = bar.nextResponder;
+        for (int hop = 0; r && hop < 10; ++hop) {
+            if ([r isKindOfClass:UITabBarController.class]) {
+                UITabBarController *tbc = (UITabBarController *)r;
+                if ((NSUInteger)index < tbc.viewControllers.count) {
+                    tbc.selectedIndex = (NSUInteger)index;
+                    if ([bar isKindOfClass:UITabBar.class]) {
+                        UITabBar *tb = (UITabBar *)bar;
+                        if ((NSUInteger)index < tb.items.count &&
+                            [tbc respondsToSelector:@selector(tabBar:didSelectItem:)]) {
+                            [tbc tabBar:tb didSelectItem:tb.items[(NSUInteger)index]];
+                        }
+                    }
+                    fired = YES;
+                    break;
+                }
+            }
+            if ([r isKindOfClass:UIViewController.class]) {
+                for (NSString *selName in @[@"selectTabAtIndex:", @"setSelectedIndex:", @"switchToTabAtIndex:", @"selectItemAtIndex:"]) {
+                    SEL sel = NSSelectorFromString(selName);
+                    Method m = sel ? class_getInstanceMethod(object_getClass(r), sel) : NULL;
+                    if (m && method_getNumberOfArguments(m) == 3) {
+                        char ret[16] = {0}, arg[16] = {0};
+                        method_getReturnType(m, ret, sizeof(ret));
+                        method_getArgumentType(m, 2, arg, sizeof(arg));
+                        if (ret[0] == 'v' && (arg[0] == 'q' || arg[0] == 'Q' || arg[0] == 'l' || arg[0] == 'L' || arg[0] == 'i' || arg[0] == 'I')) {
+                            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(r, sel, (NSUInteger)index);
+                            fired = YES;
+                            break;
+                        }
+                    }
+                }
+                if (fired) break;
+            }
+            r = r.nextResponder;
+        }
+    }
+
+    // 6. Bar-level selector fallback (selectTabAtIndex: / setSelectedIndex: / tabBarItemClicked:).
+    if (!fired && index >= 0) {
+        for (NSString *selName in @[@"selectTabAtIndex:", @"setSelectedIndex:", @"didSelectTabAtIndex:", @"selectIndex:"]) {
+            SEL sel = NSSelectorFromString(selName);
+            Method m = sel ? class_getInstanceMethod(object_getClass(bar), sel) : NULL;
+            if (m && method_getNumberOfArguments(m) == 3) {
+                char ret[16] = {0}, arg[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, arg, sizeof(arg));
+                if (ret[0] == 'v' && (arg[0] == 'q' || arg[0] == 'Q' || arg[0] == 'l' || arg[0] == 'L' || arg[0] == 'i' || arg[0] == 'I')) {
+                    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(bar, sel, (NSUInteger)index);
+                    fired = YES;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (fired) {
+        if (index >= 0) {
+            objc_setAssociatedObject(bar, &NGCustomLastIndexKey, @(index), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        NGCustomScheduleBarUpdate(bar);
+        return YES;
+    }
+    NGSystemTabNote(@"custom-tab-no-action", bar);
+    return NO;
+}
+
+static BOOL NGCustomUpdateQueued;
+
+static void NGCustomScheduleBarUpdate(UIView *bar) {
+    if (!bar || !pthread_main_np() || !I27TBIsEnabled() || NGSystemTabIsCapturing()) return;
+    if (NGCustomUpdateQueued) return;
+    NGCustomUpdateQueued = YES;
+    __weak UIView *weakBar = bar;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NGCustomUpdateQueued = NO;
+        UIView *strongBar = weakBar;
+        if (strongBar && I27TBIsEnabled() && !NGSystemTabIsCapturing()) {
+            [NGSystemTabsBridge update:strongBar];
+        }
+    });
+}
+
+#define NG_MAX_CUSTOM_HOOK_ENTRIES 96
+typedef struct {
+    Class cls;
+    SEL sel;
+    IMP orig;
+} NGCustomHookEntry;
+static NGCustomHookEntry NGCustomHooks[NG_MAX_CUSTOM_HOOK_ENTRIES];
+static NSUInteger NGCustomHookCount;
+static Class NGCustomHookedClasses[8];
+static NSUInteger NGCustomHookedClassCount;
+
+static IMP NGCustomFindOrigIMP(Class cls, SEL sel) {
+    for (Class cur = cls; cur && cur != NSObject.class; cur = class_getSuperclass(cur)) {
+        for (NSUInteger i = 0; i < NGCustomHookCount; ++i) {
+            if (NGCustomHooks[i].cls == cur && NGCustomHooks[i].sel == sel) {
+                return NGCustomHooks[i].orig;
+            }
+        }
+    }
+    return NULL;
+}
+
+static void NGCustomBarLayout(UIView *bar, SEL cmd) {
+    IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
+    if (orig) ((void (*)(UIView *, SEL))orig)(bar, cmd);
+    if (NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar)) {
+        NGSystemTabRegisterCustomBar(bar);
+        [NGSystemTabsBridge update:bar];
+    }
+}
+
+static void NGCustomBarDidMoveToWindow(UIView *bar, SEL cmd) {
+    IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
+    if (orig) ((void (*)(UIView *, SEL))orig)(bar, cmd);
+    if (NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar)) {
+        if (!bar.window) [NGSystemTabsBridge suspend:bar];
+        else {
+            NGSystemTabRegisterCustomBar(bar);
+            [NGSystemTabsBridge update:bar];
+            if ([NGSystemTabsBridge hasPresentedOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+        }
+    }
+}
+
+static void NGCustomBarDidMoveToSuperview(UIView *bar, SEL cmd) {
+    IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
+    if (orig) ((void (*)(UIView *, SEL))orig)(bar, cmd);
+    if (NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar)) {
+        if (!bar.superview || !bar.window) [NGSystemTabsBridge suspend:bar];
+        else {
+            NGSystemTabRegisterCustomBar(bar);
+            [NGSystemTabsBridge update:bar];
+            if ([NGSystemTabsBridge hasPresentedOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+        }
+    }
+}
+
+static void NGCustomBarSetHidden(UIView *bar, SEL cmd, BOOL hidden) {
+    BOOL changed = (bar.hidden != hidden);
+    IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
+    if (orig) ((void (*)(UIView *, SEL, BOOL))orig)(bar, cmd, hidden);
+    if (changed && NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+        [NGSystemTabsBridge wakePresentation:bar];
+        NGCustomScheduleBarUpdate(bar);
+    }
+}
+
+static void NGCustomBarSetAlpha(UIView *bar, SEL cmd, CGFloat alpha) {
+    BOOL changed = (fabs(bar.alpha - alpha) > 0.005);
+    IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
+    if (orig) ((void (*)(UIView *, SEL, CGFloat))orig)(bar, cmd, alpha);
+    if (changed && NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+        [NGSystemTabsBridge wakePresentation:bar];
+    }
+}
+
+static void NGCustomBarSetFrame(UIView *bar, SEL cmd, CGRect frame) {
+    IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
+    if (orig) ((void (*)(UIView *, SEL, CGRect))orig)(bar, cmd, frame);
+    if (NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+        [NGSystemTabsBridge wakePresentation:bar];
+    }
+}
+
+static void NGCustomBarSetBounds(UIView *bar, SEL cmd, CGRect bounds) {
+    IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
+    if (orig) ((void (*)(UIView *, SEL, CGRect))orig)(bar, cmd, bounds);
+    if (NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+        [NGSystemTabsBridge wakePresentation:bar];
+    }
+}
+
+static void NGCustomBarSetCenter(UIView *bar, SEL cmd, CGPoint center) {
+    IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
+    if (orig) ((void (*)(UIView *, SEL, CGPoint))orig)(bar, cmd, center);
+    if (NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+        [NGSystemTabsBridge wakePresentation:bar];
+    }
+}
+
+static void NGCustomBarSetTransform(UIView *bar, SEL cmd, CGAffineTransform transform) {
+    IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
+    if (orig) ((void (*)(UIView *, SEL, CGAffineTransform))orig)(bar, cmd, transform);
+    if (NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+        [NGSystemTabsBridge wakePresentation:bar];
+    }
+}
+
+static void NGCustomBarTraitChanged(UIView *bar, SEL cmd, UITraitCollection *prev) {
+    IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
+    if (orig) ((void (*)(UIView *, SEL, UITraitCollection *))orig)(bar, cmd, prev);
+    if (NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar)) {
+        NGCustomScheduleBarUpdate(bar);
+    }
+}
+
+static UIView *NGCustomBarHit(UIView *bar, SEL cmd, CGPoint pt, UIEvent *event) {
+    if (pthread_main_np() && I27TBIsEnabled() && !NGSystemTabIsCapturing() &&
+        NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) {
+        if (!bar.hidden && bar.alpha > 0.01 && bar.userInteractionEnabled &&
+            !NGSystemTabSecondaryHidden(bar) &&
+            CGRectContainsPoint(CGRectInset(bar.bounds, -4.0, -16.0), pt)) {
+            UIView *searchOverlay = [NGSystemTabsBridge searchOverlayForHitTest:bar];
+            if (searchOverlay && searchOverlay.window == bar.window) {
+                CGPoint mapped = [bar convertPoint:pt toView:searchOverlay];
+                if ([searchOverlay pointInside:mapped withEvent:event]) {
+                    UIView *hit = [searchOverlay hitTest:mapped withEvent:event];
+                    if (hit) return hit;
+                }
+            }
+            UIView *overlay = [NGSystemTabsBridge overlayForHitTest:bar];
+            if (overlay && overlay.window == bar.window) {
+                CGPoint mapped = [bar convertPoint:pt toView:overlay];
+                if ([overlay pointInside:mapped withEvent:event]) {
+                    UIView *hit = [overlay hitTest:mapped withEvent:event];
+                    if (hit) return hit;
+                }
+            }
+        }
+        return nil;
+    }
+    IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
+    return orig ? ((UIView *(*)(UIView *, SEL, CGPoint, UIEvent *))orig)(bar, cmd, pt, event) : nil;
+}
+
+void NGSystemTabEnsureCustomBarHooks(UIView *bar) {
+    if (!pthread_main_np() || !bar || !NGSystemTabIsCustomTargetHost()) return;
+    if ([bar isKindOfClass:UITabBar.class]) return;
+    Class cls = object_getClass(bar);
+    if (!cls || cls == UIView.class || cls == UITabBar.class) return;
+    // Skip dynamic KVO subclasses; hook the real underlying concrete subclass.
+    const char *cname = class_getName(cls);
+    if (cname && strncmp(cname, "NSKVONotifying_", 15) == 0) {
+        cls = class_getSuperclass(cls);
+        if (!cls || cls == UIView.class || cls == UITabBar.class) return;
+    }
+    for (NSUInteger i = 0; i < NGCustomHookedClassCount; ++i) {
+        if (NGCustomHookedClasses[i] == cls) return;
+    }
+    if (NGCustomHookedClassCount >= 8) return;
+    NGCustomHookedClasses[NGCustomHookedClassCount++] = cls;
+
+    struct {
+        SEL sel;
+        IMP repl;
+        unsigned nargs;
+    } specs[] = {
+        { @selector(layoutSubviews), (IMP)NGCustomBarLayout, 2 },
+        { @selector(didMoveToWindow), (IMP)NGCustomBarDidMoveToWindow, 2 },
+        { @selector(didMoveToSuperview), (IMP)NGCustomBarDidMoveToSuperview, 2 },
+        { @selector(setHidden:), (IMP)NGCustomBarSetHidden, 3 },
+        { @selector(setAlpha:), (IMP)NGCustomBarSetAlpha, 3 },
+        { @selector(setFrame:), (IMP)NGCustomBarSetFrame, 3 },
+        { @selector(setBounds:), (IMP)NGCustomBarSetBounds, 3 },
+        { @selector(setCenter:), (IMP)NGCustomBarSetCenter, 3 },
+        { @selector(setTransform:), (IMP)NGCustomBarSetTransform, 3 },
+        { @selector(traitCollectionDidChange:), (IMP)NGCustomBarTraitChanged, 3 },
+        { @selector(hitTest:withEvent:), (IMP)NGCustomBarHit, 4 },
+    };
+    for (size_t i = 0; i < sizeof(specs) / sizeof(specs[0]); ++i) {
+        if (NGCustomHookCount >= NG_MAX_CUSTOM_HOOK_ENTRIES) break;
+        Method m = class_getInstanceMethod(cls, specs[i].sel);
+        if (!m || method_getNumberOfArguments(m) != specs[i].nargs) continue;
+        IMP cur = method_getImplementation(m);
+        if (!cur || cur == specs[i].repl) continue;
+        IMP orig = cur;
+        if (!class_addMethod(cls, specs[i].sel, specs[i].repl, method_getTypeEncoding(m))) {
+            orig = method_setImplementation(m, specs[i].repl);
+        }
+        NGCustomHooks[NGCustomHookCount].cls = cls;
+        NGCustomHooks[NGCustomHookCount].sel = specs[i].sel;
+        NGCustomHooks[NGCustomHookCount].orig = orig;
+        NGCustomHookCount++;
+    }
+    NGEnsureSubclassSnapshotHooks(cls);
+    NGSystemTabNote([NSString stringWithFormat:@"custom-bar-class-hooked:%s", class_getName(cls)], bar);
+}
+
+static void NGInstallManagedWindowHitHook(void) {
+    static BOOL gDoneWindowHit = NO;
+    if (gDoneWindowHit) return;
+    gDoneWindowHit = YES;
     Method winHitM = class_getInstanceMethod(UIWindow.class, @selector(hitTest:withEvent:));
     if (winHitM && method_getNumberOfArguments(winHitM) == 4 && !NGOrigDouyinWindowHit) {
         char ret[8] = {0}, ptEnc[64] = {0}, evEnc[8] = {0};
@@ -6249,7 +7831,27 @@ static void NGInstallDouyinHooks(void) {
             }
         }
     }
-    NGSystemTabNote(@"douyin-hooks-installed", nil);
+}
+
+static void NGInstallCustomTargetHooks(void) {
+    static BOOL gDoneCustomTargetHooks = NO;
+    if (gDoneCustomTargetHooks || !NGSystemTabIsCustomTargetHost()) return;
+    gDoneCustomTargetHooks = YES;
+    NGInstallManagedWindowHitHook();
+    NGSystemTabNote([NSString stringWithFormat:@"custom-target-hooks:profile=%ld", (long)NGCustomHostProfile()], nil);
+
+    // Bounded self-cancelling bootstrap scans covering 3-5s splash ads in super-apps.
+    // Stops immediately once the root tab bar is mounted.
+    static const double kDelays[] = { 0.35, 0.9, 1.8, 3.0, 4.5, 6.5, 9.0 };
+    for (size_t i = 0; i < sizeof(kDelays) / sizeof(kDelays[0]); ++i) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kDelays[i] * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (!I27TBIsEnabled() || NGSystemTabIsCapturing()) return;
+            UIView *existing = NGDouyinActiveBar ?: NGCustomActiveBar;
+            if (existing && [NGSystemTabsBridge hasPresentedOverlay:existing]) return;
+            [NGSystemTabsBridge refreshVisible];
+        });
+    }
 }
 
 static void NGInstallAll(void) {
@@ -6275,6 +7877,7 @@ static void NGInstallAll(void) {
     NGInstallPortalHooks();
     if (NGSystemTabIsQQHost()) NGInstallQQHooks();
     if (NGSystemTabIsDouyinHost()) NGInstallDouyinHooks();
+    if (NGSystemTabIsCustomTargetHost()) NGInstallCustomTargetHooks();
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }
 

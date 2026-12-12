@@ -28,6 +28,11 @@ func resetAll() {
     testDouyinHost = false; testDouyinBar = false; testDouyinPlusView = nil
     testDouyinPlusActivations = 0; testDouyinSameTabAttached = 0
     testDouyinGlassDark = nil; testDouyinRegisteredBar = nil
+    testCustomTargetHost = false; testCustomBarView = nil; testCustomControls = []
+    testCustomPlusView = nil; testCustomPlusActivations = 0
+    testCustomSlim = false; testCustomTextOnly = false
+    testCustomHooksEnsured = 0; testCustomGesturesAttached = 0
+    testCustomGlassDark = nil; testCustomRegisteredBar = nil
     qqHostMode = false
     qqEffectiveStyleOverride = nil
     testQQThemeRevision = 0
@@ -391,6 +396,90 @@ do {
     NGSystemTabBumpQQThemeRevision()
     SystemTabsBridge.update(f.bar)
     require(glass.overrideUserInterfaceStyle == .light, "switching QQ back to light returns capsule to light")
+}
+
+// 12. 12-app unified custom UIView tab bar discovery, 6-slot slim X bar, TikTok + button, dark/light & secondary hiding.
+do {
+    resetAll()
+    testCustomTargetHost = true
+    testCustomSlim = true
+    testCustomTextOnly = false
+    testCustomHooksEnsured = 0
+    testCustomGesturesAttached = 0
+    testCustomPlusActivations = 0
+    testCustomGlassDark = nil
+    testCustomRegisteredBar = nil
+    defer {
+        testCustomTargetHost = false
+        testCustomBarView = nil
+        testCustomControls = []
+        testCustomPlusView = nil
+        testCustomSlim = false
+        testCustomTextOnly = false
+        testCustomGlassDark = nil
+        testCustomRegisteredBar = nil
+    }
+
+    let win = UIWindow()
+    win.window = win
+    win.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+    win.bounds = win.frame
+    win.safeAreaInsets = (bottom: 34, top: 59)
+    let parent = UIView()
+    parent.frame = win.bounds
+    parent.bounds = win.bounds
+    win.addSubview(parent)
+    parent.window = win
+    let customBar = UIView()
+    customBar.frame = CGRect(x: 0, y: 769, width: 393, height: 83)
+    customBar.bounds = CGRect(x: 0, y: 0, width: 393, height: 83)
+    parent.addSubview(customBar)
+    customBar.window = win
+
+    let slots: [UIControl] = (0..<6).map { i in
+        let c = UIControl()
+        c.frame = CGRect(x: CGFloat(i) * 65, y: 0, width: 65, height: 49)
+        c.bounds = CGRect(x: 0, y: 0, width: 65, height: 49)
+        c.nativeImage = UIImage()
+        c.isSelected = (i == 0)
+        customBar.addSubview(c)
+        return c
+    }
+    testCustomBarView = customBar
+    testCustomControls = slots
+    qqEffectiveStyleOverride = .dark
+    UIApplication.shared.windows = [win]
+
+    SystemTabsBridge.refreshVisible()
+    guard let glass = SystemTabsBridge.overlayViewForBar(customBar) as? TheseusTabBar else {
+        fatalError("FAIL custom UIView tab bar should mount via refreshVisible")
+    }
+    require(glass.items.count == 6 && abs(glass.frame.height - 54) < 0.5 &&
+            testCustomHooksEnsured >= 1 && testCustomGesturesAttached == 1 &&
+            testCustomGlassDark == true && testCustomRegisteredBar === customBar,
+            "6-slot slim custom UIView bar mounts with dynamic hooks, gesture proxy, and clear dark glass")
+
+    require(glass.ngActivateNative?(3) == 3, "custom UIView bar switches to slot 3")
+    drain(0.01)
+    SystemTabsBridge.update(customBar)
+    require(glass.selectedIndex == 3, "custom UIView bar tracks updated selection index")
+
+    // Standalone + button (e.g. TikTok) and light mode transition.
+    testCustomPlusView = UIView()
+    qqEffectiveStyleOverride = .light
+    SystemTabsBridge.update(customBar)
+    guard let plusBtn = SystemTabsBridge.searchOverlayViewForBar(customBar) as? TestSearchButton else {
+        fatalError("FAIL custom bar standalone + button should mount")
+    }
+    plusBtn.onTap?()
+    require(testCustomPlusActivations == 1 && testCustomGlassDark == false,
+            "custom bar standalone + button fires and glass switches back to light")
+
+    // Secondary page hiding hides both capsule and + button cleanly.
+    qqSecondaryHidden = true
+    SystemTabsBridge.update(customBar)
+    require(glass.isHidden && plusBtn.isHidden, "custom bar hides cleanly on secondary pages")
+    qqSecondaryHidden = false
 }
 
 resetAll()
