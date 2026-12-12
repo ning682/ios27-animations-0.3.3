@@ -7642,7 +7642,7 @@ static UIImage *I27TBCustomNormalizeIconImage(UIImage *image) {
     size_t sh = MIN(ih, (size_t)64);
     uint8_t *buf = (uint8_t *)calloc(sw * sh, 1);
     if (!buf) return image;
-    CGContextRef ctx = CGBitmapContextCreate(buf, sw, sh, 8, sw, NULL, kCGImageAlphaOnly);
+    CGContextRef ctx = CGBitmapContextCreate(buf, sw, sh, 8, sw, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
     if (!ctx) { free(buf); return image; }
     CGContextDrawImage(ctx, CGRectMake(0, 0, sw, sh), cg);
     CGContextRelease(ctx);
