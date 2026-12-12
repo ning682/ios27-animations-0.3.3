@@ -190,4 +190,13 @@ check(all(tok in bridge for tok in [
     "NGSystemTabUsesChildMasking", "NGSystemTabSyncChildMasks", "NGSystemTabShouldIgnoreBar",
     "preferLabelForCJK",
 ]), "0.3.48 child masking, ignore-bar guard, and CJK title preference present in Bridge.swift")
+check(all(tok in host for tok in [
+    "NGCustomIsForbiddenSystemBaseClass", "NGTabViewLooksLikeDotOrBadge", "NGImageIsSolidDisc",
+    "NGCustomNormalizeIconImage", "NGCustomExtractXTabIcon", "NGCustomSlotDidMoveToWindow",
+    "NGCustomPrehookKnownTargetClasses", "TCTSlideTab", "JDTabBarFloatingView",
+    'objc_getClass("UITabBar")', 'objc_getClass("UIWindow")', 'objc_getClass("UIViewController")',
+]), "0.3.49 fixes (Tongcheng anti-recursion, TencentVideo dyld-safe hooks, prehooks, icon trim, X filter, TikTok+/light) present in Host.m")
+check(all(tok in bridge for tok in [
+    "usedTextFallback", "bottomNudge",
+]), "0.3.49 Taobao async icon refresh & NetEase slim clearance present in Bridge.swift")
 print("\n%d source checks passed. No linking/build/injection/runtime execution performed." % checks)

@@ -94,6 +94,7 @@ private struct I27TBTabData: Equatable {
     let enabled: Bool
     let isDark: Bool
     let isSearch: Bool
+    let usedTextFallback: Bool
 
     @MainActor init(_ item: UITabBarItem, _ control: UIView, in bar: UIView, index: Int, count: Int, selected: Bool, previous: I27TBTabData?) {
         identity = ObjectIdentifier(item)
@@ -133,6 +134,7 @@ private struct I27TBTabData: Equatable {
         badgeColor = item.badgeColor
         enabled = item.isEnabled && I27TBSystemTabControlEnabled(control)
         isSearch = I27TBSystemTabItemIsSearch(item, control, title)
+        usedTextFallback = false
     }
 
     @MainActor init(douyinControl control: UIView, in bar: UIView, index: Int, previous: I27TBTabData?) {
@@ -152,6 +154,7 @@ private struct I27TBTabData: Equatable {
         badgeColor = nil
         enabled = I27TBSystemTabControlEnabled(control)
         isSearch = false
+        usedTextFallback = false
     }
 
     @MainActor init(customControl control: UIView, in bar: UIView, index: Int, count: Int, selected: Bool, previous: I27TBTabData?) {
@@ -168,27 +171,34 @@ private struct I27TBTabData: Equatable {
             let textIcon = I27TBSystemTabDouyinTextIcon(bar, rawTitle) ?? prev?.icon
             icon = textIcon
             selectedIcon = textIcon
+            usedTextFallback = false
         } else {
             let liveIcon = I27TBSystemTabCustomIconForState(bar, control, index, count, selected)
             let otherIcon = I27TBSystemTabCustomIconForState(bar, control, index, count, !selected)
+            let prevHadRealIcon = (prev != nil && prev!.usedTextFallback == false)
+            let prevNormal = prevHadRealIcon ? prev?.icon : nil
+            let prevSelected = prevHadRealIcon ? prev?.selectedIcon : nil
+            let distinctOther = (otherIcon != nil && otherIcon !== liveIcon) ? otherIcon : nil
             var resolvedNormal: UIImage?
             var resolvedSelected: UIImage?
             if selected {
-                resolvedSelected = liveIcon ?? prev?.selectedIcon ?? otherIcon ?? prev?.icon
-                resolvedNormal = prev?.icon ?? otherIcon ?? resolvedSelected
+                resolvedSelected = liveIcon ?? prevSelected ?? otherIcon ?? prevNormal
+                resolvedNormal = distinctOther ?? prevNormal ?? otherIcon ?? resolvedSelected
             } else {
-                resolvedNormal = liveIcon ?? prev?.icon ?? otherIcon ?? prev?.selectedIcon
-                resolvedSelected = prev?.selectedIcon ?? otherIcon ?? resolvedNormal
+                resolvedNormal = liveIcon ?? prevNormal ?? otherIcon ?? prevSelected
+                resolvedSelected = distinctOther ?? prevSelected ?? otherIcon ?? resolvedNormal
             }
             if resolvedNormal == nil && resolvedSelected == nil, let t = rawTitle,
                let textFallback = I27TBSystemTabDouyinTextIcon(bar, t) {
                 title = nil
                 icon = textFallback
                 selectedIcon = textFallback
+                usedTextFallback = true
             } else {
                 title = rawTitle
                 icon = resolvedNormal
                 selectedIcon = resolvedSelected
+                usedTextFallback = (resolvedNormal == nil && resolvedSelected == nil)
             }
         }
         accessibility = rawTitle ?? I27TBTabPresentation.shortLabel((control as? UIControl)?.accessibilityLabel)
@@ -1059,6 +1069,7 @@ private struct I27TBTabData: Equatable {
         let isDouyin = I27TBSystemTabIsDouyinBar(bar)
         let isCustom = I27TBSystemTabIsCustomBar(bar)
         if isDouyin || isCustom {
+            if isCustom && data.contains(where: { $0.usedTextFallback }) { return true }
             let curPlus = isDouyin ? (I27TBSystemTabDouyinPlusButton(bar) != nil) : (I27TBSystemTabCustomPlusButton(bar) != nil)
             if curPlus != lastPeriodicDouyinPlus { return true }
             guard let buttons = I27TBSystemTabControls(bar, 0), buttons.count == lastPeriodicDouyinSnapshot.count else { return true }
@@ -1877,7 +1888,8 @@ private struct I27TBTabData: Equatable {
         let y: CGFloat
         if isSlim {
             if win.safeAreaInsets.bottom >= 20 {
-                y = anchorBottom - win.safeAreaInsets.bottom + 4 - barHeight
+                let bottomNudge: CGFloat = isChildMasked ? 8 : 4
+                y = anchorBottom - win.safeAreaInsets.bottom + bottomNudge - barHeight
             } else {
                 y = anchorBottom - 4 - barHeight
             }

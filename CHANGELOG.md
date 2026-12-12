@@ -1,5 +1,17 @@
 # История изменений
 
+## 0.3.49 — 实测 10 项专项根治（同程防崩/腾讯视频防死锁/京东淘宝电信美团TikTok/X/汽水/网易云全修）
+
+- **同程旅行（`com.tongcheng.iphone`）彻底根治启动栈溢出闪退**：`NGCustomIsForbiddenSystemBaseClass` 禁止 hook `UIScrollView`/`UICollectionView` 等系统基类，`NGCustomHookConcreteBarClass` 拦截任意父子类共用跳板递归；`NGSystemTabFindCustomBarInWindow` 将同程内层 `UIScrollView` 提升挂载至自定义容器 `TCTSlideTab`。
+- **腾讯视频（`com.tencent.live4iphone`）消除启动 20 秒看门狗死锁（`0x8BADF00D`）**：`NGInstallAll` / `NGInstallLayerHooks` / `NGInstallManagedWindowHitHook` / `NGInstallCustomVCDidAppearHook` 全部改用纯 C `objc_getClass(...)`，杜绝 dyld 构造期触发 `UIView +initialize` → `UIScreen` 跨线程死锁。
+- **京东 / 中国电信（`com.360buy.jdmobile` / `CtClient`）消除冷启先闪原生底栏**：新增 `NGCustomPrehookKnownTargetClasses` 预挂接 `JDTabBar` / `JDTabBarFloatingView`、`PFBGroupTabBar`、`SSTabBar`、`AMNewTabBar`、`TFNCustomTabBar`、`TCTSlideTab`，并为中国电信 `ESTabbarButton` 挂载 `NGCustomSlotDidMoveToWindow` 首帧同步发现。
+- **京东 / 淘宝（`com.360buy.jdmobile` / `com.taobao.taobao4iphone`）图标放大标准化 + 冷启补刷 + 首页去蓝圆**：新增缓存式透明留白裁剪 `NGCustomNormalizeIconImage` 使图标饱满贴合 `28pt` 图标框；`TabData.usedTextFallback` 触发周期重扫解决淘宝首帧无图需点击才出；放宽 `NGImageIsMulticolor` 品牌纯色图标判定，修复淘宝首页变实心蓝圆。
+- **美团（`com.meituan.imeituan`）找回第 4 个「我的」按钮**：扩展美团槽位类匹配并在 `NGCustomTabControls` 步骤 `0b` 自动补齐同父视图同行非重叠兄弟按钮、覆盖率不足 `78%` 时不提前截断。
+- **TikTok（`com.zhiliaoapp.musically`）修复收件箱/主页异常白与 `+` 号不可点击**：`NGSystemTabCreateSearchButton` 为自定义宿主补挂 `NGDouyinAttachTouchShield`；`NGActivateCustomPlusButton` 升级为完整 5 级拍摄激活链；`NGCustomBarVisualIsDark` / `NGCustomEffectiveStyle` 递归检测背景/富文本色并在收件箱与主页跟随浅色模式。
+- **X（`com.atebits.Tweetie2`）修复首页房子变实心黑圆**：新增 `NGTabViewLooksLikeDotOrBadge`、`NGImageIsSolidDisc` 与 `NGCustomExtractXTabIcon` 过滤未读圆点与纯色圆块，`Bridge.swift` 优先更新有效图标防脏缓存锁死。
+- **汽水音乐（`com.soda.music`）彻底消除英文标签**：因原生大字图标已自带完整中文字，`NGCustomButtonTitle` 对汽水音乐返回 `nil`，居中显示大字图标且不再叠加 `discover`/`Selected`/`mine`。
+- **网易云音乐（`com.netease.cloudmusic`）修复遮挡播放器、冷启双行文字与「我的」变暂停图标**：切换为 `54pt` 轻薄胶囊并下沉 `4pt` 留出空隙绝不挡播放器；`NGTabSnapshotIconView` 改为递归隐藏全部子层级 `UILabel`（含 `UIButton.titleLabel`）；`NGSystemTabBarIconForTab` 跳过保留的 MiniPlayer 附件防止误抓暂停 `||` 图标。
+
 ## 0.3.48 — 12 款第三方 App 全面逐包核查与专项根治（网易云/TikTok/电信/京东/美团/红果/汽水/拼多多/淘宝/X/同程/腾讯视频）
 
 - **网易云音乐（`com.netease.cloudmusic`）MiniPlayer 保留与触摸直通（`NGSystemTabUsesChildMasking` / `NGSystemTabSyncChildMasks` / `NGCustomViewIsPreservedAccessory`）**：基于 `NMTabBarController` / `NMTabBar` / `NMTabBarPlayingMediaView` 实机头文件，不再对整个 `NMTabBar` 加 `bar.layer.mask` 误藏播放器，改为仅遮罩底层 Tab 项与背景，精准放行 `PlayingMedia` / `MediaBaseFloating` / `MediaSongFloating` / `MediaAIDJFloating` / `MiniBar` 等悬浮播放栏，并在 `NGHit` / `NGCustomBarHit` / `NGDouyinWindowHit` 优先直通播放器点击、支持最高 `164pt` 容器高度。
