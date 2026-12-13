@@ -55,6 +55,8 @@ UIImage * _Nullable I27TBSystemTabCustomIconForState(UIView *bar, UIView *contro
 BOOL I27TBSystemTabUsesChildMasking(UIView *bar);
 void I27TBSystemTabSyncChildMasks(UIView *bar, BOOL hide);
 BOOL I27TBSystemTabShouldIgnoreBar(UIView *bar);
+BOOL I27TBSystemTabShouldHideSlot(UIView *bar, UIView *control, UITabBarItem * _Nullable item, NSInteger index);
+UIImage * _Nullable I27TBSystemTabSanitizeIconImage(UIView *bar, UIView *control, UIImage * _Nullable image, UIImage * _Nullable fallbackImage, NSInteger index, NSInteger count, BOOL selected);
 UIView * _Nullable I27TBSystemTabSecondaryHostView(UIView *bar);
 UIView * _Nullable I27TBSystemTabPreferredHostView(UIView *bar);
 NSInteger I27TBSystemTabTransitionState(UIView *bar);

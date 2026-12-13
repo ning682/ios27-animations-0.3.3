@@ -85,6 +85,7 @@ private struct NGTabBarAdaptiveLayout {
 
 private struct TabData: Equatable {
     let identity: ObjectIdentifier
+    let nativeIndex: Int
     let title: String?
     let icon: UIImage?
     let selectedIcon: UIImage?
@@ -98,6 +99,7 @@ private struct TabData: Equatable {
 
     @MainActor init(_ item: UITabBarItem, _ control: UIView, in bar: UIView, index: Int, count: Int, selected: Bool, previous: TabData?) {
         identity = ObjectIdentifier(item)
+        nativeIndex = index
         let dark = ngEffectiveIsDark(for: bar)
         isDark = dark
         let prev = previous?.isDark == dark ? previous : nil
@@ -125,7 +127,10 @@ private struct TabData: Equatable {
             let rendered = needsRendered ? NGSystemTabBarIconForTab(bar, control, index, count) : nil
             let rawIcon = itemImage ?? (selected ? nil : rendered) ?? prev?.icon
                 ?? (rendered ?? itemSelectedImage)?.withRenderingMode(.alwaysTemplate)
-            let rawSelectedIcon = itemSelectedImage ?? (selected ? rendered : nil) ?? prev?.selectedIcon
+            let rawSelectedBase = itemSelectedImage ?? (selected ? rendered : nil) ?? prev?.selectedIcon
+            let rawSelectedIcon = NGSystemTabIsCustomTargetHost()
+                ? (NGSystemTabSanitizeIconImage(bar, control, rawSelectedBase, rawIcon, index, count, true) ?? rawIcon)
+                : rawSelectedBase
             icon = ngIsWeChatHost ? rawIcon?.withRenderingMode(.alwaysTemplate) : rawIcon
             selectedIcon = ngIsWeChatHost ? rawSelectedIcon?.withRenderingMode(.alwaysTemplate) : rawSelectedIcon
         }
@@ -139,6 +144,7 @@ private struct TabData: Equatable {
 
     @MainActor init(douyinControl control: UIView, in bar: UIView, index: Int, previous: TabData?) {
         identity = ObjectIdentifier(control)
+        nativeIndex = index
         let effStyle = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
         isDark = effStyle == .dark || (effStyle == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
         let liveBadge = NGSystemTabBadgeValue(bar, control, index)
@@ -159,6 +165,7 @@ private struct TabData: Equatable {
 
     @MainActor init(customControl control: UIView, in bar: UIView, index: Int, count: Int, selected: Bool, previous: TabData?) {
         identity = ObjectIdentifier(control)
+        nativeIndex = index
         let dark = ngEffectiveIsDark(for: bar)
         isDark = dark
         let prev = previous?.isDark == dark ? previous : nil
@@ -1467,15 +1474,16 @@ private struct TabData: Equatable {
         syncAppearance(from: bar)
         let effectiveStyle = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
         let isDark = ngEffectiveIsDark(for: bar)
+        let selectedNativeIdx = (index >= 0 && index < tabs.count) ? tabs[index].nativeIndex : index
         let selectedControl: UIView? = {
             if isCustom {
-                guard let controls = NGSystemTabControls(bar, 0), index >= 0, index < controls.count else { return nil }
-                return controls[index]
+                guard let controls = NGSystemTabControls(bar, 0), selectedNativeIdx >= 0, selectedNativeIdx < controls.count else { return nil }
+                return controls[selectedNativeIdx]
             }
             guard NGSystemTabIsQQHost(), let tabBar = bar as? UITabBar,
                   let controls = NGSystemTabControls(bar, tabBar.items?.count ?? 0),
-                  index >= 0, index < controls.count else { return nil }
-            return controls[index]
+                  selectedNativeIdx >= 0, selectedNativeIdx < controls.count else { return nil }
+            return controls[selectedNativeIdx]
         }()
         let selectedTint: UIColor
         let unselected: UIColor
@@ -1600,7 +1608,7 @@ private struct TabData: Equatable {
         }
 
         if !activationPending {
-            if searchSelected {
+            if searchSelected || index < 0 {
                 glass.ngApplySelection(-1)
                 setMainSelectionPillHidden(true)
                 lastIsSearchSelected = true
@@ -1646,17 +1654,28 @@ private struct TabData: Equatable {
         guard canUpdate(), let bar = native, !activationPending, data.indices.contains(index) else { return nil }
         let isDouyin = NGSystemTabIsDouyinBar(bar)
         let isCustom = NGSystemTabIsCustomBar(bar)
+        let expectedNative = data[index].nativeIndex
+        let expectedIdentity = data[index].identity
         let buttons: [UIView]
+        let targetNative: Int
         if isDouyin || isCustom {
-            guard let customButtons = NGSystemTabControls(bar, 0), customButtons.indices.contains(index),
-                  ObjectIdentifier(customButtons[index]) == data[index].identity else { return nil }
+            guard let customButtons = NGSystemTabControls(bar, 0) else { return nil }
+            if let byId = customButtons.firstIndex(where: { ObjectIdentifier($0) == expectedIdentity }) {
+                targetNative = byId
+            } else if isCustom && customButtons.indices.contains(expectedNative) {
+                // Allow activation even if host (e.g. JD) swapped a button instance between layout frames.
+                targetNative = expectedNative
+            } else {
+                return nil
+            }
             buttons = customButtons
         } else {
-            guard let tabBar = bar as? UITabBar, let items = tabBar.items, items.indices.contains(index),
-                  let sysButtons = NGSystemTabControls(bar, items.count), sysButtons.indices.contains(index),
-                  ObjectIdentifier(items[index]) == data[index].identity,
-                  items[index].isEnabled else { return nil }
+            guard let tabBar = bar as? UITabBar, let items = tabBar.items, items.indices.contains(expectedNative),
+                  let sysButtons = NGSystemTabControls(bar, items.count), sysButtons.indices.contains(expectedNative),
+                  ObjectIdentifier(items[expectedNative]) == expectedIdentity,
+                  items[expectedNative].isEnabled else { return nil }
             buttons = sysButtons
+            targetNative = expectedNative
         }
         let mount = generation
         activationPending = true
@@ -1672,7 +1691,7 @@ private struct TabData: Equatable {
             activationWork = work
             DispatchQueue.main.async(execute: work)
         }
-        guard NGSystemTabControlEnabled(buttons[index]) else { return nil }
+        guard NGSystemTabControlEnabled(buttons[targetNative]) else { return nil }
         let protectHost = (NGSystemTabIsQQHost() || ngIsWeChatHost || isDouyin || isCustom) && glass.window != nil
         inTabActivation = true
         if protectHost { glass.ngBeginReparenting() }
@@ -1695,13 +1714,18 @@ private struct TabData: Equatable {
             }
             inTabActivation = false
         }
-        guard NGActivateSystemTabControl(bar, buttons[index], index) else {
+        guard NGActivateSystemTabControl(bar, buttons[targetNative], targetNative) else {
             NGSystemTabNote("native-action-rejected", bar)
             return nil
         }
-        let selected = NGSystemTabSelectedIndex(bar, buttons)
-        let resolvedIndex = selected >= 0 ? selected : index
-        if let sIdx = searchNativeIndex, resolvedIndex == sIdx {
+        let selectedNative = NGSystemTabSelectedIndex(bar, buttons)
+        let resolvedDisplay: Int
+        if selectedNative >= 0, let mapped = data.firstIndex(where: { $0.nativeIndex == selectedNative }) {
+            resolvedDisplay = mapped
+        } else {
+            resolvedDisplay = index
+        }
+        if let sIdx = searchNativeIndex, resolvedDisplay == sIdx {
             glass.ngApplySelection(-1)
             setMainSelectionPillHidden(true)
             lastIsSearchSelected = true
@@ -1709,7 +1733,7 @@ private struct TabData: Equatable {
             setMainSelectionPillHidden(false)
             lastIsSearchSelected = false
         }
-        return resolvedIndex
+        return resolvedDisplay
     }
 }
 
@@ -1855,6 +1879,17 @@ private struct TabData: Equatable {
         }
     }
 
+    private static func filterHiddenTabs(_ allTabs: [TabData], controls: [UIView], items: [UITabBarItem]?, in bar: UIView) -> [TabData] {
+        guard NGSystemTabIsCustomTargetHost(), allTabs.count >= 3 else { return allTabs }
+        let kept = allTabs.filter { tab in
+            let i = tab.nativeIndex
+            guard controls.indices.contains(i) else { return true }
+            let item = (items != nil && items!.indices.contains(i)) ? items![i] : nil
+            return !NGSystemTabShouldHideSlot(bar, controls[i], item, i)
+        }
+        return kept.count >= 2 ? kept : allTabs
+    }
+
     private static func standaloneSearchIndex(in tabs: [TabData]) -> Int? {
         guard I27TBStandaloneSearchEnabled(), tabs.count >= 3 else { return nil }
         let last = tabs.count - 1
@@ -1871,11 +1906,11 @@ private struct TabData: Equatable {
         let box = bar.convert(bar.bounds, to: win)
         let visibleBottom = win.bounds.maxY
         let isChildMasked = NGSystemTabUsesChildMasking(bar)
-        let maxAllowedHeight: CGFloat = isChildMasked ? 164 : (isCustom ? 138 : 116)
-        let minAllowedWidth: CGFloat = isCustom ? max(230, win.bounds.width * 0.68) : max(260, win.bounds.width * 0.88)
+        let maxAllowedHeight: CGFloat = isChildMasked ? 164 : (isCustom ? 148 : 116)
+        let minAllowedWidth: CGFloat = isCustom ? max(200, win.bounds.width * 0.56) : max(260, win.bounds.width * 0.88)
         let bottomOK: Bool
         if isCustom || isChildMasked {
-            bottomOK = box.maxY <= visibleBottom + 16 && box.maxY >= visibleBottom - win.safeAreaInsets.bottom - 28
+            bottomOK = box.maxY <= visibleBottom + 16 && box.maxY >= visibleBottom - win.safeAreaInsets.bottom - 44
         } else {
             bottomOK = abs(box.maxY - visibleBottom) <= 16
         }
@@ -1996,17 +2031,19 @@ private struct TabData: Equatable {
             guard let buttons = NGSystemTabControls(bar, 0), buttons.count >= 2 else {
                 NGSystemTabNote("native-buttons-update-deferred", bar); return
             }
-            index = NGSystemTabSelectedIndex(bar, buttons)
-            if index < 0 || index >= buttons.count { index = 0 }
+            var nativeIndex = NGSystemTabSelectedIndex(bar, buttons)
+            if nativeIndex < 0 || nativeIndex >= buttons.count { nativeIndex = 0 }
             guard previous?.isPresented == true || Bundle.hasTabMetalResources else {
                 NGSystemTabNote("resources-unavailable", bar); return
             }
-            tabs = buttons.indices.map { i in
+            let allTabs = buttons.indices.map { i in
                 let btn = buttons[i]
-                return TabData(customControl: btn, in: bar, index: i, count: buttons.count, selected: i == index,
+                return TabData(customControl: btn, in: bar, index: i, count: buttons.count, selected: i == nativeIndex,
                                previous: oldData.first { $0.identity == ObjectIdentifier(btn) }
-                                   ?? (oldData.indices.contains(i) ? oldData[i] : nil))
+                                   ?? oldData.first { $0.nativeIndex == i })
             }
+            tabs = filterHiddenTabs(allTabs, controls: buttons, items: nil, in: bar)
+            index = tabs.firstIndex(where: { $0.nativeIndex == nativeIndex }) ?? -1
             guard tabs.allSatisfy({ $0.icon != nil || $0.selectedIcon != nil || $0.title != nil }) else {
                 NGSystemTabNote("tab-content-update-deferred", bar); return
             }
@@ -2018,23 +2055,25 @@ private struct TabData: Equatable {
             guard let tabBar = bar as? UITabBar, let items = tabBar.items, let buttons = NGSystemTabControls(bar, items.count) else {
                 NGSystemTabNote("native-buttons-update-deferred", bar); return
             }
-            index = NGSystemTabSelectedIndex(bar, buttons)
-            if index < 0 || index >= items.count, let selected = tabBar.selectedItem,
+            var nativeIndex = NGSystemTabSelectedIndex(bar, buttons)
+            if nativeIndex < 0 || nativeIndex >= items.count, let selected = tabBar.selectedItem,
                let found = items.firstIndex(where: { $0 === selected }) {
-                index = found
+                nativeIndex = found
             }
-            if index < 0 || index >= items.count {
+            if nativeIndex < 0 || nativeIndex >= items.count {
                 NGSystemTabNote("selected-item-update-deferred", bar); return
             }
             guard previous?.isPresented == true || Bundle.hasTabMetalResources else {
                 NGSystemTabNote("resources-unavailable", bar); return
             }
-            tabs = items.indices.map { i in
+            let allTabs = items.indices.map { i in
                 let item = items[i]
-                return TabData(item, buttons[i], in: bar, index: i, count: items.count, selected: i == index,
+                return TabData(item, buttons[i], in: bar, index: i, count: items.count, selected: i == nativeIndex,
                                previous: oldData.first { $0.identity == ObjectIdentifier(item) }
-                                   ?? (oldData.indices.contains(i) ? oldData[i] : nil))
+                                   ?? oldData.first { $0.nativeIndex == i })
             }
+            tabs = filterHiddenTabs(allTabs, controls: buttons, items: items, in: bar)
+            index = tabs.firstIndex(where: { $0.nativeIndex == nativeIndex }) ?? -1
             guard tabs.allSatisfy({ $0.title != nil || $0.icon != nil || $0.selectedIcon != nil }) else {
                 NGSystemTabNote("tab-content-update-deferred", bar); return
             }

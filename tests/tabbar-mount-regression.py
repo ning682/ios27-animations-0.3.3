@@ -261,6 +261,13 @@ func NGSystemTabCustomIconForState(_ bar: UIView, _ control: UIView, _ index: In
 func NGSystemTabUsesChildMasking(_ bar: UIView) -> Bool { false }
 func NGSystemTabSyncChildMasks(_ bar: UIView, _ hide: Bool) {}
 func NGSystemTabShouldIgnoreBar(_ bar: UIView) -> Bool { false }
+var testHiddenSlotIndices: Set<Int> = []
+func NGSystemTabShouldHideSlot(_ bar: UIView, _ control: UIView, _ item: UITabBarItem?, _ index: Int) -> Bool {
+    testHiddenSlotIndices.contains(index)
+}
+func NGSystemTabSanitizeIconImage(_ bar: UIView, _ control: UIView, _ image: UIImage?, _ fallbackImage: UIImage?, _ index: Int, _ count: Int, _ selected: Bool) -> UIImage? {
+    image ?? fallbackImage
+}
 var testDouyinGlassDark: Bool? = nil
 var testDouyinRegisteredBar: UIView? = nil
 var testQQThemeRevision: UInt = 0

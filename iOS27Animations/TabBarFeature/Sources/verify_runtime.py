@@ -199,4 +199,16 @@ check(all(tok in host for tok in [
 check(all(tok in bridge for tok in [
     "usedTextFallback", "bottomNudge",
 ]), "0.3.49 Taobao async icon refresh & NetEase slim clearance present in Bridge.swift")
+check(all(tok in host for tok in [
+    "NGSystemTabShouldHideSlot", "NGSystemTabSanitizeIconImage",
+    "NGImageIsPlainSolidDisc", "NGTabLabelIsIconGlyph",
+    "NGCustomTapGestureEligible", "NGNetEaseIsBottomBlurView",
+    "NGCustomCollectSlotLabels", "PlayingMediaBackground", "mediaBgView",
+    "tabButtonTapped:", "buttonAction:", "qlTabBar", "kmmTabBar",
+    "多多视频", "星播客", "听抖音", "grok", "短剧", "购物", "商城", "领福利", "小团",
+]), "0.3.50 10-app hidden tabs + TikTok glass/light + NetEase blur removal + Taobao disc fix + JD tap + TencentVideo KMM present in Host.m")
+check(all(tok in bridge for tok in [
+    "NGSystemTabShouldHideSlot", "NGSystemTabSanitizeIconImage",
+    "filterHiddenTabs", "nativeIndex",
+]), "0.3.50 hidden-tab nativeIndex mapping & icon sanitization present in Bridge.swift")
 print("\n%d source checks passed. No linking/build/injection/runtime execution performed." % checks)

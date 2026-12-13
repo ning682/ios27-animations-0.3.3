@@ -1,5 +1,16 @@
 # История изменений
 
+## 0.3.50 — 10 款 App 冗余栏位隐藏 + 美团/淘宝/腾讯视频/京东/TikTok/网易云专项修复
+
+- **10 款 App 指定冗余栏位展示层隐藏（保留真实原生下标映射，点击绝不串页）**：新增 `NGSystemTabShouldHideSlot` / `NGCustomCollectSlotLabels` 与 `Bridge.swift` `TabData.nativeIndex` / `filterHiddenTabs`（同时覆盖自定义底栏与标准 `UITabBar` 路径，保底至少保留 2 栏）：
+  - 拼多多隐藏「多多视频」、淘宝隐藏「视频」、京东隐藏「逛」、美团隐藏「视频」与「小团」（同步识别 `AITuan` 类名与 `tabName`）、中国电信隐藏「星播客」、汽水音乐隐藏「听抖音」、X 隐藏「Grok」、腾讯视频隐藏「短剧」与「购物」、红果短剧隐藏「商城」、同程旅行隐藏「领福利」。
+- **美团（`com.meituan.imeituan`）消除启动 5 栏→4 栏闪烁跳变**：启动首帧即通过类名与标签过滤掉「视频」与「小团」，无论远程配置是否动态移除「视频」，界面均稳定呈现 3 栏（「首页」「购物车」「我的」），彻底消除宽度跳变。
+- **淘宝（`com.taobao.taobao4iphone`）修复首页变成实心橙色圆球**：新增 `NGImageIsPlainSolidDisc` 检测纯色/渐变无内部图案的空白圆球，`NGTabSnapshotIconView` 不再误隐藏 PUA 字体图标 `UILabel`（保留 `omni.ttf` 白色字标），`NGSystemTabSanitizeIconImage` 同时接入自定义与标准 `UITabBar` 路径，优先合成带字标前景或回退非圆球首页图标。
+- **腾讯视频（`com.tencent.live4iphone`）修复不生效**：放行 `FloatTabBar`/`FloatingTabBar` 避免被黑名单误拦截，放宽 KMM 浮动胶囊几何宽度与底边阈值、放开 6 槽位上限、扩展深层 KMM/Kuikly Flex 行容器与窗口 BFS 遍历深度（28 层 / 2560 节点）、补充 `qlTabBar`/`qnbTabBar`/`floatTabBar`/`kmmTabBar` 控制器属性与自定义 `*Tap*`/`*Click*` 手势及富文本选态识别。
+- **京东（`com.360buy.jdmobile`）修复点击偶发失效**：`NGCustomClassNameBlacklisted` 放行 `JDTabBarFloatingView`；`NGCustomActivateControl` 改为优先驱动 `tabButtonTapped:` / `buttonAction:` / `JDTabBarButton` 真实 `UIControl` 事件并核验选态切换，未生效时自动补发 `setSelectedIndex:isTap:` / `setSelectedIndex:animated:` / `UITabBarController.selectedIndex`；`Bridge.swift` `activate()` 容忍宿主动态重建按钮实例不再静默丢弃点击。
+- **TikTok（`com.zhiliaoapp.musically`）统一 `+` 圆钮与主胶囊材质 + 修复收件箱/主页纯白**：`NGSystemTabSearchButton`（含转场快照）对自定义宿主统一采用与主胶囊一致的深色清透玻璃（`NGDouyinPurifyClearBackdrop` + `alpha 0.04`）与浅色液态玻璃，并尊重显式 `overrideUserInterfaceStyle`；`NGCustomEffectiveStyle` 优先按 TikTok 当前分栏（收件箱/主页/商城）结合系统屏幕明暗模式判定，绕过 `TTKTabBar` 底层深色覆盖，彻底修复收件箱与主页底栏纯白看不清。
+- **网易云音乐（`com.netease.cloudmusic`）去除底部模糊雾层**：`NGCustomViewIsPreservedAccessory` 排除 `NMTabBarPlayingMediaBackgroundView` / `MCBlurView`，`NGSystemTabSyncChildMasks` 同步对同级 `mediaBgView`（`NMTabBarPlayingMediaBackgroundView`）与播放器 `topMaskView` 套用非破坏性透明遮罩，保留悬浮迷你播放条与按钮点击同时彻底去除底部模糊。
+
 ## 0.3.49 — 实测 10 项专项根治（同程防崩/腾讯视频防死锁/京东淘宝电信美团TikTok/X/汽水/网易云全修）
 
 - **同程旅行（`com.tongcheng.iphone`）彻底根治启动栈溢出闪退**：`NGCustomIsForbiddenSystemBaseClass` 禁止 hook `UIScrollView`/`UICollectionView` 等系统基类，`NGCustomHookConcreteBarClass` 拦截任意父子类共用跳板递归；`NGSystemTabFindCustomBarInWindow` 将同程内层 `UIScrollView` 提升挂载至自定义容器 `TCTSlideTab`。
