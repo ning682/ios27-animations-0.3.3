@@ -63,7 +63,8 @@ def performance_sources(profile=False):
     # Apply only to generated copies. Exact, unique anchors prevent silent drift
     # when upgrading the pinned upstream or accidentally applying a patch twice.
     perf = load('i27ld_performance', HERE / 'performance.py')
-    return perf.sources(SOURCE, profile=profile)
+    runtime = load('i27ld_runtime', HERE / 'desktop_runtime.py')
+    return perf.sources(SOURCE, profile=profile, runtime=runtime)
 
 
 def stage_payload(stage, scheme, receipt, profile=False):
@@ -111,6 +112,8 @@ def stage_payload(stage, scheme, receipt, profile=False):
                     'Integration/DockDefaults.m': HERE/'DockSettings.m',
                     'Upstream/Dock/src/NGDock.mm': tmp/'I27LD_NGDock.mm',
                     'Upstream/Folder/backboard/GFBackboardRender.mm': tmp/'GFBackboardRender.mm',
+                    'Upstream/Dock/backboard/NGBackboardRender.mm': tmp/'NGBackboardRender.mm',
+                    'Integration/Backboard.mm': tmp/'I27LD_Backboard.mm',
                     'Upstream/Folder/backboard/GFTheseusClearRenderer.mm': tmp/'GFTheseusClearRenderer.mm'}
         verifier = load('i27ld_verify', FOLDER/'tools/verify-package.py')
         for name, (sources, frameworks, filter_path, bundle) in upstream.TARGETS.items():

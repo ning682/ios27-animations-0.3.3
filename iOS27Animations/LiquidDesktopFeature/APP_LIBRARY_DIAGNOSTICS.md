@@ -12,4 +12,17 @@
 
 工作流 `build-both-architectures.yml` 的 `profile_app_library` 默认 `false`；只在获准的诊断构建中设为 `true`。产物归档名带 `-profile`，验包收据记录 `profileAppLibrary`；不能用它代替正式发布包。不改原始上游树、光学参数、帧策略或诊断范围外的渲染行为。
 
-在支持附件采集的 Mac/设备上使用 Instruments：用 Animation Hitches / Core Animation 看帧停顿，用 Metal System Trace 看 GPU 和队列，用 Points of Interest 查看 `com.ning.ios2627anims.desktop` / `AppLibraryPerformance` 标记。标记区分 Pod 系统布局回调、插件刷新、Folder 后端总计、几何 IPC、系统纹理准备、编码器切换、CPU 编码和临时纹理分配。后端标记也覆盖普通文件夹，记录时只在 App 资源库滚动并截取对应时间窗。CPU 编码间隔不是 GPU 执行时间，也不直接代表帧率。标记不开新定时器、不写诊断文件、不添加 GPU 完成回调；测量本身有开销，不用带标记包对外宣称已消除掉帧。
+在支持附件采集的 Mac/设备上使用 Instruments：用 Animation Hitches / Core Animation 看帧停顿，用 Metal System Trace 看 GPU 和队列，用 Points of Interest 查看 `com.ning.ios2627anims.desktop` / `AppLibraryPerformance` 标记。标记区分 Pod 系统布局回调、插件刷新、Folder 后端总计、几何 IPC、系统纹理准备、编码器切换、CPU 编码和临时纹理分配。后端标记也覆盖普通文件夹，记录时只在 App 资源库滚动并截取对应时间窗。CPU 编码间隔不是 GPU 执行时间，也不直接代表帧率。标记本身不开定时器、不写文件。0.3.57 起，诊断包才保留上游限量的 `gf-frontend-state.json` / `gf-render-state.json` 和诊断完成回调；正式包去掉这条诊断路径，只保留纹理生命周期必须的 GPU 回调。测量本身有开销，不以诊断包性能等同正式包。
+
+## 液态桌面整体验收
+
+先记下流畅独立版的准确版本。在同机、同壁纸/主题、同显示设置及相近起始温度下，依次比较独立版、当前合并版和候选合并版；独立版与合并版不叠装。三组都保留原画质、实时背景和动画。若需隔离主模块，另外采一组临时关闭该模块的对照，不拿那组结果当交付成绩。
+
+| 场景 | 记录项 |
+| --- | --- |
+| 待机桌面、翻页、Dock 进出和锁屏恢复 | SpringBoard 主线程和唤醒，检查 Dock 是否闪烁或不恢复 |
+| 小文件夹、展开和快速开合 | 帧间隔 P95、长帧数，检查阴影和退役是否正确 |
+| App 资源库上下滚与边缘半露卡片 | 帧间隔 P95、长帧数，检查裁切及实时折射 |
+| 等时持续操作并回到静止 | backboardd CPU、GPU 活跃时间、同温起步的温升和回落 |
+
+只有同机帧时与温升数据能确认卡顿、发热是否改善。着色器、模糊通道、分辨率、实时背景采样和帧率策略不为这轮修改改变。

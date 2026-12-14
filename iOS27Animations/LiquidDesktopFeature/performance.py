@@ -7,7 +7,9 @@ def replace_once(text, old, new):
     return text.replace(old, new)
 
 
-def sources(upstream, profile=False):
+def sources(upstream, profile=False, runtime=None):
+    if runtime is None:
+        import desktop_runtime as runtime
     folder = (upstream / 'Upstream/Folder/src/GFFolder.mm').read_text()
     # Return the style setters to the standalone behavior. Whether reading
     # back those CA properties accounted for the 0.3.53 regression is unproven.
@@ -182,10 +184,18 @@ def sources(upstream, profile=False):
         old = f'CheckoutScratchLocked(device, {args}, scratchFormat)'
         assert renderer.count(old) == count
         renderer = renderer.replace(old, f'CheckoutScratchLocked(device, {args}, scratchFormat, fullPod)')
+    folder, dock = runtime.frontend(folder, dock, replace_once)
+    gf_header, router = runtime.backboard(upstream, router, 'GF', profile, replace_once)
+    ng_header, ng_router = runtime.backboard(upstream,
+        (upstream / 'Upstream/Dock/backboard/NGBackboardRender.mm').read_text(),
+        'NG', profile, replace_once)
+    extras = {'GFBackboardRender.h': gf_header, 'NGBackboardRender.h': ng_header,
+              'NGBackboardRender.mm': ng_router, 'I27LD_Backboard.mm': runtime.dispatcher(upstream)}
     if not profile:
+        folder = runtime.strip_frontend_diagnostics(folder, replace_once)
         return {'I27LD_GFFolder.mm': folder, 'I27LD_NGDock.mm': dock,
                 'GFTheseusClearRenderer.h': header, 'GFBackboardRender.mm': router,
-                'GFTheseusClearRenderer.mm': renderer}
+                'GFTheseusClearRenderer.mm': renderer, **extras}
 
     # Add signposts only when generating a diagnostic build.
     folder = replace_once(folder, '#include "GFFolderSlots.h"',
@@ -231,4 +241,4 @@ def sources(upstream, profile=False):
     if (gTexturePool->size() < kMaxPooledTextures)''')
     return {'I27LD_GFFolder.mm': folder, 'I27LD_NGDock.mm': dock,
             'GFTheseusClearRenderer.h': header, 'GFBackboardRender.mm': router,
-            'GFTheseusClearRenderer.mm': renderer}
+            'GFTheseusClearRenderer.mm': renderer, **extras}

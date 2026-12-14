@@ -91,6 +91,8 @@ static volatile double gCG27GlobalSlow = 1.0;
 static double gCG27PrefsLoaded = -1;
 static os_unfair_lock gCG27PrefsLock = OS_UNFAIR_LOCK_INIT;
 static BOOL gCG27RuntimeReady;
+// Main-thread snapshot; badge updates never enter the CFPreferences cache lock.
+static BOOL gCG27AppAnimationsRequested;
 
 static CFPropertyListRef CG27CopyPref(CFStringRef key) {
     static CFMutableDictionaryRef cache;
@@ -134,8 +136,14 @@ static double CG27DoublePref(CFStringRef key, double fallback, double lo, double
     return isfinite(f) && f >= lo && f <= hi ? f : fallback;
 }
 
+static void CG27ReloadAppAnimationGate(void) {
+    gCG27AppAnimationsRequested = CG27BoolPref(CFSTR("Enabled"), NO) &&
+                                  CG27BoolPref(CFSTR("AppAnimations"), YES);
+}
+
 static BOOL CG27AppEnabled(void) {
-    return CG27Enabled() && CG27BoolPref(CFSTR("AppAnimations"), YES);
+    return NSThread.isMainThread && gCG27RuntimeReady && gCG27AppAnimationsRequested &&
+           !UIAccessibilityIsReduceMotionEnabled();
 }
 
 static NSUInteger CG27UIntIvar(id obj, const char *name) {
@@ -1609,6 +1617,7 @@ static void CG27PrefsChanged(__unused CFNotificationCenterRef center, __unused v
         os_unfair_lock_lock(&gCG27PrefsLock);
         gCG27PrefsLoaded = -1;
         os_unfair_lock_unlock(&gCG27PrefsLock);
+        CG27ReloadAppAnimationGate();
         gCG27GlobalSlow = CG27DoublePref(CFSTR("GlobalSlow"), 1.0, 1.0, 10.0);
         NSMutableSet *all = [NSMutableSet setWithArray:gCG27AppliedSettings.allObjects ?: @[]];
         id animation = CG27AnimationSettings();
@@ -1632,6 +1641,7 @@ static void CG27InstallHooks(void) {
     CG27StartupTrace("feature hooks begin");
     %init;
     CG27StartupTrace("feature hooks installed");
+    CG27ReloadAppAnimationGate();
     gCG27RuntimeReady = YES;
     gCG27GlobalSlow = CG27DoublePref(CFSTR("GlobalSlow"), 1.0, 1.0, 10.0);
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, CG27PrefsChanged,
