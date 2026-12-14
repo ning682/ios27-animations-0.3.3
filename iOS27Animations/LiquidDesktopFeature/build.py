@@ -104,7 +104,9 @@ def stage_payload(stage, scheme, receipt):
                     for folder in ('src','backboard','packaging/include')]
         adapters = {'Upstream/Folder/src/GFFolder.mm': HERE/'FolderSettings.mm',
                     'Integration/DockDefaults.m': HERE/'DockSettings.m',
-                    'Upstream/Dock/src/NGDock.mm': tmp/'I27LD_NGDock.mm'}
+                    'Upstream/Dock/src/NGDock.mm': tmp/'I27LD_NGDock.mm',
+                    'Upstream/Folder/backboard/GFBackboardRender.mm': tmp/'GFBackboardRender.mm',
+                    'Upstream/Folder/backboard/GFTheseusClearRenderer.mm': tmp/'GFTheseusClearRenderer.mm'}
         verifier = load('i27ld_verify', FOLDER/'tools/verify-package.py')
         for name, (sources, frameworks, filter_path, bundle) in upstream.TARGETS.items():
             objects = []

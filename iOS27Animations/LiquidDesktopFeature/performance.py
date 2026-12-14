@@ -70,4 +70,51 @@ def sources(upstream):
         '            if (![backdropLayer.cornerCurve isEqualToString:targetCurve]) backdropLayer.cornerCurve = targetCurve;\n'
         '            if (!backdropLayer.masksToBounds) backdropLayer.masksToBounds = YES;',
     )
-    return {'I27LD_GFFolder.mm': folder, 'I27LD_NGDock.mm': dock}
+    # QuartzCore may return a different wrapper for the same filter. Mirror
+    # the existing slow-path type check before opening a CATransaction; keep
+    # the style, group, probe mode and dirty-configuration checks unchanged.
+    folder = replace_once(folder, '''        binding.cachedFilter && [binding.filterName isEqualToString:name]) {
+        NSArray *existingFilters = layer.filters;
+        BOOL filterIntact = existingFilters.count == 1 && existingFilters.firstObject == binding.cachedFilter;''', '''        [binding.filterName isEqualToString:name]) {
+        NSArray *existingFilters = layer.filters;
+        id current = existingFilters.count == 1 ? existingFilters.firstObject : nil;
+        BOOL filterIntact = current && current == binding.cachedFilter;
+        if (!filterIntact && current) {
+            SEL type = GFTypeSelector();
+            filterIntact = [current respondsToSelector:type] &&
+                [((id(*)(id,SEL))objc_msgSend)(current,type) isEqualToString:name];
+        }''')
+    folder = replace_once(folder, '        if (filterIntact && stylingIntact && groupIntact) return YES;', '''        if (filterIntact && stylingIntact && groupIntact) {
+            if (binding.cachedFilter != current) binding.cachedFilter = current;
+            return YES;
+        }''')
+
+    # Resolve the same immutable texture dimensions and visible rectangle
+    # once, then hand that exact result to the encoder. Direct entry points
+    # without a validated mapping still use the existing resolver.
+    backend = upstream / 'Upstream/Folder/backboard'
+    header = (backend / 'GFTheseusClearRenderer.h').read_text()
+    header = replace_once(header, '''                                           int32_t dstWorldX = 0, int32_t dstWorldY = 0);''', '''                                           int32_t dstWorldX = 0, int32_t dstWorldY = 0,
+                                           const GFTheseusSurfaceMapping * _Nullable resolved = nullptr);''')
+    router = (backend / 'GFBackboardRender.mm').read_text()
+    router = replace_once(router, '''    GFTheseusSurfaceStatus surfaceStatus = GFTheseusResolveSurfaceRects(
+        srcW, srcH, &srcRect, dstW, dstH, &dstRect, &geometry, nullptr, boundsOffset >= 0, dstWorldX, dstWorldY);''', '''    GFTheseusSurfaceMapping resolved{};
+    GFTheseusSurfaceStatus surfaceStatus = GFTheseusResolveSurfaceRects(
+        srcW, srcH, &srcRect, dstW, dstH, &dstRect, &geometry, &resolved, boundsOffset >= 0, dstWorldX, dstWorldY);''')
+    router = replace_once(router, '''                                               boundsOffset >= 0, dstWorldX, dstWorldY)) {''', '''                                               boundsOffset >= 0, dstWorldX, dstWorldY, &resolved)) {''')
+    renderer = (backend / 'GFTheseusClearRenderer.mm').read_text()
+    renderer = replace_once(renderer, '''                                           int32_t dstWorldX, int32_t dstWorldY) {''', '''                                           int32_t dstWorldX, int32_t dstWorldY,
+                                           const GFTheseusSurfaceMapping *resolved) {''')
+    renderer = replace_once(renderer, '''    NSUInteger dstW = destinationTexture.width;
+    NSUInteger dstH = destinationTexture.height;
+    GFTheseusSurfaceMapping mapping{};
+    if (GFTheseusResolveSurfaceRects(srcW, srcH, sourceRect, dstW, dstH, destinationRect,
+                                     geometry, &mapping, hasWorldOrigin, dstWorldX, dstWorldY) != GFTheseusSurfaceLocal) return NO;''', '''    GFTheseusSurfaceMapping mapping{};
+    if (resolved) {
+        mapping = *resolved;
+    } else if (GFTheseusResolveSurfaceRects(srcW, srcH, sourceRect,
+                                            destinationTexture.width, destinationTexture.height, destinationRect,
+                                            geometry, &mapping, hasWorldOrigin, dstWorldX, dstWorldY) != GFTheseusSurfaceLocal) return NO;''')
+    return {'I27LD_GFFolder.mm': folder, 'I27LD_NGDock.mm': dock,
+            'GFTheseusClearRenderer.h': header, 'GFBackboardRender.mm': router,
+            'GFTheseusClearRenderer.mm': renderer}
