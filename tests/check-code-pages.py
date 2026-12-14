@@ -18,7 +18,12 @@ def thin(data, expected_sub, label):
             platform,minimum=struct.unpack_from('<II',data,off+8); assert platform==2
         if cmd==0x25: minimum=struct.unpack_from('<I',data,off+8)[0]
         off+=size
-    assert off==32+sz and minimum==0x100000 and signature
+    # The two source-built Liquid Desktop modules retain the upstream iOS 15
+    # deployment target; the rest of the 27 Animations package remains iOS 16.
+    desktop = {'LiquidDesktop.dylib', 'LiquidDesktopBackboard.dylib'}
+    expected_minimum = 0x0F0000 if pathlib.Path(label).name in desktop else 0x100000
+    assert off==32+sz and signature, (label, 'invalid load commands or missing signature')
+    assert minimum==expected_minimum, (label, 'deployment target', minimum, expected_minimum)
     pos,size=signature; assert pos+size<=len(data)
     magic,length,count=struct.unpack_from('>III',data,pos); assert magic==0xfade0cc0 and length<=size
     reports=[]
