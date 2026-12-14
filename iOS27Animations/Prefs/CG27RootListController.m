@@ -84,8 +84,21 @@ static void CG27ApplySliderTint(UIView *view) {
 }
 
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
-    [super setPreferenceValue:value specifier:specifier];
     NSString *key=[specifier propertyForKey:@"key"];
+    if ([key hasPrefix:@"TabBarHide"] &&
+        [[specifier propertyForKey:@"defaults"] isEqualToString:CG27TBDomain] &&
+        ([key isEqualToString:CG27TBHideMasterKey] || [CG27TBHiddenKeys() containsObject:key])) {
+        BOOL flag = NO;
+        if (!CG27TBDecodeBoolean(value, &flag)) return;
+        [super setPreferenceValue:@(flag) specifier:specifier];
+        CFPreferencesSetAppValue((__bridge CFStringRef)key,
+            flag ? kCFBooleanTrue : kCFBooleanFalse, (__bridge CFStringRef)CG27TBDomain);
+        NSError *error = nil;
+        if (!CG27TBPublishSavedPreference(&error))
+            NSLog(@"[iOS27TabBar] Settings publish failed: %@:%ld", error.domain, (long)error.code);
+        return;
+    }
+    [super setPreferenceValue:value specifier:specifier];
     if (([key isEqualToString:CG27TBKey] ||
          [key isEqualToString:CG27TBStandaloneSearchKey] ||
          [key isEqualToString:CG27TBAdaptiveWidthKey]) &&

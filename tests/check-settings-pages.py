@@ -4,7 +4,7 @@ import hashlib,json,pathlib,plistlib,re
 root=pathlib.Path(__file__).resolve().parents[1]
 res=root/'iOS27Animations/Prefs/Resources'
 fixture=json.loads((root/'tests/fixtures/settings-before-submenus.json').read_text())
-pages={name:plistlib.loads((res/(name+'.plist')).read_bytes()) for name in ('Root','AppAnimations','NotificationCenter','Advanced','KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass')}
+pages={name:plistlib.loads((res/(name+'.plist')).read_bytes()) for name in ('Root','AppAnimations','NotificationCenter','Advanced','KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass','TabBarHiddenTabs')}
 main_all=pages['Root']['items']
 cards=[]
 for row in main_all:
@@ -15,7 +15,7 @@ for row in main_all:
         cards[-1].append(row)
 assert [[r.get('key') or r.get('plist') or r.get('action') for r in card] for card in cards]==[
     ['Enabled','AppAnimations'], ['LiquidSwitchEnabled'],
-    ['TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled'],
+    ['TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled','TabBarHiddenTabs'],
     ['BannerAnimationEnabled','BannerAnimation'],
     ['NotificationGlassEnabled','NotificationGlass'],
     ['KeyboardGlassEnabled','KeyboardGlass','KeyboardShellEnabled','KeyboardShell17'],
@@ -26,6 +26,7 @@ assert cards[2]==[
     {'cell':'PSSwitchCell','label':'启用液态底栏','key':'TabBarEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'},
     {'cell':'PSSwitchCell','label':'启用独立搜索','key':'TabBarStandaloneSearchEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'},
     {'cell':'PSSwitchCell','label':'底栏自适应宽度','key':'TabBarAdaptiveWidthEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'},
+    {'cell':'PSLinkCell','detail':'CG27PageController','isController':True,'label':'隐藏底栏冗余按钮','plist':'TabBarHiddenTabs'},
 ]
 assert cards[0][0]['label']=='启用27动画'
 assert cards[1][0]['label']=='启用液态开关'
@@ -112,7 +113,7 @@ assert not (root/'iOS27Animations/Prefs/Resources/KeyboardGlassEntry.plist').exi
 assert not list((root/'iOS27Animations/Prefs').glob('KeyboardGlass*.dylib'))
 
 expected={'AppAnimations':['AppAnimations','OpenSpeed','CloseSpeed','IconFlyIn','ClearSheet','Intensity','GestureBounce','FlyStrength','GlobalSlow']}
-controls={x['key']:x for name,page in pages.items() if name not in ('KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass') for x in page['items'] if 'key' in x and x['key'] not in ('KeyboardGlassEnabled','KeyboardShellEnabled','BannerAnimationEnabled','NotificationGlassEnabled','TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled','Flashlight27Enabled')}
+controls={x['key']:x for name,page in pages.items() if name not in ('KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass','TabBarHiddenTabs') for x in page['items'] if 'key' in x and x['key'] not in ('KeyboardGlassEnabled','KeyboardShellEnabled','BannerAnimationEnabled','NotificationGlassEnabled','TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled','Flashlight27Enabled')}
 legacy_controls={key:dict(value) for key,value in fixture['controls'].items()}
 for value in legacy_controls.values():
     value['defaults']='com.ning.ios2627anims'

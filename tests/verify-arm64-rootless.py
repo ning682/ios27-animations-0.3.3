@@ -92,14 +92,17 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     assert rows[6]['key']=='TabBarEnabled' and rows[6]['default'] is False
     assert rows[7]['key']=='TabBarStandaloneSearchEnabled' and rows[7]['label']=='启用独立搜索' and rows[7]['default'] is False
     assert rows[8]['key']=='TabBarAdaptiveWidthEnabled' and rows[8]['label']=='底栏自适应宽度' and rows[8]['default'] is False
-    assert rows[10]['key']=='BannerAnimationEnabled' and rows[11]['plist']=='BannerAnimation'
-    assert rows[13]['key']=='NotificationGlassEnabled'
-    assert rows[16]['key']=='KeyboardGlassEnabled' and rows[16]['label']=='启用键盘光影'
-    assert rows[18]['key']=='KeyboardShellEnabled' and rows[18]['label']=='启用27样式键盘' and rows[18]['default'] is False
-    assert rows[19]['plist']=='KeyboardShell17'
-    assert rows[21]['key']=='Flashlight27Enabled' and rows[21]['label']=='启用27样式手电筒' and rows[21]['default'] is False
+    assert rows[11]['key']=='BannerAnimationEnabled' and rows[12]['plist']=='BannerAnimation'
+    assert rows[14]['key']=='NotificationGlassEnabled'
+    assert rows[17]['key']=='KeyboardGlassEnabled' and rows[17]['label']=='启用键盘光影'
+    assert rows[19]['key']=='KeyboardShellEnabled' and rows[19]['label']=='启用27样式键盘' and rows[19]['default'] is False
+    assert rows[20]['plist']=='KeyboardShell17'
+    assert rows[22]['key']=='Flashlight27Enabled' and rows[22]['label']=='启用27样式手电筒' and rows[22]['default'] is False
     assert rows[1]['label']=='启用27动画' and rows[4]['label']=='启用液态开关'
-    assert rows[5]==rows[9]=={'cell':'PSGroupCell'}
+    assert rows[5]==rows[10]=={'cell':'PSGroupCell'}
+    assert rows[9].get('plist')=='TabBarHiddenTabs'
+    assert (prefs/'TabBarHiddenTabs.plist').read_bytes()==(root/'iOS27Animations/Prefs/Resources/TabBarHiddenTabs.plist').read_bytes()
+    assert (prefs/'zh-Hans.lproj/TabBarHiddenTabs.strings').is_file()
     assert rows==plistlib.loads((root/'iOS27Animations/Prefs/Resources/Root.plist').read_bytes())['items']
     tabbar_resource=dest/'var/jb/Library/Application Support/iOS27Animations/TabBarResources.bundle'
     assert (tabbar_resource/'default.metallib').read_bytes().startswith(b'MTLB')

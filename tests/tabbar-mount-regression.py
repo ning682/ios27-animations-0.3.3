@@ -216,6 +216,7 @@ class TestSearchButton: UIView {
 func I27TBIsEnabled() -> Bool { testEnabled }
 func I27TBStandaloneSearchEnabled() -> Bool { testEnabled && testStandaloneSearch }
 func I27TBAdaptiveWidthEnabled() -> Bool { testEnabled && testAdaptiveWidth }
+func I27TBHiddenTabMask() -> UInt32 { testEnabled ? 0x0FFF : 0 }
 func I27TBDeferUntilCaptureEnds() { testDeferred += 1 }
 func NGSystemTabIsDouyinHost() -> Bool { testDouyinHost }
 func NGSystemTabIsDouyinBar(_ bar: UIView) -> Bool { testDouyinHost && testDouyinBar }

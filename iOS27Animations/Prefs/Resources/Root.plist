@@ -100,6 +100,18 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>CG27PageController</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>隐藏底栏冗余按钮</string>
+			<key>plist</key>
+			<string>TabBarHiddenTabs</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSGroupCell</string>
 		</dict>
 		<dict>

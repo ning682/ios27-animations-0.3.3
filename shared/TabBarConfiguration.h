@@ -28,14 +28,23 @@ static NSString *const CG27TBKey = @"TabBarEnabled";
 static NSString *const CG27TBStandaloneSearchKey = @"TabBarStandaloneSearchEnabled";
 static NSString *const CG27TBAdaptiveWidthKey = @"TabBarAdaptiveWidthEnabled";
 
+static NSString *const CG27TBHiddenMaskKey = @"TabBarHiddenMask";
+static NSString *const CG27TBHideMasterKey = @"TabBarHideButtonsEnabled";
+enum { CG27TBHiddenMaskAll = 0x0FFFu };
+
+static inline NSArray<NSString *> *CG27TBHiddenKeys(void) {
+    return @[@"TabBarHidePDDVideo", @"TabBarHideTaobaoVideo", @"TabBarHideJDGuang", @"TabBarHideMeituanVideo", @"TabBarHideMeituanXiaotuan", @"TabBarHideCTXingboke", @"TabBarHideSodaDouyin", @"TabBarHideXGrok", @"TabBarHideTencentShort", @"TabBarHideTencentShop", @"TabBarHideHongguoMall", @"TabBarHideTongchengWelfare"];
+}
+
 typedef struct {
     BOOL enabled;
     BOOL standaloneSearch;
     BOOL adaptiveWidth;
+    uint32_t hiddenTabMask;
 } CG27TBConfig;
 
 static inline CG27TBConfig CG27TBDefaultConfig(void) {
-    CG27TBConfig config = {NO, NO, NO};
+    CG27TBConfig config = {NO, NO, NO, CG27TBHiddenMaskAll};
     return config;
 }
 
@@ -66,14 +75,15 @@ static inline BOOL CG27TBDecodeSnapshotConfig(NSData *data, CG27TBConfig *outCon
     if (![envelope isKindOfClass:NSDictionary.class]) return NO;
     NSDictionary *dict = (NSDictionary *)envelope;
     NSUInteger count = dict.count;
-    if (count < 2 || count > 4) return NO;
+    if (count < 2 || count > 5) return NO;
     for (id key in dict) {
         if (![key isKindOfClass:NSString.class]) return NO;
         NSString *name = (NSString *)key;
         if (![name isEqualToString:@"Schema"] &&
             ![name isEqualToString:CG27TBKey] &&
             ![name isEqualToString:CG27TBStandaloneSearchKey] &&
-            ![name isEqualToString:CG27TBAdaptiveWidthKey]) {
+            ![name isEqualToString:CG27TBAdaptiveWidthKey] &&
+            ![name isEqualToString:CG27TBHiddenMaskKey]) {
             return NO;
         }
     }
@@ -87,6 +97,14 @@ static inline BOOL CG27TBDecodeSnapshotConfig(NSData *data, CG27TBConfig *outCon
     if (standalone && !CG27TBDecodeBoolean(standalone, &parsed.standaloneSearch)) return NO;
     id adaptive = dict[CG27TBAdaptiveWidthKey];
     if (adaptive && !CG27TBDecodeBoolean(adaptive, &parsed.adaptiveWidth)) return NO;
+    id hidden = dict[CG27TBHiddenMaskKey];
+    if (hidden) {
+        if (![hidden isKindOfClass:NSNumber.class] ||
+            CFGetTypeID((__bridge CFTypeRef)hidden) == CFBooleanGetTypeID()) return NO;
+        double value = [hidden doubleValue];
+        if (!isfinite(value) || value < 0 || value > CG27TBHiddenMaskAll || floor(value) != value) return NO;
+        parsed.hiddenTabMask = (uint32_t)value;
+    }
     if (outConfig) *outConfig = parsed;
     return YES;
 }
@@ -206,6 +224,7 @@ static inline BOOL CG27TBWriteSnapshotConfig(CG27TBConfig config, NSError **erro
         CG27TBKey: @(config.enabled),
         CG27TBStandaloneSearchKey: @(config.standaloneSearch),
         CG27TBAdaptiveWidthKey: @(config.adaptiveWidth),
+        CG27TBHiddenMaskKey: @(config.hiddenTabMask & CG27TBHiddenMaskAll),
     };
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:payload
         format:NSPropertyListBinaryFormat_v1_0 options:0 error:error];
@@ -244,7 +263,7 @@ static inline BOOL CG27TBWriteSnapshotConfig(CG27TBConfig config, NSError **erro
 }
 
 static inline BOOL CG27TBWriteSnapshot(BOOL enabled, NSError **error) {
-    CG27TBConfig config = {enabled, NO, NO};
+    CG27TBConfig config = {enabled, NO, NO, CG27TBHiddenMaskAll};
     return CG27TBWriteSnapshotConfig(config, error);
 }
 
@@ -258,7 +277,7 @@ static inline BOOL CG27TBPublishConfig(CG27TBConfig config, NSError **error) {
 }
 
 static inline BOOL CG27TBPublishValue(BOOL enabled, NSError **error) {
-    CG27TBConfig config = {enabled, NO, NO};
+    CG27TBConfig config = {enabled, NO, NO, CG27TBHiddenMaskAll};
     return CG27TBPublishConfig(config, error);
 }
 
@@ -311,6 +330,20 @@ static inline BOOL CG27TBPublishSavedPreference(NSError **error) {
     if (!CG27TBReadSavedBoolKey(imageDict, CG27TBKey, &enabled, error)) return NO;
     if (!CG27TBReadSavedBoolKey(imageDict, CG27TBStandaloneSearchKey, &standaloneSearch, error)) return NO;
     if (!CG27TBReadSavedBoolKey(imageDict, CG27TBAdaptiveWidthKey, &adaptiveWidth, error)) return NO;
-    CG27TBConfig config = {enabled, standaloneSearch, adaptiveWidth};
+    uint32_t mask = CG27TBHiddenMaskAll;
+    NSArray<NSString *> *keys = [CG27TBHiddenKeys() arrayByAddingObject:CG27TBHideMasterKey];
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        NSString *key = keys[i];
+        id value = imageDict[key] ?: CFBridgingRelease(CFPreferencesCopyAppValue(
+            (__bridge CFStringRef)key, (__bridge CFStringRef)CG27TBDomain));
+        BOOL hide = YES;
+        if (value && !CG27TBDecodeBoolean(value, &hide))
+            return CG27TBFail(error, 6, @"invalid-saved-hide-value");
+        if (!hide) {
+            if (i == keys.count - 1) mask = 0;
+            else mask &= ~(1u << i);
+        }
+    }
+    CG27TBConfig config = {enabled, standaloneSearch, adaptiveWidth, mask};
     return CG27TBPublishConfig(config, error);
 }

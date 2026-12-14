@@ -97,10 +97,9 @@ private struct TabData: Equatable {
     let isSearch: Bool
     let usedTextFallback: Bool
 
-    @MainActor init(_ item: UITabBarItem, _ control: UIView, in bar: UIView, index: Int, count: Int, selected: Bool, previous: TabData?) {
+    @MainActor init(_ item: UITabBarItem, _ control: UIView, in bar: UIView, index: Int, count: Int, selected: Bool, dark: Bool, previous: TabData?) {
         identity = ObjectIdentifier(item)
         nativeIndex = index
-        let dark = ngEffectiveIsDark(for: bar)
         isDark = dark
         let prev = previous?.isDark == dark ? previous : nil
         // Keep only metadata from this exact item if UIKit is rebuilding its button.
@@ -125,8 +124,11 @@ private struct TabData: Equatable {
         } else {
             let needsRendered = (selected && itemSelectedImage == nil) || (!selected && itemImage == nil)
             let rendered = needsRendered ? NGSystemTabBarIconForTab(bar, control, index, count) : nil
-            let rawIcon = itemImage ?? (selected ? nil : rendered) ?? prev?.icon
+            let rawIconBase = itemImage ?? (selected ? nil : rendered) ?? prev?.icon
                 ?? (rendered ?? itemSelectedImage)?.withRenderingMode(.alwaysTemplate)
+            let rawIcon = NGSystemTabIsCustomTargetHost()
+                ? NGSystemTabSanitizeIconImage(bar, control, rawIconBase, nil, index, count, false)
+                : rawIconBase
             let rawSelectedBase = itemSelectedImage ?? (selected ? rendered : nil) ?? prev?.selectedIcon
             let rawSelectedIcon = NGSystemTabIsCustomTargetHost()
                 ? (NGSystemTabSanitizeIconImage(bar, control, rawSelectedBase, rawIcon, index, count, true) ?? rawIcon)
@@ -163,16 +165,14 @@ private struct TabData: Equatable {
         usedTextFallback = false
     }
 
-    @MainActor init(customControl control: UIView, in bar: UIView, index: Int, count: Int, selected: Bool, previous: TabData?) {
+    @MainActor init(customControl control: UIView, in bar: UIView, index: Int, count: Int, selected: Bool, dark: Bool, wantsTextOnly: Bool, previous: TabData?) {
         identity = ObjectIdentifier(control)
         nativeIndex = index
-        let dark = ngEffectiveIsDark(for: bar)
         isDark = dark
         let prev = previous?.isDark == dark ? previous : nil
         let liveBadge = NGSystemTabBadgeValue(bar, control, index)
         let rawTitle = NGTabPresentation.title(NGSystemTabButtonTitle(control, liveBadge))
             ?? prev?.title
-        let wantsTextOnly = NGSystemTabCustomBarWantsTextOnly(bar)
         if wantsTextOnly {
             title = nil
             let textIcon = NGSystemTabDouyinTextIcon(bar, rawTitle) ?? prev?.icon
@@ -248,6 +248,8 @@ private struct TabData: Equatable {
     private var lastSearchSyncFrame: CGRect = .null
     private var lastStandaloneSearchSetting = false
     private var lastAdaptiveWidthSetting = false
+    private var lastHiddenMask: UInt32 = 0
+    private var nextTextFallbackRetry: TimeInterval = 0
     private var lastIsSearchSelected = false
     private var lastPeriodicDouyinPlus = false
     private var lastPeriodicDouyinSelected: ObjectIdentifier?
@@ -950,7 +952,7 @@ private struct TabData: Equatable {
         guard timer == nil, canUpdate(), isPresented, !isBackgrounded,
               UIApplication.shared.applicationState != .background else { return }
         let hosted = glass.ngUseHostPosition
-        let interval: TimeInterval = hosted ? 0.5 : (1.0 / 12)
+        let interval: TimeInterval = hosted ? 1.0 : (1.0 / 12)
         let next = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.canUpdate(), !self.isBackgrounded, self.generation == mount,
@@ -959,8 +961,8 @@ private struct TabData: Equatable {
                 SystemTabsBridge.update(bar)
             }
         }
-        next.tolerance = hosted ? 0.15 : 0.02
-        // Use .default mode in hosted apps so 0.5s metadata polling never fires
+        next.tolerance = hosted ? 0.25 : 0.02
+        // Use .default mode in hosted apps so idle metadata polling never fires
         // mid-scroll (UITrackingRunLoopMode) while other tweaks hook UIView/CALayer;
         // live tab/transition changes are still tracked immediately via hooks + presentationLink.
         RunLoop.main.add(next, forMode: hosted ? .default : .common)
@@ -1007,7 +1009,8 @@ private struct TabData: Equatable {
 
     func needsPeriodicUpdate(for bar: UIView) -> Bool {
         if I27TBStandaloneSearchEnabled() != lastStandaloneSearchSetting ||
-           I27TBAdaptiveWidthEnabled() != lastAdaptiveWidthSetting { return true }
+           I27TBAdaptiveWidthEnabled() != lastAdaptiveWidthSetting ||
+           I27TBHiddenTabMask() != lastHiddenMask { return true }
         guard let win = bar.window, let resolved = resolvedHostParent(for: bar) else { return true }
         let parent = resolved.parent
         guard glass.superview === parent else { return true }
@@ -1076,7 +1079,13 @@ private struct TabData: Equatable {
         let isDouyin = NGSystemTabIsDouyinBar(bar)
         let isCustom = NGSystemTabIsCustomBar(bar)
         if isDouyin || isCustom {
-            if isCustom && data.contains(where: { $0.usedTextFallback }) { return true }
+            if isCustom && data.contains(where: { $0.usedTextFallback }) {
+                let now = ProcessInfo.processInfo.systemUptime
+                if now >= nextTextFallbackRetry {
+                    nextTextFallbackRetry = now + 2
+                    return true
+                }
+            }
             let curPlus = isDouyin ? (NGSystemTabDouyinPlusButton(bar) != nil) : (NGSystemTabCustomPlusButton(bar) != nil)
             if curPlus != lastPeriodicDouyinPlus { return true }
             guard let buttons = NGSystemTabControls(bar, 0), buttons.count == lastPeriodicDouyinSnapshot.count else { return true }
@@ -1446,6 +1455,7 @@ private struct TabData: Equatable {
         guard canUpdate() else { return }
         lastStandaloneSearchSetting = I27TBStandaloneSearchEnabled()
         lastAdaptiveWidthSetting = I27TBAdaptiveWidthEnabled()
+        lastHiddenMask = I27TBHiddenTabMask()
         let isDouyin = NGSystemTabIsDouyinBar(bar)
         let isCustom = NGSystemTabIsCustomBar(bar)
         if isDouyin { NGSystemTabRegisterDouyinBar(bar) }
@@ -1879,15 +1889,14 @@ private struct TabData: Equatable {
         }
     }
 
-    private static func filterHiddenTabs(_ allTabs: [TabData], controls: [UIView], items: [UITabBarItem]?, in bar: UIView) -> [TabData] {
-        guard NGSystemTabIsCustomTargetHost(), allTabs.count >= 3 else { return allTabs }
-        let kept = allTabs.filter { tab in
-            let i = tab.nativeIndex
-            guard controls.indices.contains(i) else { return true }
-            let item = (items != nil && items!.indices.contains(i)) ? items![i] : nil
+    private static func visibleNativeIndices(controls: [UIView], items: [UITabBarItem]?, in bar: UIView) -> [Int] {
+        let all = Array(controls.indices)
+        guard I27TBHiddenTabMask() != 0, NGSystemTabIsCustomTargetHost(), all.count >= 3 else { return all }
+        let kept = all.filter { i in
+            let item = items.flatMap { $0.indices.contains(i) ? $0[i] : nil }
             return !NGSystemTabShouldHideSlot(bar, controls[i], item, i)
         }
-        return kept.count >= 2 ? kept : allTabs
+        return kept.count >= 2 ? kept : all
     }
 
     private static func standaloneSearchIndex(in tabs: [TabData]) -> Int? {
@@ -1995,6 +2004,7 @@ private struct TabData: Equatable {
         let isDouyin = NGSystemTabIsDouyinBar(bar)
         let isCustom = NGSystemTabIsCustomBar(bar)
         let oldData = previous?.data ?? []
+        let dark = ngEffectiveIsDark(for: bar)
         let tabs: [TabData]
         var index: Int
         let searchIndex: Int?
@@ -2036,13 +2046,14 @@ private struct TabData: Equatable {
             guard previous?.isPresented == true || Bundle.hasTabMetalResources else {
                 NGSystemTabNote("resources-unavailable", bar); return
             }
-            let allTabs = buttons.indices.map { i in
+            let wantsTextOnly = NGSystemTabCustomBarWantsTextOnly(bar)
+            let keptIndices = visibleNativeIndices(controls: buttons, items: nil, in: bar)
+            tabs = keptIndices.map { i in
                 let btn = buttons[i]
-                return TabData(customControl: btn, in: bar, index: i, count: buttons.count, selected: i == nativeIndex,
+                return TabData(customControl: btn, in: bar, index: i, count: buttons.count, selected: i == nativeIndex, dark: dark, wantsTextOnly: wantsTextOnly,
                                previous: oldData.first { $0.identity == ObjectIdentifier(btn) }
                                    ?? oldData.first { $0.nativeIndex == i })
             }
-            tabs = filterHiddenTabs(allTabs, controls: buttons, items: nil, in: bar)
             index = tabs.firstIndex(where: { $0.nativeIndex == nativeIndex }) ?? -1
             guard tabs.allSatisfy({ $0.icon != nil || $0.selectedIcon != nil || $0.title != nil }) else {
                 NGSystemTabNote("tab-content-update-deferred", bar); return
@@ -2066,13 +2077,13 @@ private struct TabData: Equatable {
             guard previous?.isPresented == true || Bundle.hasTabMetalResources else {
                 NGSystemTabNote("resources-unavailable", bar); return
             }
-            let allTabs = items.indices.map { i in
+            let keptIndices = visibleNativeIndices(controls: buttons, items: items, in: bar)
+            tabs = keptIndices.map { i in
                 let item = items[i]
-                return TabData(item, buttons[i], in: bar, index: i, count: items.count, selected: i == nativeIndex,
+                return TabData(item, buttons[i], in: bar, index: i, count: items.count, selected: i == nativeIndex, dark: dark,
                                previous: oldData.first { $0.identity == ObjectIdentifier(item) }
                                    ?? oldData.first { $0.nativeIndex == i })
             }
-            tabs = filterHiddenTabs(allTabs, controls: buttons, items: items, in: bar)
             index = tabs.firstIndex(where: { $0.nativeIndex == nativeIndex }) ?? -1
             guard tabs.allSatisfy({ $0.title != nil || $0.icon != nil || $0.selectedIcon != nil }) else {
                 NGSystemTabNote("tab-content-update-deferred", bar); return

@@ -50,10 +50,12 @@ notification_glass_toggle = {'cell':'PSSwitchCell','label':'启用通知卡片�
                              'PostNotification':'com.ning.notificationplatterglass.preferences-changed'}
 notification_glass_link = {'cell':'PSLinkCell','detail':'CG27PageController','isController':True,
                            'label':'通知卡片玻璃','plist':'NotificationGlass'}
+tabbar_hidden_link = {'cell':'PSLinkCell','detail':'CG27PageController','isController':True,
+                     'label':'隐藏底栏冗余按钮','plist':'TabBarHiddenTabs'}
 main['items'] = [
     {'cell':'PSGroupCell'}, enabled, app,
     {'cell':'PSGroupCell'}, liquid,
-    {'cell':'PSGroupCell'}, tabbar_toggle, tabbar_search_toggle, tabbar_adaptive_toggle,
+    {'cell':'PSGroupCell'}, tabbar_toggle, tabbar_search_toggle, tabbar_adaptive_toggle, tabbar_hidden_link,
     {'cell':'PSGroupCell'}, banner_toggle, banner_link,
     {'cell':'PSGroupCell'}, notification_glass_toggle, notification_glass_link,
     {'cell':'PSGroupCell'}, kg_toggle, keyboard, ks17_toggle, ks17_link,

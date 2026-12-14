@@ -269,6 +269,9 @@ static NSArray<NSString *> *NGCustomCollectSlotLabels(UIView *control, UITabBarI
 static UIImage *NGCustomNormalizeIconImage(UIImage *image);
 static UIImage *NGCustomExtractXTabIcon(UIView *control, BOOL selected);
 static void NGCustomSlotDidMoveToWindow(UIView *slot, SEL cmd);
+static void NGCustomSlotLayout(UIView *slot, SEL cmd);
+static void NGCustomTryAttachFromSlot(UIView *slot);
+static void NGCustomInstallSlotStartup(Class cls);
 static void NGCustomPrehookKnownTargetClasses(void);
 static void NGInstallAll(void);
 
@@ -2012,9 +2015,18 @@ static BOOL NGImageIsSolidDisc(UIImage *image) {
     return NO;
 }
 
+static char NGPlainDiscResultKey;
+
 static BOOL NGImageIsPlainSolidDisc(UIImage *image) {
-    if (!NGImageIsSolidDisc(image)) return NO;
-    CGImageRef cg = image.CGImage;
+    if (!image || image.isSymbolImage) return NO;
+    NSNumber *memo = objc_getAssociatedObject(image, &NGPlainDiscResultKey);
+    if (memo) return memo.boolValue;
+    UIImage *source = NGCustomNormalizeIconImage(image) ?: image;
+    if (!NGImageIsSolidDisc(source)) {
+        objc_setAssociatedObject(image, &NGPlainDiscResultKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return NO;
+    }
+    CGImageRef cg = source.CGImage;
     if (!cg) return NO;
     const size_t w = 16, h = 16;
     uint8_t buf[16 * 16 * 4];
@@ -2028,7 +2040,7 @@ static BOOL NGImageIsPlainSolidDisc(UIImage *image) {
     CGContextRelease(ctx);
     CGFloat minLuma = 1.0, maxLuma = 0.0;
     CGFloat minChroma = 1.0, maxChroma = 0.0;
-    NSUInteger innerCount = 0;
+    NSUInteger innerCount = 0, chromatic = 0;
     for (size_t y = 0; y < h; ++y) {
         for (size_t x = 0; x < w; ++x) {
             CGFloat dx = ((CGFloat)x + 0.5) - 8.0;
@@ -2047,12 +2059,16 @@ static BOOL NGImageIsPlainSolidDisc(UIImage *image) {
             if (chroma < minChroma) minChroma = chroma;
             if (chroma > maxChroma) maxChroma = chroma;
             innerCount++;
+            if (chroma > 0.30 && luma > 0.22) chromatic++;
         }
     }
     if (innerCount < 16) return NO;
     // A real logo badge (e.g. orange circle with white "淘" or arrow inside) has strong luminance/chroma contrast inside the disc.
     // A blank solid/gradient circle has smooth uniform color with negligible internal contrast.
-    return ((maxLuma - minLuma) < 0.26 && (maxChroma - minChroma) < 0.28);
+    BOOL blank = chromatic * 100 >= innerCount * 98 ||
+        ((maxLuma - minLuma) < 0.26 && (maxChroma - minChroma) < 0.28);
+    objc_setAssociatedObject(image, &NGPlainDiscResultKey, @(blank), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return blank;
 }
 
 static BOOL NGTabLabelIsIconGlyph(UILabel *label) {
@@ -6455,7 +6471,18 @@ static UIView *NGDouyinWindowHit(UIWindow *window, SEL cmd, CGPoint pt, UIEvent 
                     (searchOverlay && [origHit isDescendantOfView:searchOverlay]))) {
         return origHit;
     }
-    if (origHit && origHit != window && NGDouyinViewIsAboveBar(origHit, bar, overlay, searchOverlay)) {
+    BOOL isJDDecoration = NO;
+    if (origHit && ![origHit isKindOfClass:UIControl.class] && !origHit.gestureRecognizers.count) {
+        for (UIView *v = origHit; v && v != window; v = v.superview) {
+            if ([v isKindOfClass:UIControl.class] || v.gestureRecognizers.count) break;
+            const char *name = class_getName(object_getClass(v));
+            if (strcmp(name, "JDTabBarGlassBackMaskView") == 0 || strcmp(name, "JDTabBarSkinImageBackView") == 0) {
+                isJDDecoration = YES;
+                break;
+            }
+        }
+    }
+    if (origHit && origHit != window && !isJDDecoration && NGDouyinViewIsAboveBar(origHit, bar, overlay, searchOverlay)) {
         return origHit;
     }
     if (origHit && NGSystemTabUsesChildMasking(bar) && NGCustomHitIsPreservedAccessory(origHit, bar)) {
@@ -6761,7 +6788,7 @@ static BOOL NGCustomIsKnownSlotClass(Class cls) {
     // Match any Meituan PFBGroupTabBar*ItemView / PFBElderTabBar*Item* / MTTabBar*Item* (prevents dropping "我的").
     if ((strstr(cname, "PFBGroupTabBar") != NULL || strstr(cname, "PFBGroupBuyTabBar") != NULL ||
          strstr(cname, "PFBElderTabBar") != NULL || strstr(cname, "MTTabBar") != NULL) &&
-        (strcasestr(cname, "Item") != NULL || strcasestr(cname, "Button") != NULL || strcasestr(cname, "Tab") != NULL)) {
+        ((strcasestr(cname, "ItemView") != NULL && strcasestr(cname, "Badge") == NULL) || strcasestr(cname, "Button") != NULL)) {
         return YES;
     }
     static const char *const kKnownSlots[] = {
@@ -7302,6 +7329,29 @@ static NSArray<UIView *> *NGCustomTabControls(UIView *bar) {
         }
     }
 
+    if (profile == NGCustomAppMeituan) {
+        SEL sel = NSSelectorFromString(@"itemViews");
+        Method method = class_getInstanceMethod(object_getClass(bar), sel);
+        char ret[16] = {0};
+        if (method && method_getNumberOfArguments(method) == 2) method_getReturnType(method, ret, sizeof(ret));
+        id value = ret[0] == '@' ? ((id (*)(id, SEL))objc_msgSend)(bar, sel) : nil;
+        if ([value isKindOfClass:NSArray.class]) {
+            NSArray *items = value;
+            if (items.count >= 3 && items.count <= maxSlots) {
+                NSMutableArray<UIView *> *views = [NSMutableArray arrayWithCapacity:items.count];
+                for (id v in items) {
+                    if (![v isKindOfClass:UIView.class] || ![(UIView *)v isDescendantOfView:bar] ||
+                        ((UIView *)v).hidden || ((UIView *)v).alpha <= 0.01) break;
+                    [views addObject:v];
+                }
+                if (views.count == items.count) {
+                    NSArray<UIView *> *checked = NGCustomValidatedControls(bar, [views mutableCopy], maxSlots);
+                    if (checked) return views; // Keep the native itemViews indices.
+                }
+            }
+        }
+    }
+
     // 0b. Binary-verified custom slot subclasses (TTKTabBarButton, ESTabBarItemContainer,
     // ESTabbarButton, JDTabBarButton, SSTabBarButton, PFBGroupTabBar*ItemView, AMNewTabBarItemView, IndexTabControl).
     {
@@ -7365,7 +7415,7 @@ static NSArray<UIView *> *NGCustomTabControls(UIView *bar) {
             for (UIView *v in validKnown) totalW += [v convertRect:v.bounds toView:bar].size.width;
             // Only short-circuit if known slots cover >= 78% of bar width (or TikTok/Hongguo with + button excluded).
             BOOL hasPlus = (NGCustomHostProfile() == NGCustomAppTikTok || NGCustomHostProfile() == NGCustomAppHongguo);
-            if (hasPlus || totalW >= bar.bounds.size.width * 0.78) {
+            if (hasPlus || totalW >= bar.bounds.size.width * (profile == NGCustomAppMeituan ? 0.90 : 0.78)) {
                 return validKnown;
             }
         }
@@ -7995,7 +8045,8 @@ UIImage * _Nullable NGSystemTabSanitizeIconImage(UIView *bar,
                                                  NSInteger index,
                                                  NSInteger count,
                                                  BOOL selected) {
-    if (!image) return fallbackImage;
+    if (!image && !fallbackImage) return nil;
+    image = image ?: fallbackImage;
     NSInteger profile = NGCustomHostProfile();
     if (profile != NGCustomAppTaobao && profile != NGCustomAppX) return image;
     if (!NGImageIsPlainSolidDisc(image)) return image;
@@ -8046,6 +8097,9 @@ UIImage * _Nullable NGSystemTabSanitizeIconImage(UIView *bar,
     // 2. Fall back to non-disc normal icon (e.g. crisp unselected Home house icon rendered as template).
     if (fallbackImage && !NGImageIsPlainSolidDisc(fallbackImage)) {
         return [fallbackImage imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    }
+    if (profile == NGCustomAppTaobao && index == 0) {
+        return [[UIImage systemImageNamed:(selected ? @"house.fill" : @"house")] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
     }
     return nil;
 }
@@ -8201,7 +8255,8 @@ UIImage * _Nullable NGSystemTabCustomIconForState(UIView *bar, UIView *control, 
     // 4. Snapshot vector/Lottie/PAG/GIF/custom icon subview cleanly (excluding text labels & badges).
     UIImage *snapped = NGSystemTabBarIconForTab(bar, control, index, count);
     if (NGSystemTabImageIsVisible(snapped)) {
-        return NGCustomApplyImageRenderingMode(snapped, forceTemplate);
+        UIImage *clean = NGSystemTabSanitizeIconImage(bar, control, snapped, nil, index, count, selected);
+        if (clean) return NGCustomApplyImageRenderingMode(clean, forceTemplate);
     }
 
     // 5. Fallback to owning UITabBar.items[index] if the custom slot uses SwiftUI/Metal drawing.
@@ -8213,7 +8268,8 @@ UIImage * _Nullable NGSystemTabCustomIconForState(UIView *bar, UIView *control, 
                 ? (item.selectedImage ?: item.image)
                 : (item.image ?: item.selectedImage);
             if (NGSystemTabImageIsVisible(itemImg)) {
-                return NGCustomApplyImageRenderingMode(itemImg, forceTemplate);
+                UIImage *clean = NGSystemTabSanitizeIconImage(bar, control, itemImg, item.image, index, count, selected);
+                if (clean) return NGCustomApplyImageRenderingMode(clean, forceTemplate);
             }
         }
     }
@@ -8384,9 +8440,37 @@ BOOL NGSystemTabShouldHideSlot(UIView *bar, UIView *control, UITabBarItem * _Nul
     (void)bar;
     (void)index;
     NSInteger profile = NGCustomHostProfile();
-    if (profile == NGCustomAppNone || !control) return NO;
+    if (!control) return NO;
+    uint32_t mask = I27TBHiddenTabMask();
+    switch (profile) {
+        case NGCustomAppPinduoduo: mask &= (I27TBHideBitPDDVideo); break;
+        case NGCustomAppTaobao: mask &= (I27TBHideBitTaobaoVideo); break;
+        case NGCustomAppJD: mask &= (I27TBHideBitJDGuang); break;
+        case NGCustomAppMeituan: mask &= (I27TBHideBitMeituanVideo | I27TBHideBitMeituanXiaotuan); break;
+        case NGCustomAppChinaTelecom: mask &= (I27TBHideBitCTXingboke); break;
+        case NGCustomAppSodaMusic: mask &= (I27TBHideBitSodaDouyin); break;
+        case NGCustomAppX: mask &= (I27TBHideBitXGrok); break;
+        case NGCustomAppTencentVideo: mask &= (I27TBHideBitTencentShort | I27TBHideBitTencentShop); break;
+        case NGCustomAppHongguo: mask &= (I27TBHideBitHongguoMall); break;
+        case NGCustomAppTongcheng: mask &= (I27TBHideBitTongchengWelfare); break;
+        default: return NO;
+    }
+    if (!mask) return NO;
 
     const char *cname = class_getName(object_getClass(control));
+    if (profile == NGCustomAppMeituan) {
+        // Prefer the user-facing label, not the message in a promo badge.
+        UILabel *label = NGCustomPrimaryTitleLabel(control, nil);
+        NSString *title = item.title.length ? item.title : (label.text.length ? label.text : label.attributedText.string);
+        title = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+        if (title.length) {
+            if ([@[@"视频", @"短视频", @"video", @"shortvideo", @"ugcvideo"] containsObject:title])
+                return (mask & I27TBHideBitMeituanVideo) != 0;
+            if ([@[@"小团", @"ai团", @"aituan", @"xiaotuan"] containsObject:title])
+                return (mask & I27TBHideBitMeituanXiaotuan) != 0;
+            if (NGTabStringHasCJK(title)) return NO;
+        }
+    }
     NSArray<NSString *> *labels = NGCustomCollectSlotLabels(control, item);
 
     switch (profile) {
@@ -8408,18 +8492,14 @@ BOOL NGSystemTabShouldHideSlot(UIView *bar, UIView *control, UITabBarItem * _Nul
             }
             return NO;
         case NGCustomAppMeituan:
-            if (cname && (strcasestr(cname, "AITuan") != NULL || strcasestr(cname, "XiaoTuan") != NULL)) {
-                return YES;
-            }
+            if ((mask & I27TBHideBitMeituanXiaotuan) && cname &&
+                (strcmp(cname, "PFBGroupTabBarAITuanItemView") == 0)) return YES;
             for (NSString *s in labels) {
                 NSString *sl = s.lowercaseString;
-                if ([s isEqualToString:@"视频"] || [s isEqualToString:@"短视频"] ||
-                    [s containsString:@"小团"] ||
-                    [sl containsString:@"aituan"] || [sl containsString:@"xiaotuan"] ||
-                    [sl isEqualToString:@"video"] || [sl containsString:@"ugcvideo"] ||
-                    [sl containsString:@"shortvideo"]) {
-                    return YES;
-                }
+                if ((mask & I27TBHideBitMeituanVideo) &&
+                    [@[@"视频", @"短视频", @"video", @"shortvideo", @"ugcvideo"] containsObject:sl]) return YES;
+                if ((mask & I27TBHideBitMeituanXiaotuan) &&
+                    [@[@"小团", @"ai团", @"aituan", @"xiaotuan"] containsObject:sl]) return YES;
             }
             return NO;
         case NGCustomAppChinaTelecom:
@@ -8445,13 +8525,10 @@ BOOL NGSystemTabShouldHideSlot(UIView *bar, UIView *control, UITabBarItem * _Nul
         case NGCustomAppTencentVideo:
             for (NSString *s in labels) {
                 NSString *sl = s.lowercaseString;
-                if ([s containsString:@"短剧"] || [s containsString:@"购物"] ||
-                    [sl containsString:@"duanju"] || [sl containsString:@"short_video"] ||
-                    [sl containsString:@"shortvideo"] || [sl isEqualToString:@"short"] ||
-                    [sl containsString:@"shopping"] || [sl isEqualToString:@"shop"] ||
-                    [sl isEqualToString:@"mall"]) {
-                    return YES;
-                }
+                if ((mask & I27TBHideBitTencentShort) &&
+                    ([s containsString:@"短剧"] || [@[@"duanju", @"short_video", @"shortvideo", @"short"] containsObject:sl])) return YES;
+                if ((mask & I27TBHideBitTencentShop) &&
+                    ([s containsString:@"购物"] || [@[@"shopping", @"shop", @"mall"] containsObject:sl])) return YES;
             }
             return NO;
         case NGCustomAppHongguo:
@@ -8956,74 +9033,29 @@ static BOOL NGCustomActivateControl(UIView *bar, UIView *control, NSInteger inde
         }
     }
 
-    // 0d. JD JDTabBar / JDTabBarFloatingView: drive real native tap action first, then verify selectedIndex changed.
+    // JD: prefer the native button action; use the indexed tap entry only when it is unavailable.
     if (!fired && profile == NGCustomAppJD && index >= 0) {
-        NSArray<UIView *> *jdControls = NGCustomTabControls(bar);
-        NSInteger prevSel = jdControls ? NGCustomSelectedIndex(bar, jdControls) : -1;
-        // 1) Floating / custom bar button callbacks (tabButtonTapped: / buttonAction:).
-        for (NSString *btnSelName in @[@"tabButtonTapped:", @"buttonAction:"]) {
-            SEL bsel = NSSelectorFromString(btnSelName);
-            Method bm = bsel ? class_getInstanceMethod(object_getClass(bar), bsel) : NULL;
-            if (bm && method_getNumberOfArguments(bm) == 3) {
-                char ret[16] = {0}, arg[16] = {0};
-                method_getReturnType(bm, ret, sizeof(ret));
-                method_getArgumentType(bm, 2, arg, sizeof(arg));
-                if (ret[0] == 'v' && arg[0] == '@') {
-                    ((void (*)(id, SEL, id))objc_msgSend)(bar, bsel, control);
-                    fired = YES;
-                    break;
-                }
-            }
+        if ([control isKindOfClass:UIControl.class]) {
+            UIControl *button = (UIControl *)control;
+            if (!button.enabled) return NO;
+            UIControlEvents ev = NGActivationEvent(button);
+            if (ev) { [button sendActionsForControlEvents:ev]; fired = YES; }
         }
-        // 2) Direct JDTabBarButton UIControl action (runs full JDTabBarController switch + _jd_userTapping).
-        if (!fired && [control isKindOfClass:UIControl.class]) {
-            UIControl *ctrl = (UIControl *)control;
-            UIControlEvents ev = NGActivationEvent(ctrl);
-            if (ev) {
-                [ctrl sendActionsForControlEvents:ev];
-                fired = YES;
-            }
-        }
-        // 3) Verify switch took effect; if not, fall back to setSelectedIndex:isTap: and setSelectedIndex:animated:.
-        BOOL needFallback = !fired || (jdControls && index != prevSel && NGCustomSelectedIndex(bar, jdControls) != index);
-        if (needFallback) {
-            SEL jdSel = NSSelectorFromString(@"setSelectedIndex:isTap:");
-            Method jm = jdSel ? class_getInstanceMethod(object_getClass(bar), jdSel) : NULL;
-            if (jm && method_getNumberOfArguments(jm) == 4) {
-                char ret[16] = {0};
-                method_getReturnType(jm, ret, sizeof(ret));
-                if (ret[0] == 'v') {
-                    ((void (*)(id, SEL, NSUInteger, BOOL))objc_msgSend)(bar, jdSel, (NSUInteger)index, YES);
+        if (!fired) {
+            SEL sel = NSSelectorFromString(@"setSelectedIndex:isTap:");
+            Method method = class_getInstanceMethod(object_getClass(bar), sel);
+            if (method && method_getNumberOfArguments(method) == 4) {
+                char ret[16] = {0}, idx[16] = {0}, tap[16] = {0};
+                method_getReturnType(method, ret, sizeof(ret));
+                method_getArgumentType(method, 2, idx, sizeof(idx));
+                method_getArgumentType(method, 3, tap, sizeof(tap));
+                if (ret[0] == 'v' && strchr("qQiIlL", idx[0]) && idx[0] && (tap[0] == 'B' || tap[0] == 'c')) {
+                    ((void (*)(id, SEL, NSUInteger, BOOL))objc_msgSend)(bar, sel, (NSUInteger)index, YES);
                     fired = YES;
                 }
             }
         }
-        if (jdControls && index != prevSel && NGCustomSelectedIndex(bar, jdControls) != index) {
-            SEL animSel = NSSelectorFromString(@"setSelectedIndex:animated:");
-            Method am = animSel ? class_getInstanceMethod(object_getClass(bar), animSel) : NULL;
-            if (am && method_getNumberOfArguments(am) == 4) {
-                char ret[16] = {0};
-                method_getReturnType(am, ret, sizeof(ret));
-                if (ret[0] == 'v') {
-                    ((void (*)(id, SEL, NSUInteger, BOOL))objc_msgSend)(bar, animSel, (NSUInteger)index, NO);
-                    fired = YES;
-                }
-            }
-            if (NGCustomSelectedIndex(bar, jdControls) != index) {
-                UIResponder *r = bar.nextResponder;
-                for (int hop = 0; r && hop < 10; ++hop) {
-                    if ([r isKindOfClass:UITabBarController.class]) {
-                        UITabBarController *tbc = (UITabBarController *)r;
-                        if ((NSUInteger)index < tbc.viewControllers.count) {
-                            tbc.selectedIndex = (NSUInteger)index;
-                            fired = YES;
-                        }
-                        break;
-                    }
-                    r = r.nextResponder;
-                }
-            }
-        }
+        if (!fired) return NO; // Do not force the controller past the host's own selection gates.
     }
 
     // 0e. Hongguo SSTabBarButton tapped block or SSTabBar setSelectIndex:.
@@ -9286,33 +9318,37 @@ static void NGCustomBarSetAlpha(UIView *bar, SEL cmd, CGFloat alpha) {
 }
 
 static void NGCustomBarSetFrame(UIView *bar, SEL cmd, CGRect frame) {
+    CGRect before = bar.frame;
     IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
     if (orig) ((void (*)(UIView *, SEL, CGRect))orig)(bar, cmd, frame);
-    if (NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+    if (!CGRectEqualToRect(before, bar.frame) && NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
         [NGSystemTabsBridge wakePresentation:bar];
     }
 }
 
 static void NGCustomBarSetBounds(UIView *bar, SEL cmd, CGRect bounds) {
+    CGRect before = bar.bounds;
     IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
     if (orig) ((void (*)(UIView *, SEL, CGRect))orig)(bar, cmd, bounds);
-    if (NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+    if (!CGRectEqualToRect(before, bar.bounds) && NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
         [NGSystemTabsBridge wakePresentation:bar];
     }
 }
 
 static void NGCustomBarSetCenter(UIView *bar, SEL cmd, CGPoint center) {
+    CGPoint before = bar.center;
     IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
     if (orig) ((void (*)(UIView *, SEL, CGPoint))orig)(bar, cmd, center);
-    if (NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+    if (!CGPointEqualToPoint(before, bar.center) && NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
         [NGSystemTabsBridge wakePresentation:bar];
     }
 }
 
 static void NGCustomBarSetTransform(UIView *bar, SEL cmd, CGAffineTransform transform) {
+    CGAffineTransform before = bar.transform;
     IMP orig = NGCustomFindOrigIMP(object_getClass(bar), cmd);
     if (orig) ((void (*)(UIView *, SEL, CGAffineTransform))orig)(bar, cmd, transform);
-    if (NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+    if (!CGAffineTransformEqualToTransform(before, bar.transform) && NGIsBaseBar(bar) && NGSystemTabIsCustomBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
         [NGSystemTabsBridge wakePresentation:bar];
     }
 }
@@ -9530,24 +9566,49 @@ static void NGInstallCustomVCDidAppearHook(void) {
 }
 
 static void (*NGOrigCustomSlotDidMoveToWindow)(UIView *, SEL);
+static void (*NGOrigCustomSlotLayout)(UIView *, SEL);
 
 static void NGCustomSlotDidMoveToWindow(UIView *slot, SEL cmd) {
-    if (NGOrigCustomSlotDidMoveToWindow) NGOrigCustomSlotDidMoveToWindow(slot, cmd);
+    NGOrigCustomSlotDidMoveToWindow(slot, cmd);
+    NGCustomTryAttachFromSlot(slot);
+}
+
+static void NGCustomSlotLayout(UIView *slot, SEL cmd) {
+    NGOrigCustomSlotLayout(slot, cmd);
+    NGCustomTryAttachFromSlot(slot);
+}
+
+static void NGCustomTryAttachFromSlot(UIView *slot) {
     if (!pthread_main_np() || !I27TBIsEnabled() || NGSystemTabIsCapturing() || !slot.window) return;
     UIView *existing = NGCustomActiveBar;
     if (existing && existing.window == slot.window && [NGSystemTabsBridge hasPresentedOverlay:existing]) return;
     // Immediately attach China Telecom's bare UIView tab bar container on frame 0 (eliminates native bar flash).
+    static BOOL attaching;
+    if (attaching) return;
     UIView *cur = slot.superview;
-    for (int hop = 0; cur && cur != slot.window && hop < 3; ++hop) {
-        if (!NGCustomClassNameBlacklisted(class_getName(object_getClass(cur))) &&
+    for (int hop = 0; cur && cur != slot.window && hop < 5; ++hop) {
+        if (![cur isKindOfClass:UIScrollView.class] &&
+            !NGCustomClassNameBlacklisted(class_getName(object_getClass(cur))) &&
             NGCustomViewHasBarGeometry(cur, slot.window) &&
             NGCustomTabControls(cur) != nil) {
             objc_setAssociatedObject(cur, &NGCustomBarTagKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             NGSystemTabRegisterCustomBar(cur);
+            attaching = YES;
             [NGSystemTabsBridge update:cur];
+            attaching = NO;
             return;
         }
         cur = cur.superview;
+    }
+}
+
+static void NGCustomInstallSlotStartup(Class cls) {
+    if (!cls || NGCustomIsForbiddenSystemBaseClass(cls) || NGOrigCustomSlotDidMoveToWindow) return;
+    NGInstall(cls, @selector(didMoveToWindow), (IMP)NGCustomSlotDidMoveToWindow,
+              (IMP *)&NGOrigCustomSlotDidMoveToWindow, 2);
+    if (NGCustomHostProfile() == NGCustomAppTongcheng) {
+        NGInstall(cls, @selector(layoutSubviews), (IMP)NGCustomSlotLayout,
+                  (IMP *)&NGOrigCustomSlotLayout, 2);
     }
 }
 
@@ -9583,19 +9644,10 @@ static void NGCustomPrehookKnownTargetClasses(void) {
         if (c) NGCustomHookConcreteBarClass(c, nil);
     }
     if (profile == NGCustomAppChinaTelecom) {
-        Class slotCls = objc_getClass("ESTabbarButton");
-        if (slotCls && !NGOrigCustomSlotDidMoveToWindow) {
-            Method m = class_getInstanceMethod(slotCls, @selector(didMoveToWindow));
-            if (m && method_getNumberOfArguments(m) == 2) {
-                IMP cur = method_getImplementation(m);
-                if (cur && cur != (IMP)NGCustomSlotDidMoveToWindow) {
-                    NGOrigCustomSlotDidMoveToWindow = (void (*)(UIView *, SEL))cur;
-                    if (!class_addMethod(slotCls, @selector(didMoveToWindow), (IMP)NGCustomSlotDidMoveToWindow, method_getTypeEncoding(m))) {
-                        NGOrigCustomSlotDidMoveToWindow = (void (*)(UIView *, SEL))method_setImplementation(m, (IMP)NGCustomSlotDidMoveToWindow);
-                    }
-                }
-            }
-        }
+        NGCustomInstallSlotStartup(objc_getClass("ESTabbarButton"));
+    } else if (profile == NGCustomAppTongcheng) {
+        Class concrete = objc_getClass("IndexTabControl_1127");
+        NGCustomInstallSlotStartup(concrete ?: objc_getClass("IndexTabControl"));
     }
 }
 

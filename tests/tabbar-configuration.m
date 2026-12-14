@@ -153,7 +153,7 @@ static void unitTests(void) {
             put(encoded(@{@"Schema":@1, CG27TBKey:state}, format.unsignedIntegerValue));
             value = !state.boolValue;
             REQUIRE(CG27TBReadSnapshot(&value) && value == state.boolValue);
-            CG27TBConfig cfg = {YES, YES, YES};
+            CG27TBConfig cfg = {YES, YES, YES, 0};
             REQUIRE(CG27TBReadSnapshotConfig(&cfg) && cfg.enabled == state.boolValue &&
                     !cfg.standaloneSearch && !cfg.adaptiveWidth);
         }

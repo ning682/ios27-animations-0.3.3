@@ -82,7 +82,7 @@ def source_checks():
     require(saved.index("CG27TBIsPublisher") < saved.index("CG27TBReadSavedBoolKey"),
             "do not read the Settings domain from another App")
     require("BOOL enabled = NO" in saved, "missing saved key must default OFF")
-    require("if (count < 2 || count > 4) return NO;" in source, "snapshot must allow only known schema and boolean keys")
+    require("if (count < 2 || count > 5) return NO;" in source, "snapshot must allow only known schema and boolean keys")
     require('#import "shared/TabBarConfiguration.h"' in HARNESS.read_text(),
             "native tests must include the actual production header")
     scheme = os.environ.get("PACKAGE_SCHEME", "roothide")
@@ -161,6 +161,7 @@ def native_tests(temp, definitions, snapshot, domain):
             "TabBarEnabled": bool(state),
             "TabBarStandaloneSearchEnabled": False,
             "TabBarAdaptiveWidthEnabled": False,
+            "TabBarHiddenMask": 0x0FFF,
         }, "only minimal schema may be published")
         for key in ("TabBarEnabled", "TabBarStandaloneSearchEnabled", "TabBarAdaptiveWidthEnabled"):
             require(type(envelope[key]) is bool, f"producer must encode a real plist boolean for {key}")

@@ -20,6 +20,7 @@ static atomic_bool I27TBHasValidConfig = ATOMIC_VAR_INIT(false);
 static atomic_bool I27TBEnabled = ATOMIC_VAR_INIT(false);
 static atomic_bool I27TBStandaloneSearch = ATOMIC_VAR_INIT(false);
 static atomic_bool I27TBAdaptiveWidth = ATOMIC_VAR_INIT(false);
+static _Atomic(uint32_t) I27TBHiddenMask = ATOMIC_VAR_INIT(CG27TBHiddenMaskAll);
 static atomic_bool I27TBLegacyConflict = ATOMIC_VAR_INIT(false);
 static atomic_bool I27TBImageCheckPending = ATOMIC_VAR_INIT(false);
 static BOOL I27TBNeedsCaptureReconcile;
@@ -76,6 +77,10 @@ BOOL I27TBAdaptiveWidthEnabled(void) {
            atomic_load_explicit(&I27TBAdaptiveWidth, memory_order_relaxed);
 }
 
+uint32_t I27TBHiddenTabMask(void) {
+    return atomic_load_explicit(&I27TBHiddenMask, memory_order_relaxed);
+}
+
 static BOOL I27TBLoadConfig(CG27TBConfig *outConfig) {
     CG27TBConfig config = CG27TBDefaultConfig();
     // Exact-file libSandy access + shared snapshot; NEVER another app's CFPreferences.
@@ -130,11 +135,12 @@ void I27TBReloadPreferences(void) {
     BOOL previousEnabled = atomic_exchange(&I27TBEnabled, config.enabled);
     BOOL previousSearch = atomic_exchange(&I27TBStandaloneSearch, config.standaloneSearch);
     BOOL previousAdaptive = atomic_exchange(&I27TBAdaptiveWidth, config.adaptiveWidth);
+    uint32_t previousHidden = atomic_exchange(&I27TBHiddenMask, config.hiddenTabMask);
     if (NGSystemTabIsCapturing()) { I27TBDeferUntilCaptureEnds(); return; }
     I27TBNeedsCaptureReconcile = NO;
     if (wasKnown && previousEnabled == config.enabled &&
         previousSearch == config.standaloneSearch &&
-        previousAdaptive == config.adaptiveWidth) return;
+        previousAdaptive == config.adaptiveWidth && previousHidden == config.hiddenTabMask) return;
     if (!config.enabled) { I27TBRestoreOwnedUI(); return; }
     I27TBInstallHostHooks();
     [NGSystemTabsBridge refreshVisible];
@@ -190,6 +196,7 @@ __attribute__((constructor)) static void I27TBInitialize(void) {
             atomic_store(&I27TBEnabled, config.enabled);
             atomic_store(&I27TBStandaloneSearch, config.standaloneSearch);
             atomic_store(&I27TBAdaptiveWidth, config.adaptiveWidth);
+            atomic_store(&I27TBHiddenMask, config.hiddenTabMask);
         }
         if (NSThread.isMainThread) I27TBInstallHostHooks();
         else dispatch_async(dispatch_get_main_queue(), ^{ I27TBInstallHostHooks(); });
