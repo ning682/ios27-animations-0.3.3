@@ -59,14 +59,14 @@ def check():
     return upstream, {'default': raw, **variants}
 
 
-def performance_sources():
+def performance_sources(profile=False):
     # Apply only to generated copies. Exact, unique anchors prevent silent drift
     # when upgrading the pinned upstream or accidentally applying a patch twice.
     perf = load('i27ld_performance', HERE / 'performance.py')
-    return perf.sources(SOURCE)
+    return perf.sources(SOURCE, profile=profile)
 
 
-def stage_payload(stage, scheme, receipt):
+def stage_payload(stage, scheme, receipt, profile=False):
     upstream, shaders = check()
     require(sys.platform == 'darwin', 'Native Xcode is required for final Metal and dylib compilation')
     require((stage / DYLIBS / 'iOS2627Anims.dylib').is_file(), 'Expected a prepared 27 Animations stage')
@@ -75,10 +75,14 @@ def stage_payload(stage, scheme, receipt):
     target = ['-target', f'{arch}-apple-ios15.0', '-isysroot', sdk]
     compile_flags = ['-DTHEOS_PACKAGE_SCHEME_ROOTHIDE=1', '-DNG_ROOTHIDE=1'] if scheme == 'roothide' else []
     link_flags = ['-L' + str(DOCK / 'packaging/stubs'), '-Wl,-needed-lroothide'] if compile_flags else []
+    if profile:
+        compile_flags.append('-DI27LD_PROFILE_APP_LIBRARY=1')
     payload = {}
     with tempfile.TemporaryDirectory(prefix='i27-liquid-desktop-') as temp:
         tmp = Path(temp)
-        for name, text in performance_sources().items():
+        if profile:
+            shutil.copyfile(HERE/'AppLibraryProfile.h', tmp/'AppLibraryProfile.h')
+        for name, text in performance_sources(profile=profile).items():
             (tmp / name).write_text(text)
         libs = {}
         for name, shader in shaders.items():
@@ -125,6 +129,8 @@ def stage_payload(stage, scheme, receipt):
             upstream.run('codesign','--verify','--strict','--verbose=4',out)
             raw = out.read_bytes()
             verifier.macho(raw,scheme)
+            require((b'AppLibraryPerformance\x00' in raw) == profile,
+                    f'Unexpected App Library instrumentation in {out.name}')
             for variant in ('NG','GF'):
                 require((libs[variant] in raw) == (name == 'LiquidDesktopBackboard'),f'Bad placement: {name}/{variant}')
             payload[DYLIBS/out.name] = (raw,0o755)
@@ -145,7 +151,7 @@ def stage_payload(stage, scheme, receipt):
         dest.write_bytes(blob)
         dest.chmod(mode)
     receipt.write_text(json.dumps({'upstream':PIN,'files':{str(p):sha(d[0]) for p,d in payload.items()},
-        'scheme':scheme,'shaderTextSHA256':{k:sha(v) for k,v in shaders.items()},
+        'scheme':scheme,'profileAppLibrary':profile,'shaderTextSHA256':{k:sha(v) for k,v in shaders.items()},
         'metallibSHA256':{k:sha(v) for k,v in libs.items()}},indent=2)+'\n')
 
 
@@ -155,6 +161,12 @@ def verify_payload(root, receipt, scheme):
     prefix = root/('var/jb' if scheme == 'rootless' else '')
     for path, digest in report['files'].items():
         require(sha((prefix/path).read_bytes()) == digest, f'Package payload mismatch: {path}')
+    profile = report.get('profileAppLibrary', False)
+    require(type(profile) is bool, 'Invalid profiling marker in desktop receipt')
+    for name in ('LiquidDesktop.dylib', 'LiquidDesktopBackboard.dylib'):
+        raw = (prefix / DYLIBS / name).read_bytes()
+        require((b'AppLibraryPerformance\x00' in raw) == profile,
+                f'Profiling marker does not match receipt: {name}')
     require(set(report['metallibSHA256']) == {'default','NG','GF'}, 'Missing shader receipts')
     print('Liquid Desktop source-built binaries, original filters, Metal and attribution match staging')
 
@@ -167,12 +179,19 @@ if __name__ == '__main__':
     modes.add_argument('--verify-extracted',type=Path)
     parser.add_argument('--scheme',choices=['rootless','roothide'])
     parser.add_argument('--receipt',type=Path)
+    parser.add_argument('--profile-app-library', action='store_true',
+                        help='Emit diagnostic Instruments signposts; leave off for release builds')
     args = parser.parse_args()
+    if args.profile_app_library and not (args.check or args.stage):
+        parser.error('--profile-app-library requires --check or --stage')
     if args.check:
         check()
+        if args.profile_app_library:
+            performance_sources(profile=True)
     elif not args.receipt or not args.scheme:
         parser.error('--stage/--verify-extracted requires --scheme and --receipt')
     elif args.stage:
-        stage_payload(args.stage.resolve(),args.scheme,args.receipt.resolve())
+        stage_payload(args.stage.resolve(),args.scheme,args.receipt.resolve(),
+                      profile=args.profile_app_library)
     else:
         verify_payload(args.verify_extracted,args.receipt,args.scheme)

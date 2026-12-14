@@ -1,7 +1,17 @@
 name: iOS 27 Animations + Keyboard Glass + Theseus Switch 0.3 RootHide
 on:
   workflow_dispatch:
+    inputs:
+      profile_app_library:
+        description: 'Emit App Library Instruments signposts (diagnostic only)'
+        type: boolean
+        default: false
   workflow_call:
+    inputs:
+      profile_app_library:
+        description: 'Emit App Library Instruments signposts (diagnostic only)'
+        type: boolean
+        default: false
   repository_dispatch:
     types: [build-once]
 permissions:
@@ -100,6 +110,7 @@ jobs:
       - name: Build real RootHide arm64e package
         env:
           THEOS: ${{ runner.temp }}/theos
+          PROFILE_APP_LIBRARY: ${{ inputs.profile_app_library && '1' || '0' }}
         run: |
           chmod 0755 iOS27Animations/layout/DEBIAN/postinst
           make -C iOS27Animations stage FINALPACKAGE=1 TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
@@ -107,7 +118,9 @@ jobs:
           DYLIB=$(find iOS27Animations/.theos -type f -path '*/Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib' -print -quit)
           test -n "$STAGE" && test -n "$DYLIB"
           STAGE_ROOT="${STAGE%/Library/PreferenceBundles/iOS2627AnimsPrefs.bundle}"
-          python3 iOS27Animations/LiquidDesktopFeature/build.py --stage "$STAGE_ROOT" --scheme roothide --receipt "$RUNNER_TEMP/desktop-roothide.json"
+          set --
+          if [ "$PROFILE_APP_LIBRARY" = 1 ]; then set -- --profile-app-library; fi
+          python3 iOS27Animations/LiquidDesktopFeature/build.py --stage "$STAGE_ROOT" --scheme roothide --receipt "$RUNNER_TEMP/desktop-roothide.json" "$@"
           RESOURCE_ROOT="$STAGE_ROOT/Library/Application Support/iOS27Animations"
           mkdir -p "$RESOURCE_ROOT" \
             "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/Theseus" \
@@ -147,7 +160,7 @@ jobs:
       - name: Upload package and verification
         uses: actions/upload-artifact@v4
         with:
-          name: iOS27Animations-0.3.55-arm64e-roothide
+          name: iOS27Animations-0.3.55-arm64e-roothide${{ inputs.profile_app_library && '-profile' || '' }}
           path: |
             iOS27Animations/packages/*.deb
             iOS27Animations/packages/*.json

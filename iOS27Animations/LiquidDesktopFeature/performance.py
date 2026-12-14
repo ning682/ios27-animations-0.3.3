@@ -7,7 +7,7 @@ def replace_once(text, old, new):
     return text.replace(old, new)
 
 
-def sources(upstream):
+def sources(upstream, profile=False):
     folder = (upstream / 'Upstream/Folder/src/GFFolder.mm').read_text()
     # Return the style setters to the standalone behavior. Whether reading
     # back those CA properties accounted for the 0.3.53 regression is unproven.
@@ -115,6 +115,54 @@ def sources(upstream):
     } else if (GFTheseusResolveSurfaceRects(srcW, srcH, sourceRect,
                                             destinationTexture.width, destinationTexture.height, destinationRect,
                                             geometry, &mapping, hasWorldOrigin, dstWorldX, dstWorldY) != GFTheseusSurfaceLocal) return NO;''')
+    if not profile:
+        return {'I27LD_GFFolder.mm': folder, 'I27LD_NGDock.mm': dock,
+                'GFTheseusClearRenderer.h': header, 'GFBackboardRender.mm': router,
+                'GFTheseusClearRenderer.mm': renderer}
+
+    # Keep the release sources byte-for-byte identical to 0.3.55. Add
+    # signposts only when generating a diagnostic build.
+    folder = replace_once(folder, '#include "GFFolderSlots.h"',
+                          '#include "GFFolderSlots.h"\n#include "AppLibraryProfile.h"')
+    folder = replace_once(folder, '    @try { GFRefreshBody(view,state); }', '''    @try {
+        I27LD_PROFILE_SCOPE("Pod plugin refresh", GFIsLibraryView(view));
+        GFRefreshBody(view,state);
+    }''')
+    folder = replace_once(folder, '''        if (trait) ((void(*)(id,SEL,id))original)(s,c,previous);
+        else ((void(*)(id,SEL))original)(s,c);''', '''        I27LD_PROFILE_SCOPE("Pod native callback", GFIsLibraryView(owner));
+        if (trait) ((void(*)(id,SEL,id))original)(s,c,previous);
+        else ((void(*)(id,SEL))original)(s,c);''')
+    router = replace_once(router, '#import "GFTheseusClearRenderer.h"',
+                          '#import "GFTheseusClearRenderer.h"\n#include "AppLibraryProfile.h"')
+    router = replace_once(router, '''    GFFolderGeometryState geometry = ReadFolderGeometry(route.slot);''', '''    I27LD_PROFILE_SCOPE("Folder backend total", true);
+    GFFolderGeometryState geometry;
+    {
+        I27LD_PROFILE_SCOPE("Folder geometry IPC", true);
+        geometry = ReadFolderGeometry(route.slot);
+    }''')
+    router = replace_once(router, '''    // Run stock pass at scale=0 to let QuartzCore allocate and bind the destination surface.
+    RunStockPass(a);''', '''    // Run stock pass at scale=0 to let QuartzCore allocate and bind the destination surface.
+    {
+        I27LD_PROFILE_SCOPE("Folder stock surface", true);
+        RunStockPass(a);
+    }''')
+    router = replace_once(router, '    gBindings.stopEncoders(a.context);', '''    {
+        I27LD_PROFILE_SCOPE("Folder prior encoder stop", true);
+        gBindings.stopEncoders(a.context);
+    }''')
+    renderer = replace_once(renderer, '#include "GFExactCache.h"',
+                            '#include "GFExactCache.h"\n#include "AppLibraryProfile.h"')
+    renderer = replace_once(renderer, '''    if (!device || !commandBuffer || !sourceTexture || !destinationTexture) return NO;''', '''    if (!device || !commandBuffer || !sourceTexture || !destinationTexture) return NO;
+    I27LD_PROFILE_SCOPE("Folder encode CPU", true);''')
+    renderer = replace_once(renderer, '''    id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
+    if (!tex) return nil;
+    if (gTexturePool->size() < kMaxPooledTextures)''', '''    id<MTLTexture> tex;
+    {
+        I27LD_PROFILE_SCOPE("Folder scratch allocation", true);
+        tex = [device newTextureWithDescriptor:desc];
+    }
+    if (!tex) return nil;
+    if (gTexturePool->size() < kMaxPooledTextures)''')
     return {'I27LD_GFFolder.mm': folder, 'I27LD_NGDock.mm': dock,
             'GFTheseusClearRenderer.h': header, 'GFBackboardRender.mm': router,
             'GFTheseusClearRenderer.mm': renderer}
