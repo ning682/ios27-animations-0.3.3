@@ -90,10 +90,15 @@ jobs:
           fi
           if [ ! -f "$RUNNER_TEMP/theos/makefiles/common.mk" ] || [ -z "$(ls -A "$RUNNER_TEMP/theos/sdks" 2>/dev/null)" ]; then
             rm -rf "$RUNNER_TEMP/theos"
-            git clone --recursive --depth 1 --shallow-submodules https://github.com/roothide/theos.git "$RUNNER_TEMP/theos"
+            # Fetch the pinned commit itself; the upstream tip may have moved.
+            THEOS_REF=958fea4f779943505b15b93c88bb4db8d97b346d
+            git init -q "$RUNNER_TEMP/theos"
             cd "$RUNNER_TEMP/theos"
-            git checkout 958fea4f779943505b15b93c88bb4db8d97b346d
-            git submodule update --init --recursive --depth 1
+            git remote add origin https://github.com/roothide/theos.git
+            git fetch --depth=1 --no-tags origin "$THEOS_REF"
+            git checkout --detach FETCH_HEAD
+            test "$(git rev-parse HEAD)" = "$THEOS_REF"
+            git submodule update --init --recursive --depth=1 --jobs 4
             for attempt in 1 2 3 4; do
               if THEOS="$RUNNER_TEMP/theos" GITHUB_TOKEN="$GITHUB_TOKEN" "$RUNNER_TEMP/theos/bin/install-sdk" latest; then
                 break
