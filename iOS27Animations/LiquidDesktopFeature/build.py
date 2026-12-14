@@ -80,6 +80,7 @@ def stage_payload(stage, scheme, receipt, profile=False):
     payload = {}
     with tempfile.TemporaryDirectory(prefix='i27-liquid-desktop-') as temp:
         tmp = Path(temp)
+        shutil.copyfile(HERE/'I27LDTextureAdmission.h', tmp/'I27LDTextureAdmission.h')
         if profile:
             shutil.copyfile(HERE/'AppLibraryProfile.h', tmp/'AppLibraryProfile.h')
         for name, text in performance_sources(profile=profile).items():

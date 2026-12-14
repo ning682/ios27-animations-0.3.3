@@ -115,13 +115,79 @@ def sources(upstream, profile=False):
     } else if (GFTheseusResolveSurfaceRects(srcW, srcH, sourceRect,
                                             destinationTexture.width, destinationTexture.height, destinationRect,
                                             geometry, &mapping, hasWorldOrigin, dstWorldX, dstWorldY) != GFTheseusSurfaceLocal) return NO;''')
+    # Cards use independent geometry slots. Keep same-slot reads serialized
+    # with cache writes and retirement, without making an IPC miss for one
+    # card block all the other cards. No asynchronous/stale geometry window.
+    router = replace_once(router, 'static os_unfair_lock gNotifyLock = OS_UNFAIR_LOCK_INIT;',
+                          'static os_unfair_lock gNotifyLocks[GF_FOLDER_MAX_SLOTS] = {};')
+    start = router.index('static GFFolderGeometryState ReadFolderGeometry(')
+    end = router.index('\nstatic void RunStockPass(', start)
+    window = router[start:end]
+    assert window.count('&gNotifyLock') == 5
+    router = router[:start] + window.replace('&gNotifyLock', '&gNotifyLocks[slot]') + router[end:]
+    router = replace_once(router, '''    os_unfair_lock_lock(&gNotifyLock);
+    for (uint32_t i = 0; i < GF_FOLDER_MAX_SLOTS; ++i) {
+        if (gStateRegistered[i] && gStateTokens[i] >= 0) notify_cancel(gStateTokens[i]);
+        gStateRegistered[i] = false;
+        gStateTokens[i] = -1;
+        gHasCachedGeometry[i] = false;
+    }
+    os_unfair_lock_unlock(&gNotifyLock);''', '''    for (uint32_t i = 0; i < GF_FOLDER_MAX_SLOTS; ++i) {
+        os_unfair_lock_lock(&gNotifyLocks[i]);
+        if (gStateRegistered[i] && gStateTokens[i] >= 0) notify_cancel(gStateTokens[i]);
+        gStateRegistered[i] = false;
+        gStateTokens[i] = -1;
+        gHasCachedGeometry[i] = false;
+        os_unfair_lock_unlock(&gNotifyLocks[i]);
+    }''')
+
+    # Keep frequently used complete-pod scratch sizes from being pushed out
+    # by changing edge crops. Preserve the existing 48-entry budget, shape,
+    # format, completion lifetime and all passes. No cached frame pixels.
+    renderer = replace_once(renderer, '#include "GFExactCache.h"',
+                            '#include "GFExactCache.h"\n#include "I27LDTextureAdmission.h"')
+    renderer = replace_once(renderer, '''    uint64_t lastUsedFrame;
+};''', '''    uint64_t lastUsedFrame;
+    bool fullPod;
+};''')
+    renderer = replace_once(renderer, '''                                            MTLPixelFormat format) {
+    if (!gTexturePool)''', '''                                            MTLPixelFormat format,
+                                            bool fullPod) {
+    if (!gTexturePool)''')
+    renderer = replace_once(renderer, '''            slot.lastUsedFrame = seq;
+            return slot.texture;''', '''            slot.lastUsedFrame = seq;
+            slot.fullPod |= fullPod;
+            return slot.texture;''')
+    start = renderer.index('    // Only evict the least-recently-used idle texture')
+    end = renderer.index('    MTLTextureDescriptor *desc =', start)
+    renderer = renderer[:start] + '''    if (gTexturePool->size() >= kMaxPooledTextures) {
+        const auto victim = I27LD::textureVictim(*gTexturePool, fullPod);
+        if (victim != gTexturePool->size()) gTexturePool->erase(gTexturePool->begin() + victim);
+    }
+''' + renderer[end:]
+    renderer = replace_once(renderer, 'gTexturePool->push_back({tex, width, height, format, true, seq});',
+                            'gTexturePool->push_back({tex, width, height, format, true, seq, fullPod});')
+    renderer = replace_once(renderer, '''    const uintptr_t cmdKey = (uintptr_t)(__bridge void *)commandBuffer;
+
+    {''', '''    const uintptr_t cmdKey = (uintptr_t)(__bridge void *)commandBuffer;
+    const bool fullPod = geometry && geometry->valid &&
+        geometry->widthPt >= 140.0f && geometry->widthPt <= 220.0f &&
+        fabsf(geometry->widthPt - geometry->heightPt) <= 4.0f &&
+        mapping.fullWidthPx == vpW && mapping.fullHeightPx == vpH &&
+        fabsf(geometry->widthPt * geometry->screenScale - vpW) <= 2.0f &&
+        fabsf(geometry->heightPt * geometry->screenScale - vpH) <= 2.0f;
+
+    {''')
+    for args, count in (('blurW, blurH', 4), ('cropW, cropH', 1)):
+        old = f'CheckoutScratchLocked(device, {args}, scratchFormat)'
+        assert renderer.count(old) == count
+        renderer = renderer.replace(old, f'CheckoutScratchLocked(device, {args}, scratchFormat, fullPod)')
     if not profile:
         return {'I27LD_GFFolder.mm': folder, 'I27LD_NGDock.mm': dock,
                 'GFTheseusClearRenderer.h': header, 'GFBackboardRender.mm': router,
                 'GFTheseusClearRenderer.mm': renderer}
 
-    # Keep the release sources byte-for-byte identical to 0.3.55. Add
-    # signposts only when generating a diagnostic build.
+    # Add signposts only when generating a diagnostic build.
     folder = replace_once(folder, '#include "GFFolderSlots.h"',
                           '#include "GFFolderSlots.h"\n#include "AppLibraryProfile.h"')
     folder = replace_once(folder, '    @try { GFRefreshBody(view,state); }', '''    @try {
