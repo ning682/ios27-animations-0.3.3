@@ -6,6 +6,7 @@
 #import "../KeyboardGlass/GlassPreferences.h"
 #import "../KeyboardShell17/KS17Preferences.h"
 #import "CG27PageController.h"
+#import "../LiquidDesktopFeature/DesktopPreferences.h"
 #include <spawn.h>
 #include <unistd.h>
 
@@ -131,8 +132,15 @@ static void CG27ApplySliderTint(UIView *view) {
         CG27NotifyNotificationGlass();
         return;
     }
-    if ([key isEqualToString:@"BannerAnimationEnabled"] || [key hasPrefix:@"Banner"] ||
-        [key isEqualToString:@"LiquidDesktopEnabled"]) {
+    if ([key isEqualToString:(__bridge NSString *)I27LD_KEY] &&
+        [[specifier propertyForKey:@"defaults"] isEqualToString:(__bridge NSString *)I27LD_DOMAIN]) {
+        CFPreferencesSetAppValue(I27LD_KEY, [value boolValue] ? kCFBooleanTrue : kCFBooleanFalse, I27LD_DOMAIN);
+        CFPreferencesAppSynchronize(I27LD_DOMAIN);
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+            I27LD_CHANGED, NULL, NULL, YES);
+        return;
+    }
+    if ([key isEqualToString:@"BannerAnimationEnabled"] || [key hasPrefix:@"Banner"]) {
         CFPreferencesAppSynchronize((__bridge CFStringRef)kCG27Domain);
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
             (__bridge CFStringRef)kCG27BannerChanged, NULL, NULL, YES);
@@ -244,6 +252,8 @@ static void CG27ApplySliderTint(UIView *view) {
         CFRelease(stored);
     }
     CFPreferencesAppSynchronize(domain);
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+        I27LD_CHANGED, NULL, NULL, YES);
     NSError *tabBarError = nil;
     if (!CG27TBPublishConfig(CG27TBDefaultConfig(), &tabBarError))
         NSLog(@"[iOS27TabBar] Reset publish failed: %@:%ld", tabBarError.domain, (long)tabBarError.code);

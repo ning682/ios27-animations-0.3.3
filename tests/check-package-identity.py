@@ -45,7 +45,10 @@ for page in ('Root', 'AppAnimations', 'NotificationCenter', 'Advanced', 'BannerA
                 expected_domain = 'com.ning.keyboardglass' if row['key']=='KeyboardGlassEnabled' else NEW
                 expected_notification = 'com.ning.keyboardglass/ReloadPrefs' if row['key']=='KeyboardGlassEnabled' else NEW + '/changed'
             assert row['defaults'] == expected_domain
-            assert row['PostNotification'] == expected_notification
+            if row['key'] == 'LiquidDesktopEnabled':
+                assert 'PostNotification' not in row, 'Desktop notification is sent once by the controller'
+            else:
+                assert row['PostNotification'] == expected_notification
 header = (ROOT / 'shared/LiquidSwitchConfiguration.h').read_text()
 assert 'CG27LSDomain = @"com.ning.ios2627anims";' in header
 assert 'CG27LSChanged = @"com.ning.ios2627anims/changed";' in header

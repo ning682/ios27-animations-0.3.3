@@ -20,9 +20,9 @@ enabled = dict(next(x for x in rows if x.get('key') == 'Enabled'), label='启用
 liquid = dict(next(x for x in rows if x.get('key') == 'LiquidSwitchEnabled'), label='启用液态开关')
 app = next(x for x in rows if x.get('plist') == 'AppAnimations')
 keyboard = next(x for x in rows if x.get('plist') == 'KeyboardGlass')
+# The controller sends the desktop-only notification after synchronizing the preference.
 desktop_toggle = {'cell':'PSSwitchCell','label':'启用液态桌面','key':'LiquidDesktopEnabled',
-                  'defaults':'com.ning.ios2627anims','default':False,
-                  'PostNotification':'com.ning.ios2627anims/changed'}
+                  'defaults':'com.ning.ios2627anims','default':False}
 tabbar_toggle = {'cell':'PSSwitchCell','label':'启用液态底栏','key':'TabBarEnabled',
                  'defaults':'com.ning.ios2627anims','default':False,
                  'PostNotification':'com.ning.ios2627anims/changed'}

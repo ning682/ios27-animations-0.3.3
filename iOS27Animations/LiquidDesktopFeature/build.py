@@ -52,10 +52,18 @@ def check():
         require(hashlib.sha1(f'blob {len(data)}\0'.encode() + data).hexdigest() == blob,
                 f'Upstream source bytes changed: {path}')
     upstream = load('i27ld_upstream', SOURCE / 'tools/build.py')
+    performance_sources()
     raw, variants = upstream.shader_inputs()
     require(set(variants) == {'NG', 'GF'}, 'Missing original shader variant')
     print(f'Liquid Desktop: {len(expect)} original files verified ({PIN})', flush=True)
     return upstream, {'default': raw, **variants}
+
+
+def performance_sources():
+    # Apply only to generated copies. Exact, unique anchors prevent silent drift
+    # when upgrading the pinned upstream or accidentally applying a patch twice.
+    perf = load('i27ld_performance', HERE / 'performance.py')
+    return perf.sources(SOURCE)
 
 
 def stage_payload(stage, scheme, receipt):
@@ -70,6 +78,8 @@ def stage_payload(stage, scheme, receipt):
     payload = {}
     with tempfile.TemporaryDirectory(prefix='i27-liquid-desktop-') as temp:
         tmp = Path(temp)
+        for name, text in performance_sources().items():
+            (tmp / name).write_text(text)
         libs = {}
         for name, shader in shaders.items():
             src, air, lib = (tmp / f'{name}.{ext}' for ext in ('metal','air','metallib'))
@@ -93,7 +103,8 @@ def stage_payload(stage, scheme, receipt):
         includes = ['-I'+str(tmp)] + ['-I'+str(tree / folder) for tree in (DOCK,FOLDER)
                     for folder in ('src','backboard','packaging/include')]
         adapters = {'Upstream/Folder/src/GFFolder.mm': HERE/'FolderSettings.mm',
-                    'Integration/DockDefaults.m': HERE/'DockSettings.m'}
+                    'Integration/DockDefaults.m': HERE/'DockSettings.m',
+                    'Upstream/Dock/src/NGDock.mm': tmp/'I27LD_NGDock.mm'}
         verifier = load('i27ld_verify', FOLDER/'tools/verify-package.py')
         for name, (sources, frameworks, filter_path, bundle) in upstream.TARGETS.items():
             objects = []

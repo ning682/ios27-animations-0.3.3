@@ -22,7 +22,7 @@ assert [[r.get('key') or r.get('plist') or r.get('action') for r in card] for ca
     ['Flashlight27Enabled'],
     ['resetSettings','respring']
 ], 'card order or independent liquid cards changed'
-assert cards[2]==[{'cell':'PSSwitchCell','label':'启用液态桌面','key':'LiquidDesktopEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'}]
+assert cards[2]==[{'cell':'PSSwitchCell','label':'启用液态桌面','key':'LiquidDesktopEnabled','defaults':'com.ning.ios2627anims','default':False}]
 assert cards[3]==[
     {'cell':'PSSwitchCell','label':'启用液态底栏','key':'TabBarEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'},
     {'cell':'PSSwitchCell','label':'启用独立搜索','key':'TabBarStandaloneSearchEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'},
