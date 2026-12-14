@@ -11,6 +11,35 @@ baseline = json.loads((root/'tests/qq-baseline.json').read_text())
 def digest(text): return hashlib.sha256(text.encode()).hexdigest()
 for rel, sha in baseline['unchanged'].items():
     data=(root/rel).read_bytes()
+    if rel == 'iOS27Animations/Tweak.x':
+        # 0.3.57 caches the App animation preference on SpringBoard's main
+        # thread. Reverse only these reviewed edits, not arbitrary lines, so
+        # the rest of the file still matches the original frozen hash.
+        snapshot = b'''// Main-thread snapshot; badge updates never enter the CFPreferences cache lock.
+static BOOL gCG27AppAnimationsRequested;
+'''
+        gate = b'''static void CG27ReloadAppAnimationGate(void) {
+    gCG27AppAnimationsRequested = CG27BoolPref(CFSTR("Enabled"), NO) &&
+                                  CG27BoolPref(CFSTR("AppAnimations"), YES);
+}
+
+static BOOL CG27AppEnabled(void) {
+    return NSThread.isMainThread && gCG27RuntimeReady && gCG27AppAnimationsRequested &&
+           !UIAccessibilityIsReduceMotionEnabled();
+}'''
+        original_gate = b'''static BOOL CG27AppEnabled(void) {
+    return CG27Enabled() && CG27BoolPref(CFSTR("AppAnimations"), YES);
+}'''
+        for before, after in (
+            (b'static BOOL gCG27RuntimeReady;\n' + snapshot, b'static BOOL gCG27RuntimeReady;\n'),
+            (gate, original_gate),
+            (b'        os_unfair_lock_unlock(&gCG27PrefsLock);\n        CG27ReloadAppAnimationGate();\n',
+             b'        os_unfair_lock_unlock(&gCG27PrefsLock);\n'),
+            (b'    CG27ReloadAppAnimationGate();\n    gCG27RuntimeReady = YES;\n',
+             b'    gCG27RuntimeReady = YES;\n'),
+        ):
+            assert data.count(before) == 1, ('unexpected SpringBoard preference gate', rel)
+            data = data.replace(before, after, 1)
     if rel == 'iOS27Animations/SwitchFeature/src/Tweak.m':
         # 0.3.23 adds ONLY the shared early extension/keyboard-app exclusion.
         # Preserve the frozen 1.5.7 comparison for every application runtime path.
