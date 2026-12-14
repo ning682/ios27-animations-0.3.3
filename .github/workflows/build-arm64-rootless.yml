@@ -1,4 +1,4 @@
-name: iOS 27 Animations 0.3.51 rootless arm64
+name: iOS 27 Animations 0.3.52 rootless arm64
 on:
   workflow_dispatch:
   workflow_call:
@@ -22,9 +22,10 @@ jobs:
         env:
           PACKAGE_SCHEME: rootless
           PACKAGE_ARCH: iphoneos-arm64
-          PACKAGE_VERSION: 0.3.51
+          PACKAGE_VERSION: 0.3.52
         run: |
           cd "$RUNNER_TEMP/ios27-rootless"
+          python3 iOS27Animations/LiquidDesktopFeature/build.py --check
           python3 tests/check-localization.py
           python3 tests/check-package-identity.py
           python3 tests/check-settings-pages.py
@@ -107,6 +108,7 @@ jobs:
           DYLIB=$(find iOS27Animations/.theos -type f -path '*/Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib' -print -quit)
           test -n "$STAGE" && test -n "$DYLIB"
           STAGE_ROOT="${STAGE%/Library/PreferenceBundles/iOS2627AnimsPrefs.bundle}"
+          python3 iOS27Animations/LiquidDesktopFeature/build.py --stage "$STAGE_ROOT" --scheme rootless --receipt "$RUNNER_TEMP/desktop-rootless.json"
           RESOURCE_ROOT="$STAGE_ROOT/Library/Application Support/iOS27Animations"
           mkdir -p "$RESOURCE_ROOT" \
             "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/Theseus" \
@@ -132,7 +134,7 @@ jobs:
           strip -x "$PREFS_BIN"
           codesign --force --deep --sign - "$STAGE"
           codesign --force --sign - "$DYLIB"
-          make -C iOS27Animations before-package internal-package after-package PACKAGE_VERSION='0.3.51' TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
+          make -C iOS27Animations before-package internal-package after-package PACKAGE_VERSION='0.3.52' TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
       - name: Verify rootless arm64 package and signatures
         env:
           PACKAGE_ARCH: arm64
@@ -144,12 +146,13 @@ jobs:
             python3 tools/normalize-package-ownership.py "$PACKAGE" "$PACKAGE.normalized" > "$PACKAGE.ownership.json"
             mv "$PACKAGE.normalized" "$PACKAGE"
           done
+          cp "$RUNNER_TEMP/desktop-rootless.json" "$RUNNER_TEMP/ios27-rootless/iOS27Animations/packages/liquid-desktop-payload.json"
           python3 "$RUNNER_TEMP/ios27-rootless/tests/verify-arm64-rootless.py" "$RUNNER_TEMP/ios27-rootless/iOS27Animations/packages"
           EXPECTED_ARCHS=arm64 python3 "$RUNNER_TEMP/ios27-rootless/tests/check-code-pages.py" "$RUNNER_TEMP/ios27-rootless/iOS27Animations/packages"/*.deb
       - name: Upload arm64 package and verification
         uses: actions/upload-artifact@v4
         with:
-          name: iOS27Animations-0.3.51-universal-rootless
+          name: iOS27Animations-0.3.52-universal-rootless
           path: |
             ${{ runner.temp }}/ios27-rootless/iOS27Animations/packages/*.deb
             ${{ runner.temp }}/ios27-rootless/iOS27Animations/packages/*.json

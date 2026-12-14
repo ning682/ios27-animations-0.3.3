@@ -131,7 +131,8 @@ static void CG27ApplySliderTint(UIView *view) {
         CG27NotifyNotificationGlass();
         return;
     }
-    if ([key isEqualToString:@"BannerAnimationEnabled"] || [key hasPrefix:@"Banner"]) {
+    if ([key isEqualToString:@"BannerAnimationEnabled"] || [key hasPrefix:@"Banner"] ||
+        [key isEqualToString:@"LiquidDesktopEnabled"]) {
         CFPreferencesAppSynchronize((__bridge CFStringRef)kCG27Domain);
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
             (__bridge CFStringRef)kCG27BannerChanged, NULL, NULL, YES);

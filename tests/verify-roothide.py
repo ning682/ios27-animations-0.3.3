@@ -66,6 +66,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not any(x.startswith('var/jb/') for x in files),files
     lib=d/'Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib'
     media_lib=d/'Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.dylib'
+    desktop_bins = tuple(d / ("Library/MobileSubstrate/DynamicLibraries/" + name + ".dylib") for name in ("LiquidDesktop", "LiquidDesktopBackboard"))
     prefs=d/'Library/PreferenceBundles/iOS2627AnimsPrefs.bundle'
     app=prefs/'iOS2627AnimsPrefs'
     assert lib.is_file() and media_lib.is_file() and app.is_file()
@@ -77,25 +78,29 @@ with tempfile.TemporaryDirectory() as tmp:
     resource=d/'Library/Application Support/iOS27Animations/TheseusSwitchResources.bundle'
     assert (resource/'default.metallib').stat().st_size>1000
     assert plistlib.loads((resource/'Info.plist').read_bytes())['CFBundleVersion']=='0.3'
-    assert sorted(x.relative_to(d).as_posix() for x in d.rglob('*.dylib'))==['Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.dylib','Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib']
+    assert sorted(x.relative_to(d).as_posix() for x in d.rglob('*.dylib'))==[*(path.relative_to(d).as_posix() for path in desktop_bins), 'Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.dylib','Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib']
     switch_rows=plistlib.loads((prefs/'Root.plist').read_bytes())['items']
     assert sum(x.get('key')=='LiquidSwitchEnabled' for x in switch_rows)==1
-    assert switch_rows[6].get('key')=='TabBarEnabled' and switch_rows[6].get('default') is False
-    assert switch_rows[7].get('key')=='TabBarStandaloneSearchEnabled' and switch_rows[7].get('label')=='启用独立搜索' and switch_rows[7].get('default') is False
-    assert switch_rows[8].get('key')=='TabBarAdaptiveWidthEnabled' and switch_rows[8].get('label')=='底栏自适应宽度' and switch_rows[8].get('default') is False
-    assert switch_rows[11].get('key')=='BannerAnimationEnabled'
-    assert switch_rows[12].get('plist')=='BannerAnimation'
-    assert switch_rows[14].get('key')=='NotificationGlassEnabled'
-    assert switch_rows[17].get('key')=='KeyboardGlassEnabled' and switch_rows[17].get('label')=='启用键盘光影'
-    assert switch_rows[17].get('defaults')=='com.ning.keyboardglass'
-    assert switch_rows[19].get('key')=='KeyboardShellEnabled' and switch_rows[19].get('label')=='启用27样式键盘' and switch_rows[19].get('default') is False
-    assert switch_rows[20].get('plist')=='KeyboardShell17'
-    assert switch_rows[22].get('key')=='Flashlight27Enabled' and switch_rows[22].get('label')=='启用27样式手电筒' and switch_rows[22].get('default') is False
+    assert switch_rows[8].get('key')=='TabBarEnabled' and switch_rows[8].get('default') is False
+    assert switch_rows[9].get('key')=='TabBarStandaloneSearchEnabled' and switch_rows[9].get('label')=='启用独立搜索' and switch_rows[9].get('default') is False
+    assert switch_rows[10].get('key')=='TabBarAdaptiveWidthEnabled' and switch_rows[10].get('label')=='底栏自适应宽度' and switch_rows[10].get('default') is False
+    assert switch_rows[13].get('key')=='BannerAnimationEnabled'
+    assert switch_rows[14].get('plist')=='BannerAnimation'
+    assert switch_rows[16].get('key')=='NotificationGlassEnabled'
+    assert switch_rows[19].get('key')=='KeyboardGlassEnabled' and switch_rows[19].get('label')=='启用键盘光影'
+    assert switch_rows[19].get('defaults')=='com.ning.keyboardglass'
+    assert switch_rows[21].get('key')=='KeyboardShellEnabled' and switch_rows[21].get('label')=='启用27样式键盘' and switch_rows[21].get('default') is False
+    assert switch_rows[22].get('plist')=='KeyboardShell17'
+    assert switch_rows[24].get('key')=='Flashlight27Enabled' and switch_rows[24].get('label')=='启用27样式手电筒' and switch_rows[24].get('default') is False
     assert switch_rows[1]['label']=='启用27动画' and switch_rows[4]['label']=='启用液态开关'
-    assert switch_rows[5]==switch_rows[10]=={'cell':'PSGroupCell'}
-    assert switch_rows[9].get('plist')=='TabBarHiddenTabs'
+    assert switch_rows[5]==switch_rows[7]==switch_rows[12]=={'cell':'PSGroupCell'}
+    assert switch_rows[11].get('plist')=='TabBarHiddenTabs'
+    assert switch_rows[6].get('key')=='LiquidDesktopEnabled' and switch_rows[6].get('default') is False
     assert (prefs/'TabBarHiddenTabs.plist').read_bytes()==(root/'iOS27Animations/Prefs/Resources/TabBarHiddenTabs.plist').read_bytes()
     assert (prefs/'zh-Hans.lproj/TabBarHiddenTabs.strings').is_file()
+    subprocess.run([sys.executable, str(root / "iOS27Animations/LiquidDesktopFeature/build.py"),
+                    "--verify-extracted", str(d), "--scheme", "roothide",
+                    "--receipt", str(pkgs / "liquid-desktop-payload.json")], check=True)
     tabbar_resource=d/'Library/Application Support/iOS27Animations/TabBarResources.bundle'
     assert (tabbar_resource/'default.metallib').read_bytes().startswith(b'MTLB')
     tabbar_info=plistlib.loads((tabbar_resource/'Info.plist').read_bytes())
@@ -145,7 +150,7 @@ with tempfile.TemporaryDirectory() as tmp:
     prefs_info=plistlib.loads((prefs/'Info.plist').read_bytes())
     assert prefs_info['CFBundleShortVersionString']==prefs_info['CFBundleVersion']==fields['Version']
     out=[]
-    for f in (lib,media_lib,app):
+    for f in (lib,media_lib,app,*desktop_bins):
         data=f.read_bytes()
         assert data[:4]==b'\xcf\xfa\xed\xfe',(str(f),data[:4])
         cpu,sub=struct.unpack_from('<II',data,4)

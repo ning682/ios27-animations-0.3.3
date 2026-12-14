@@ -73,6 +73,7 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     prefs = dest / "var/jb/Library/PreferenceBundles/iOS2627AnimsPrefs.bundle"
     main = dest / "var/jb/Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib"
     media_lib = dest / "var/jb/Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.dylib"
+    desktop_bins = tuple(dest / ("var/jb/Library/MobileSubstrate/DynamicLibraries/" + name + ".dylib") for name in ("LiquidDesktop", "LiquidDesktopBackboard"))
     app = prefs / "iOS2627AnimsPrefs"
     resource = dest / "var/jb/Library/Application Support/iOS27Animations/TheseusSwitchResources.bundle"
     lf_bundle = dest / "var/jb/Library/Application Support/iOS27Animations/LiquidFlashlight27.bundle"
@@ -81,6 +82,7 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     assert plistlib.loads((dest / "var/jb/Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.plist").read_bytes()) == {"Filter": {"Executables": ["mediaserverd", "cameracaptured"]}}
     assert plistlib.loads((resource / "Info.plist").read_bytes())["CFBundleVersion"] == "0.3"
     assert sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*.dylib")) == [
+        *(path.relative_to(dest).as_posix() for path in desktop_bins),
         "var/jb/Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.dylib",
         "var/jb/Library/MobileSubstrate/DynamicLibraries/iOS2627Anims.dylib",
     ]
@@ -89,21 +91,25 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     entry = plistlib.loads((dest / "var/jb/Library/PreferenceLoader/Preferences/iOS2627AnimsPrefs.plist").read_bytes())["entry"]
     assert entry["label"] == "iOS 27 动画" and entry["icon"] == "icon.png" and entry["isController"] is True
     rows = plistlib.loads((prefs / "Root.plist").read_bytes())["items"]
-    assert rows[6]['key']=='TabBarEnabled' and rows[6]['default'] is False
-    assert rows[7]['key']=='TabBarStandaloneSearchEnabled' and rows[7]['label']=='启用独立搜索' and rows[7]['default'] is False
-    assert rows[8]['key']=='TabBarAdaptiveWidthEnabled' and rows[8]['label']=='底栏自适应宽度' and rows[8]['default'] is False
-    assert rows[11]['key']=='BannerAnimationEnabled' and rows[12]['plist']=='BannerAnimation'
-    assert rows[14]['key']=='NotificationGlassEnabled'
-    assert rows[17]['key']=='KeyboardGlassEnabled' and rows[17]['label']=='启用键盘光影'
-    assert rows[19]['key']=='KeyboardShellEnabled' and rows[19]['label']=='启用27样式键盘' and rows[19]['default'] is False
-    assert rows[20]['plist']=='KeyboardShell17'
-    assert rows[22]['key']=='Flashlight27Enabled' and rows[22]['label']=='启用27样式手电筒' and rows[22]['default'] is False
+    assert rows[8]['key']=='TabBarEnabled' and rows[8]['default'] is False
+    assert rows[9]['key']=='TabBarStandaloneSearchEnabled' and rows[9]['label']=='启用独立搜索' and rows[9]['default'] is False
+    assert rows[10]['key']=='TabBarAdaptiveWidthEnabled' and rows[10]['label']=='底栏自适应宽度' and rows[10]['default'] is False
+    assert rows[13]['key']=='BannerAnimationEnabled' and rows[14]['plist']=='BannerAnimation'
+    assert rows[16]['key']=='NotificationGlassEnabled'
+    assert rows[19]['key']=='KeyboardGlassEnabled' and rows[19]['label']=='启用键盘光影'
+    assert rows[21]['key']=='KeyboardShellEnabled' and rows[21]['label']=='启用27样式键盘' and rows[21]['default'] is False
+    assert rows[22]['plist']=='KeyboardShell17'
+    assert rows[24]['key']=='Flashlight27Enabled' and rows[24]['label']=='启用27样式手电筒' and rows[24]['default'] is False
     assert rows[1]['label']=='启用27动画' and rows[4]['label']=='启用液态开关'
-    assert rows[5]==rows[10]=={'cell':'PSGroupCell'}
-    assert rows[9].get('plist')=='TabBarHiddenTabs'
+    assert rows[5]==rows[7]==rows[12]=={'cell':'PSGroupCell'}
+    assert rows[11].get('plist')=='TabBarHiddenTabs'
+    assert rows[6].get('key')=='LiquidDesktopEnabled' and rows[6].get('default') is False
     assert (prefs/'TabBarHiddenTabs.plist').read_bytes()==(root/'iOS27Animations/Prefs/Resources/TabBarHiddenTabs.plist').read_bytes()
     assert (prefs/'zh-Hans.lproj/TabBarHiddenTabs.strings').is_file()
     assert rows==plistlib.loads((root/'iOS27Animations/Prefs/Resources/Root.plist').read_bytes())['items']
+    subprocess.run([sys.executable, str(root / "iOS27Animations/LiquidDesktopFeature/build.py"),
+                    "--verify-extracted", str(dest), "--scheme", "rootless",
+                    "--receipt", str(pkgs / "liquid-desktop-payload.json")], check=True)
     tabbar_resource=dest/'var/jb/Library/Application Support/iOS27Animations/TabBarResources.bundle'
     assert (tabbar_resource/'default.metallib').read_bytes().startswith(b'MTLB')
     tabbar_info=plistlib.loads((tabbar_resource/'Info.plist').read_bytes())
@@ -155,7 +161,7 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
         assert set(found) == set(expected_subs), (binary, found)
         return found
     binaries = []
-    for binary, expected_subs in ((main, (0,)), (media_lib, (0, 0x80000002)), (app, (0,))):
+    for binary, expected_subs in ((main, (0,)), (media_lib, (0, 0x80000002)), (app, (0,)), *((p, (0,)) for p in desktop_bins)):
         binaries.append({"path": binary.relative_to(dest).as_posix(), "slices": slices(binary, expected_subs)})
         run("codesign", "--verify", "--strict", "--verbose=4", str(binary))
     report = {

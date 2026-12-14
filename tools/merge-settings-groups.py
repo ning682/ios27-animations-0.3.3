@@ -14,12 +14,15 @@ rp, main = load('Root')
 rows = main['items']
 # Card 1: master enable plus animation settings entry.
 # Card 2: the liquid switch occupies its own card.
-# Card 3: the liquid tab bar occupies a separate, immediately following card.
+# Cards 3/4: independent desktop and tab-bar cards.
 # Later cards retain their existing relative order.
 enabled = dict(next(x for x in rows if x.get('key') == 'Enabled'), label='启用27动画')
 liquid = dict(next(x for x in rows if x.get('key') == 'LiquidSwitchEnabled'), label='启用液态开关')
 app = next(x for x in rows if x.get('plist') == 'AppAnimations')
 keyboard = next(x for x in rows if x.get('plist') == 'KeyboardGlass')
+desktop_toggle = {'cell':'PSSwitchCell','label':'启用液态桌面','key':'LiquidDesktopEnabled',
+                  'defaults':'com.ning.ios2627anims','default':False,
+                  'PostNotification':'com.ning.ios2627anims/changed'}
 tabbar_toggle = {'cell':'PSSwitchCell','label':'启用液态底栏','key':'TabBarEnabled',
                  'defaults':'com.ning.ios2627anims','default':False,
                  'PostNotification':'com.ning.ios2627anims/changed'}
@@ -55,6 +58,7 @@ tabbar_hidden_link = {'cell':'PSLinkCell','detail':'CG27PageController','isContr
 main['items'] = [
     {'cell':'PSGroupCell'}, enabled, app,
     {'cell':'PSGroupCell'}, liquid,
+    {'cell':'PSGroupCell'}, desktop_toggle,
     {'cell':'PSGroupCell'}, tabbar_toggle, tabbar_search_toggle, tabbar_adaptive_toggle, tabbar_hidden_link,
     {'cell':'PSGroupCell'}, banner_toggle, banner_link,
     {'cell':'PSGroupCell'}, notification_glass_toggle, notification_glass_link,

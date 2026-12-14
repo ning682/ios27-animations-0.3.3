@@ -25,8 +25,9 @@ replace("iOS27Animations/Makefile",
         "ARCHS = arm64e\nTHEOS_PACKAGE_SCHEME = roothide\n",
         "ARCHS = arm64\nTHEOS_PACKAGE_SCHEME = rootless\n")
 replace("iOS27Animations/Prefs/Makefile", "ARCHS = arm64e\n", "ARCHS = arm64\n")
-# The conversion changes only architecture and installation/read-profile paths.
+# The conversion changes only architecture, scheme dependency and installation/read-profile paths.
 replace("iOS27Animations/control", "Architecture: iphoneos-arm64e", "Architecture: iphoneos-arm64")
+replace("iOS27Animations/control", ", roothide (>= 0.0.1)", "")
 replace("iOS27Animations/layout/Library/libSandy/iOS27Animations_SwitchReadConfig.plist",
         "/rootfs/var/mobile/Library/Accessibility/", "/var/mobile/Library/Accessibility/")
 replace("iOS27Animations/layout/Library/libSandy/KeyboardGlass_ReadConfig.plist",

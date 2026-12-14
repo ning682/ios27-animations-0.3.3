@@ -14,7 +14,7 @@ for row in main_all:
         assert cards, 'row outside card'
         cards[-1].append(row)
 assert [[r.get('key') or r.get('plist') or r.get('action') for r in card] for card in cards]==[
-    ['Enabled','AppAnimations'], ['LiquidSwitchEnabled'],
+    ['Enabled','AppAnimations'], ['LiquidSwitchEnabled'], ['LiquidDesktopEnabled'],
     ['TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled','TabBarHiddenTabs'],
     ['BannerAnimationEnabled','BannerAnimation'],
     ['NotificationGlassEnabled','NotificationGlass'],
@@ -22,7 +22,8 @@ assert [[r.get('key') or r.get('plist') or r.get('action') for r in card] for ca
     ['Flashlight27Enabled'],
     ['resetSettings','respring']
 ], 'card order or independent liquid cards changed'
-assert cards[2]==[
+assert cards[2]==[{'cell':'PSSwitchCell','label':'启用液态桌面','key':'LiquidDesktopEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'}]
+assert cards[3]==[
     {'cell':'PSSwitchCell','label':'启用液态底栏','key':'TabBarEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'},
     {'cell':'PSSwitchCell','label':'启用独立搜索','key':'TabBarStandaloneSearchEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'},
     {'cell':'PSSwitchCell','label':'底栏自适应宽度','key':'TabBarAdaptiveWidthEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'},
@@ -30,16 +31,16 @@ assert cards[2]==[
 ]
 assert cards[0][0]['label']=='启用27动画'
 assert cards[1][0]['label']=='启用液态开关'
-assert cards[5][0]['label']=='启用键盘光影'
-assert cards[5][2]=={'cell':'PSSwitchCell','label':'启用27样式键盘','key':'KeyboardShellEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'}
-assert cards[5][3]=={'cell':'PSLinkCell','detail':'CG27KeyboardShell17Controller','isController':True,'label':'KeyboardShell17','plist':'KeyboardShell17'}
-assert cards[6]==[{'cell':'PSSwitchCell','label':'启用27样式手电筒','key':'Flashlight27Enabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'}]
+assert cards[6][0]['label']=='启用键盘光影'
+assert cards[6][2]=={'cell':'PSSwitchCell','label':'启用27样式键盘','key':'KeyboardShellEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'}
+assert cards[6][3]=={'cell':'PSLinkCell','detail':'CG27KeyboardShell17Controller','isController':True,'label':'KeyboardShell17','plist':'KeyboardShell17'}
+assert cards[7]==[{'cell':'PSSwitchCell','label':'启用27样式手电筒','key':'Flashlight27Enabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'}]
 # Compare the established controls after removing only the new tab-bar, keyboardshell17, and flashlight cards/rows.
 main=[]
 for index,card in enumerate(cards):
-    if index in (2, 6):
+    if index in (2, 3, 7):
         continue
-    if index == 5:
+    if index == 6:
         main.extend([{'cell':'PSGroupCell'}, *card[:2]])
     else:
         main.extend([{'cell':'PSGroupCell'},*card])
@@ -113,7 +114,7 @@ assert not (root/'iOS27Animations/Prefs/Resources/KeyboardGlassEntry.plist').exi
 assert not list((root/'iOS27Animations/Prefs').glob('KeyboardGlass*.dylib'))
 
 expected={'AppAnimations':['AppAnimations','OpenSpeed','CloseSpeed','IconFlyIn','ClearSheet','Intensity','GestureBounce','FlyStrength','GlobalSlow']}
-controls={x['key']:x for name,page in pages.items() if name not in ('KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass','TabBarHiddenTabs') for x in page['items'] if 'key' in x and x['key'] not in ('KeyboardGlassEnabled','KeyboardShellEnabled','BannerAnimationEnabled','NotificationGlassEnabled','TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled','Flashlight27Enabled')}
+controls={x['key']:x for name,page in pages.items() if name not in ('KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass','TabBarHiddenTabs') for x in page['items'] if 'key' in x and x['key'] not in ('KeyboardGlassEnabled','KeyboardShellEnabled','BannerAnimationEnabled','NotificationGlassEnabled','TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled','Flashlight27Enabled','LiquidDesktopEnabled')}
 legacy_controls={key:dict(value) for key,value in fixture['controls'].items()}
 for value in legacy_controls.values():
     value['defaults']='com.ning.ios2627anims'
