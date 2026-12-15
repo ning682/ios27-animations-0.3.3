@@ -4,7 +4,14 @@ from pathlib import Path
 import plistlib,re
 ROOT=Path(__file__).resolve().parents[1]
 RES=ROOT/'iOS27Animations/Prefs/Resources'
-count=0
+# Reborn has no animation sliders; lock the remaining controls by key, not just count.
+expected = {
+    'BannerAnimation': ['BannerElasticity', 'BannerTransitionScale', 'BannerDwellScale'],
+    'KeyboardGlass': ['EdgeBrightnessPercent', 'EdgeThicknessPercent', 'CornerRadius', 'CornerShape'],
+    'KeyboardShell17': ['CapCornerRadius'],
+    'NotificationGlass': ['BlurIntensityPercent', 'BlurOpacityPercent', 'EdgeBrightnessPercent', 'EdgeThicknessPercent'],
+}
+seen = {}
 for path in sorted(RES.glob('*.plist')):
     page=plistlib.loads(path.read_bytes())
     rows=page.get('items',[])
@@ -17,6 +24,7 @@ for path in sorted(RES.glob('*.plist')):
         assert caption.get('cell')=='PSStaticTextCell' and caption.get('label'),(path.name,row.get('key'),'missing caption')
         assert caption['label'] in trans and trans[caption['label']],(path.name,caption['label'],'missing Chinese label')
         assert not {'key','defaults','get','set'} & caption.keys(),'caption must not replace the preference control'
-        count+=1
-assert count==20,count
+        seen.setdefault(path.stem, []).append(row['key'])
+assert seen == expected, (seen, expected)
+count = sum(map(len, seen.values()))
 print('PASS:',count,'native sliders, each immediately preceded by a visible localized caption; no UIKit claim.')
