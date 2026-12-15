@@ -7,6 +7,7 @@
 #import "../KeyboardShell17/KS17Preferences.h"
 #import "CG27PageController.h"
 #import "../LiquidDesktopFeature/DesktopPreferences.h"
+#import "../../shared/GlassEditMenuConfiguration.h"
 #include <spawn.h>
 #include <unistd.h>
 
@@ -99,6 +100,16 @@ static void CG27ApplySliderTint(UIView *view) {
             NSLog(@"[iOS27TabBar] Settings publish failed: %@:%ld", error.domain, (long)error.code);
         return;
     }
+    if ([key isEqualToString:I27EMKey] && [[specifier propertyForKey:@"defaults"] isEqualToString:I27EMDomain]) {
+        BOOL flag = NO;
+        if (!CG27TBDecodeBoolean(value, &flag)) return;
+        [super setPreferenceValue:@(flag) specifier:specifier];
+        CFPreferencesSetAppValue((__bridge CFStringRef)I27EMKey,
+            flag ? kCFBooleanTrue : kCFBooleanFalse, (__bridge CFStringRef)I27EMDomain);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)I27EMDomain);
+        if (!I27EMPublish(flag)) NSLog(@"[GlassEditMenu] could not publish switch preference");
+        return;
+    }
     [super setPreferenceValue:value specifier:specifier];
     if (([key isEqualToString:CG27TBKey] ||
          [key isEqualToString:CG27TBStandaloneSearchKey] ||
@@ -184,6 +195,13 @@ static void CG27ApplySliderTint(UIView *view) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    if ((![self.specifier propertyForKey:@"plist"] || [[self.specifier propertyForKey:@"plist"] isEqual:@"Root"]) &&
+        CFPreferencesAppSynchronize((__bridge CFStringRef)I27EMDomain)) {
+        NSDictionary *saved = nil;
+        BOOL flag = NO;
+        if (CG27TBSavedDictionaryFromImage(&saved, NULL) &&
+            CG27TBReadSavedBoolKey(saved, I27EMKey, &flag, NULL)) (void)I27EMPublish(flag);
+    }
     CG27PublishLiquidSwitchPreference();
     NSError *tabBarError = nil;
     if (!CG27TBPublishSavedPreference(&tabBarError))
@@ -252,6 +270,7 @@ static void CG27ApplySliderTint(UIView *view) {
         CFRelease(stored);
     }
     CFPreferencesAppSynchronize(domain);
+    (void)I27EMPublish(NO);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         I27LD_CHANGED, NULL, NULL, YES);
     NSError *tabBarError = nil;

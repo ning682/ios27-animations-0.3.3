@@ -51,6 +51,7 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     assert not any(p.startswith("Library/") for p in files), files
     assert all(p.startswith("var/jb/") or p.startswith("usr/") or p.startswith("DEBIAN/") for p in files), files
     profile_expectations = {
+        "GlassEditMenu_ReadConfig.plist": "/var/mobile/Library/Accessibility/iOS27Animations-editmenu.plist",
         "iOS27Animations_SwitchReadConfig.plist": "/var/mobile/Library/Accessibility/iOS27Animations-switch.plist",
         "KeyboardGlass_ReadConfig.plist": "/var/mobile/Library/Accessibility/KeyboardGlass-preferences.plist",
         "TabBar_ReadConfig.plist": "/var/mobile/Library/Accessibility/iOS27Animations-tabbar.plist",
@@ -95,19 +96,8 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     entry = plistlib.loads((dest / "var/jb/Library/PreferenceLoader/Preferences/iOS2627AnimsPrefs.plist").read_bytes())["entry"]
     assert entry["label"] == "iOS 27 动画" and entry["icon"] == "icon.png" and entry["isController"] is True
     rows = plistlib.loads((prefs / "Root.plist").read_bytes())["items"]
-    assert rows[8]['key']=='TabBarEnabled' and rows[8]['default'] is False
-    assert rows[9]['key']=='TabBarStandaloneSearchEnabled' and rows[9]['label']=='启用独立搜索' and rows[9]['default'] is False
-    assert rows[10]['key']=='TabBarAdaptiveWidthEnabled' and rows[10]['label']=='底栏自适应宽度' and rows[10]['default'] is False
-    assert rows[13]['key']=='BannerAnimationEnabled' and rows[14]['plist']=='BannerAnimation'
-    assert rows[16]['key']=='NotificationGlassEnabled'
-    assert rows[19]['key']=='KeyboardGlassEnabled' and rows[19]['label']=='启用键盘光影'
-    assert rows[21]['key']=='KeyboardShellEnabled' and rows[21]['label']=='启用27样式键盘' and rows[21]['default'] is False
-    assert rows[22]['plist']=='KeyboardShell17'
-    assert rows[24]['key']=='Flashlight27Enabled' and rows[24]['label']=='启用27样式手电筒' and rows[24]['default'] is False
-    assert rows[1]['label']=='启用27动画' and rows[4]['label']=='启用液态开关'
-    assert rows[5]==rows[7]==rows[12]=={'cell':'PSGroupCell'}
-    assert rows[11].get('plist')=='TabBarHiddenTabs'
-    assert rows[6].get('key')=='LiquidDesktopEnabled' and rows[6].get('default') is False
+    from glass_edit_menu_layout import verify_menu_payload
+    verify_menu_payload(dest/'var/jb', rows, main)
     assert (prefs/'TabBarHiddenTabs.plist').read_bytes()==(root/'iOS27Animations/Prefs/Resources/TabBarHiddenTabs.plist').read_bytes()
     assert (prefs/'zh-Hans.lproj/TabBarHiddenTabs.strings').is_file()
     assert rows==plistlib.loads((root/'iOS27Animations/Prefs/Resources/Root.plist').read_bytes())['items']

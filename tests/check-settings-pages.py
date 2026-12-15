@@ -9,64 +9,62 @@ main_all=pages['Root']['items']
 cards=[]
 for row in main_all:
     if row.get('cell')=='PSGroupCell':
+        assert row=={'cell':'PSGroupCell'}, 'unexpected root group styling'
         cards.append([])
     else:
         assert cards, 'row outside card'
         cards[-1].append(row)
 assert [[r.get('key') or r.get('plist') or r.get('action') for r in card] for card in cards]==[
-    ['Enabled','AppAnimations'], ['LiquidSwitchEnabled'], ['LiquidDesktopEnabled'],
-    ['TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled','TabBarHiddenTabs'],
-    ['BannerAnimationEnabled','BannerAnimation'],
-    ['NotificationGlassEnabled','NotificationGlass'],
+    ['Enabled','AppAnimations'],
+    ['LiquidSwitchEnabled','LiquidDesktopEnabled','TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled','TabBarHiddenTabs'],
+    ['BannerAnimationEnabled','BannerAnimation','NotificationGlassEnabled','NotificationGlass'],
     ['KeyboardGlassEnabled','KeyboardGlass','KeyboardShellEnabled','KeyboardShell17'],
-    ['Flashlight27Enabled'],
+    ['Flashlight27Enabled','GlassEditMenuEnabled'],
     ['resetSettings','respring']
-], 'card order or independent liquid cards changed'
-assert cards[2]==[{'cell':'PSSwitchCell','label':'启用液态桌面','key':'LiquidDesktopEnabled','defaults':'com.ning.ios2627anims','default':False}]
-assert cards[3]==[
+], 'root settings card membership or order changed'
+animations, liquid, notifications, keyboard, flashlight, actions=cards
+assert animations[0]['label']=='启用27动画'
+assert liquid[0]['label']=='启用液态开关'
+assert liquid[1:]==[
+    {'cell':'PSSwitchCell','label':'启用液态桌面','key':'LiquidDesktopEnabled','defaults':'com.ning.ios2627anims','default':False},
     {'cell':'PSSwitchCell','label':'启用液态底栏','key':'TabBarEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'},
     {'cell':'PSSwitchCell','label':'启用独立搜索','key':'TabBarStandaloneSearchEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'},
     {'cell':'PSSwitchCell','label':'底栏自适应宽度','key':'TabBarAdaptiveWidthEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'},
     {'cell':'PSLinkCell','detail':'CG27PageController','isController':True,'label':'隐藏底栏冗余按钮','plist':'TabBarHiddenTabs'},
 ]
-assert cards[0][0]['label']=='启用27动画'
-assert cards[1][0]['label']=='启用液态开关'
-assert cards[6][0]['label']=='启用键盘光影'
-assert cards[6][2]=={'cell':'PSSwitchCell','label':'启用27样式键盘','key':'KeyboardShellEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'}
-assert cards[6][3]=={'cell':'PSLinkCell','detail':'CG27KeyboardShell17Controller','isController':True,'label':'KeyboardShell17','plist':'KeyboardShell17'}
-assert cards[7]==[{'cell':'PSSwitchCell','label':'启用27样式手电筒','key':'Flashlight27Enabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'}]
-# Compare the established controls after removing only the new tab-bar, keyboardshell17, and flashlight cards/rows.
-main=[]
-for index,card in enumerate(cards):
-    if index in (2, 3, 7):
-        continue
-    if index == 6:
-        main.extend([{'cell':'PSGroupCell'}, *card[:2]])
-    else:
-        main.extend([{'cell':'PSGroupCell'},*card])
-assert main[0]=={'cell':'PSGroupCell'}
-assert main[1]['key']=='Enabled' and main[2]['plist']=='AppAnimations'
-assert main[3]=={'cell':'PSGroupCell'} and main[4]['key']=='LiquidSwitchEnabled'
-assert main[5]=={'cell':'PSGroupCell'}
-assert main[6]['key']=='BannerAnimationEnabled' and main[6]['default'] is False
-assert main[7]=={'cell':'PSLinkCell','detail':'CG27PageController','isController':True,'label':'通知横幅动画','plist':'BannerAnimation'}
-assert main[8]=={'cell':'PSGroupCell'}
-assert main[9]['key']=='NotificationGlassEnabled' and main[9]['default'] is False
-assert main[9]['defaults']=='com.ning.notificationplatterglass'
-assert main[10]=={'cell':'PSLinkCell','detail':'CG27PageController','isController':True,'label':'通知卡片玻璃','plist':'NotificationGlass'}
-assert main[11]=={'cell':'PSGroupCell'}
-assert main[12]['key']=='KeyboardGlassEnabled' and main[12]['label']=='启用键盘光影' and main[12]['default'] is True
-assert main[13]['cell']=='PSLinkCell' and main[13]['plist']=='KeyboardGlass'
-assert main[14:]==[{'cell':'PSGroupCell'}, {'action':'resetSettings','cell':'PSButtonCell','label':'Reset settings'}, {'action':'respring','cell':'PSButtonCell','label':'Respring'}]
-links=[x for x in main if x.get('cell')=='PSLinkCell']
-assert [(x['label'],x['plist']) for x in links]==[('ios27动画','AppAnimations'),('通知横幅动画','BannerAnimation'),('通知卡片玻璃','NotificationGlass'),('Keyboard edge glow','KeyboardGlass')]
+assert notifications==[
+    {'cell':'PSSwitchCell','label':'启用通知横幅动画','key':'BannerAnimationEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'},
+    {'cell':'PSLinkCell','detail':'CG27PageController','isController':True,'label':'通知横幅动画','plist':'BannerAnimation'},
+    {'cell':'PSSwitchCell','label':'启用通知卡片玻璃','key':'NotificationGlassEnabled','defaults':'com.ning.notificationplatterglass','default':False,'PostNotification':'com.ning.notificationplatterglass.preferences-changed'},
+    {'cell':'PSLinkCell','detail':'CG27PageController','isController':True,'label':'通知卡片玻璃','plist':'NotificationGlass'},
+]
+assert keyboard==[
+    {'cell':'PSSwitchCell','label':'启用键盘光影','key':'KeyboardGlassEnabled','defaults':'com.ning.keyboardglass','default':True,'PostNotification':'com.ning.keyboardglass/ReloadPrefs'},
+    {'cell':'PSLinkCell','detail':'CG27KeyboardGlassController','isController':True,'label':'Keyboard edge glow','plist':'KeyboardGlass'},
+    {'cell':'PSSwitchCell','label':'启用27样式键盘','key':'KeyboardShellEnabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'},
+    {'cell':'PSLinkCell','detail':'CG27KeyboardShell17Controller','isController':True,'label':'KeyboardShell17','plist':'KeyboardShell17'},
+]
+assert flashlight==[
+    {'cell':'PSSwitchCell','label':'启用27手电筒','key':'Flashlight27Enabled','defaults':'com.ning.ios2627anims','default':False,'PostNotification':'com.ning.ios2627anims/changed'},
+    {'cell':'PSSwitchCell','label':'启用玻璃编辑菜单','key':'GlassEditMenuEnabled','defaults':'com.ning.ios2627anims','default':False},
+]
+assert actions==[{'action':'resetSettings','cell':'PSButtonCell','label':'Reset settings'}, {'action':'respring','cell':'PSButtonCell','label':'Respring'}]
+links=[x for x in main_all if x.get('cell')=='PSLinkCell']
+assert [(x['label'],x['plist']) for x in links]==[
+    ('ios27动画','AppAnimations'),('隐藏底栏冗余按钮','TabBarHiddenTabs'),('通知横幅动画','BannerAnimation'),
+    ('通知卡片玻璃','NotificationGlass'),('Keyboard edge glow','KeyboardGlass'),('KeyboardShell17','KeyboardShell17'),
+]
+root_pairs=re.findall(r'^"([^"\n]+)"\s*=\s*"([^"\n]*)";', (res/'zh-Hans.lproj'/'Root.strings').read_text(),re.M)
+root_trans=dict(root_pairs)
+assert len(root_trans)==len(root_pairs), 'duplicate root translation'
+assert root_trans['启用27手电筒']=='启用27手电筒'
+assert root_trans['启用玻璃编辑菜单']=='启用玻璃编辑菜单'
+assert '启用27样式手电筒' not in root_trans
 assert [x['key'] for x in pages['BannerAnimation']['items'] if 'key' in x]==['BannerElasticity','BannerTransitionScale','BannerDwellScale']
 app_rows=pages['AppAnimations']['items']
 assert not any(x.get('cell')=='PSLinkCell' for x in app_rows), 'nested third-level links remain'
 assert [x.get('label') for x in app_rows if x.get('cell')=='PSGroupCell']==[None,'Notification Center']
 assert [x['key'] for x in app_rows if 'key' in x]==['AppAnimations','NativeWallpaperZoom','IconFlyIn','ClearSheet']
-assert {x['key'] for x in main if 'key' in x}=={'Enabled','LiquidSwitchEnabled','BannerAnimationEnabled','KeyboardGlassEnabled','NotificationGlassEnabled'}
-assert sum(x.get('cell')=='PSSwitchCell' and x.get('key')=='BannerAnimationEnabled' for x in main)==1
 assert (root/'iOS27Animations/Makefile').read_text().count('$(BANNER_DIR)/NB27Banner.m')==1
 # Every settings page posts the slash notification; the banner must listen to
 # that exact name or slider changes only apply after a respring.
@@ -78,8 +76,7 @@ for page in pages.values():
             assert item['PostNotification'] in ('com.ning.ios2627anims/changed','com.ning.keyboardglass/ReloadPrefs','com.ning.notificationplatterglass.preferences-changed')
 assert not list((root/'iOS27Animations').glob('**/NB27*.dylib'))
 assert not (res/'en.lproj').exists() and not (res/'ru.lproj').exists()
-assert sum(x.get('label')=='Keyboard edge glow' and x.get('plist')=='KeyboardGlass' for x in links)==1
-assert sum(bool(x.get('entry')) for x in main)==0
+assert not any(x.get('entry') for x in main_all)
 assert (root/'iOS27Animations/Makefile').read_text().count('KeyboardGlass/KeyboardBackground.m')==1
 assert 'KeyboardGlassController.m' in (root/'iOS27Animations/Prefs/Makefile').read_text()
 base_header=(root/'iOS27Animations/Prefs/CG27PageController.h').read_text()
@@ -89,7 +86,7 @@ kgcontroller=(root/'iOS27Animations/Prefs/KeyboardGlassController.m').read_text(
 assert '@interface CG27KeyboardGlassController : CG27PageController' in kg_header
 assert not any(x in kgcontroller for x in ('reloadData','UIApplicationDidBecomeActiveNotification','ngSpecifiers','loadSpecifiersFromPlistName:'))
 assert [x['key'] for x in pages['KeyboardGlass']['items'] if x.get('cell')=='PSSwitchCell']==['HideCandidateControls','HideCandidateHighlight']
-assert [x['key'] for x in main if x.get('defaults')=='com.ning.keyboardglass']==['KeyboardGlassEnabled']
+assert [x['key'] for x in main_all if x.get('defaults')=='com.ning.keyboardglass']==['KeyboardGlassEnabled']
 assert [x['key'] for x in pages['KeyboardGlass']['items'] if x.get('cell')=='PSSliderCell']==['EdgeBrightnessPercent','EdgeThicknessPercent','CornerRadius','CornerShape']
 assert sum(x.get('cell')=='PSGroupCell' for x in pages['KeyboardGlass']['items'])==3
 assert all('cellClass' not in x and 'height' not in x for x in pages['KeyboardGlass']['items'] if x.get('cell')=='PSSliderCell')
@@ -114,7 +111,7 @@ assert not (root/'iOS27Animations/Prefs/Resources/KeyboardGlassEntry.plist').exi
 assert not list((root/'iOS27Animations/Prefs').glob('KeyboardGlass*.dylib'))
 
 expected={'AppAnimations':['AppAnimations','NativeWallpaperZoom','IconFlyIn','ClearSheet']}
-controls={x['key']:x for name,page in pages.items() if name not in ('KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass','TabBarHiddenTabs') for x in page['items'] if 'key' in x and x['key'] not in ('KeyboardGlassEnabled','KeyboardShellEnabled','BannerAnimationEnabled','NotificationGlassEnabled','TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled','Flashlight27Enabled','LiquidDesktopEnabled')}
+controls={x['key']:x for name,page in pages.items() if name not in ('KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass','TabBarHiddenTabs') for x in page['items'] if 'key' in x and x['key'] not in ('KeyboardGlassEnabled','KeyboardShellEnabled','BannerAnimationEnabled','NotificationGlassEnabled','TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled','Flashlight27Enabled','GlassEditMenuEnabled','LiquidDesktopEnabled')}
 legacy_controls={key:dict(value) for key,value in fixture['controls'].items()}
 for value in legacy_controls.values():
     value['defaults']='com.ning.ios2627anims'
@@ -173,6 +170,7 @@ appearance_changed={
     'CG27PageController - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier',
     'CG27PageController - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath',
     'CG27RootListController - (void)viewDidLoad',
+    'CG27RootListController - (void)performReset',
 }
 added={
     'CG27PageController - (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath',
@@ -187,4 +185,4 @@ assert '@interface CG27KeyboardShell17Controller : KS17RootListController' in ks
 assert 'loadSpecifiersFromPlistName:@"KeyboardShell17"' in ks17_ctl
 assert 'CG27KeyboardShell17Controller' in (root/'iOS27Animations/Prefs/Makefile').read_text() or 'KeyboardShell17Controller.m' in (root/'iOS27Animations/Prefs/Makefile').read_text()
 assert 'KeyboardShell17/Prefs/KS17RootListController.m' in (root/'iOS27Animations/Prefs/Makefile').read_text()
-print('PASS: Reborn controls and localization, independent feature cards, and existing settings controller contracts')
+print('PASS: settings card layout, controls, localization, and existing settings controller contracts')

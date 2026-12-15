@@ -17,6 +17,7 @@ expected_arch = os.environ.get('PACKAGE_ARCH', 'iphoneos-arm64e')
 expected_ver = os.environ.get('PACKAGE_VERSION', '0.3')
 assert control['Version'] == expected_ver and control['Architecture'] == expected_arch
 assert 'firmware (>= 16.0)' in control['Depends']
+assert {'com.banshengnianhua.theseusmenu','com.ning.theseusmenu'} <= set(control['Conflicts'].split(', '))
 assert 'com.ning.keyboardglass' in control['Conflicts'].split(', ')
 assert 'com.ning.keyboardglass' in control['Replaces'].split(', ')
 assert 'com.keyboardshell17.theme' in control['Conflicts'].split(', ')
@@ -24,6 +25,7 @@ assert 'com.keyboardshell17.theme' in control['Replaces'].split(', ')
 assert 'com.ning.liquidflashlight27' in control['Conflicts'].split(', ')
 assert 'com.ning.liquidflashlight27' in control['Replaces'].split(', ')
 assert 'firmware (>= 16.0)' in control['Depends']
+assert {'com.banshengnianhua.theseusmenu','com.ning.theseusmenu'} <= set(control['Conflicts'].split(', '))
 assert control['Version']==expected_ver
 assert 'Icon' not in control
 for field in ('Conflicts', 'Replaces'):
@@ -45,8 +47,8 @@ for page in ('Root', 'AppAnimations', 'NotificationCenter', 'BannerAnimation', '
                 expected_domain = 'com.ning.keyboardglass' if row['key']=='KeyboardGlassEnabled' else NEW
                 expected_notification = 'com.ning.keyboardglass/ReloadPrefs' if row['key']=='KeyboardGlassEnabled' else NEW + '/changed'
             assert row['defaults'] == expected_domain
-            if row['key'] == 'LiquidDesktopEnabled':
-                assert 'PostNotification' not in row, 'Desktop notification is sent once by the controller'
+            if row['key'] in ('LiquidDesktopEnabled', 'GlassEditMenuEnabled'):
+                assert 'PostNotification' not in row, 'Controller-only notification must not be duplicated'
             else:
                 assert row['PostNotification'] == expected_notification
 header = (ROOT / 'shared/LiquidSwitchConfiguration.h').read_text()

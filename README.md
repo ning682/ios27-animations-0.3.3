@@ -1,5 +1,7 @@
 # iOS 27 Animations + Liquid Switch
 
+0.3.59 新增从 TheseusMenu 1.2 源码并入的玻璃编辑菜单。设置里与「启用27手电筒」同卡，默认关闭；避免与独立版同时安装。原作者信息及上游许可见 `iOS27Animations/GlassEditMenu/Upstream/`。
+
 ## 0.3.58：切换至 Reborn Beta 2.2
 
 合并版的动画核心取自 [bazik1337 的 Reborn Beta 2.2](https://github.com/ba31k/ios26-27-anims/releases/tag/reborn-v1.0.0-beta.2.2)（`d00bd06f`），不再编译 1.5.5 核心。`iOS27AnimationsReborn/` 保留原作者源码快照，不另打进合并包。合并版沿用现有偏好域、通知名和 SpringBoard 入口，仅保留已有的偏好读取与视图查找优化；液态桌面及其他扩展模块源码不变。

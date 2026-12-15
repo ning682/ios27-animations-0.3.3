@@ -8,13 +8,15 @@ def load(name):
     path = root / f'{name}.plist'
     return path, plistlib.loads(path.read_bytes())
 def save(path, data):
-    path.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_XML, sort_keys=False))
+    content = plistlib.dumps(data, fmt=plistlib.FMT_XML, sort_keys=False)
+    if path.read_bytes() != content:
+        path.write_bytes(content)
 
 rp, main = load('Root')
 rows = main['items']
 # Card 1: master enable plus animation settings entry.
-# Card 2: the liquid switch occupies its own card.
-# Cards 3/4: independent desktop and tab-bar cards.
+# Card 2: liquid switch, desktop and tab-bar settings.
+# Card 3: banner animation and notification glass settings.
 # Later cards retain their existing relative order.
 enabled = dict(next(x for x in rows if x.get('key') == 'Enabled'), label='启用27动画')
 liquid = dict(next(x for x in rows if x.get('key') == 'LiquidSwitchEnabled'), label='启用液态开关')
@@ -45,9 +47,12 @@ ks17_toggle = {'cell':'PSSwitchCell','label':'启用27样式键盘','key':'Keybo
                'PostNotification':'com.ning.ios2627anims/changed'}
 ks17_link = {'cell':'PSLinkCell','detail':'CG27KeyboardShell17Controller','isController':True,
              'label':'KeyboardShell17','plist':'KeyboardShell17'}
-flashlight_toggle = {'cell':'PSSwitchCell','label':'启用27样式手电筒','key':'Flashlight27Enabled',
+flashlight_toggle = {'cell':'PSSwitchCell','label':'启用27手电筒','key':'Flashlight27Enabled',
                      'defaults':'com.ning.ios2627anims','default':False,
                      'PostNotification':'com.ning.ios2627anims/changed'}
+# The controller publishes changes to the glass edit menu preference.
+glass_edit_menu_toggle = {'cell':'PSSwitchCell','label':'启用玻璃编辑菜单','key':'GlassEditMenuEnabled',
+                          'defaults':'com.ning.ios2627anims','default':False}
 notification_glass_toggle = {'cell':'PSSwitchCell','label':'启用通知卡片玻璃','key':'NotificationGlassEnabled',
                              'defaults':'com.ning.notificationplatterglass','default':False,
                              'PostNotification':'com.ning.notificationplatterglass.preferences-changed'}
@@ -57,13 +62,11 @@ tabbar_hidden_link = {'cell':'PSLinkCell','detail':'CG27PageController','isContr
                      'label':'隐藏底栏冗余按钮','plist':'TabBarHiddenTabs'}
 main['items'] = [
     {'cell':'PSGroupCell'}, enabled, app,
-    {'cell':'PSGroupCell'}, liquid,
-    {'cell':'PSGroupCell'}, desktop_toggle,
-    {'cell':'PSGroupCell'}, tabbar_toggle, tabbar_search_toggle, tabbar_adaptive_toggle, tabbar_hidden_link,
-    {'cell':'PSGroupCell'}, banner_toggle, banner_link,
-    {'cell':'PSGroupCell'}, notification_glass_toggle, notification_glass_link,
+    {'cell':'PSGroupCell'}, liquid, desktop_toggle,
+    tabbar_toggle, tabbar_search_toggle, tabbar_adaptive_toggle, tabbar_hidden_link,
+    {'cell':'PSGroupCell'}, banner_toggle, banner_link, notification_glass_toggle, notification_glass_link,
     {'cell':'PSGroupCell'}, kg_toggle, keyboard, ks17_toggle, ks17_link,
-    {'cell':'PSGroupCell'}, flashlight_toggle,
+    {'cell':'PSGroupCell'}, flashlight_toggle, glass_edit_menu_toggle,
     {'cell':'PSGroupCell'},
     next(x for x in rows if x.get('action') == 'resetSettings'),
     next(x for x in rows if x.get('action') == 'respring'),

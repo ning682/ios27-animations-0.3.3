@@ -38,4 +38,6 @@ replace("iOS27Animations/layout/Library/libSandy/iOS27Animations_KeyboardShellRe
         "/rootfs/var/mobile/Library/Accessibility/", "/var/mobile/Library/Accessibility/")
 replace("iOS27Animations/layout/Library/libSandy/KeyboardShell17_ReadConfig.plist",
         "/rootfs/var/mobile/Library/Accessibility/", "/var/mobile/Library/Accessibility/")
+replace("iOS27Animations/layout/Library/libSandy/GlassEditMenu_ReadConfig.plist",
+        "/rootfs/var/mobile/Library/Accessibility/", "/var/mobile/Library/Accessibility/")
 print(f"prepared version-preserving rootless arm64 tree: {out}")
