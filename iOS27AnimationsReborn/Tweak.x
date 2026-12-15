@@ -10,6 +10,7 @@
 #define CG27_STARTUP_LOG "/var/mobile/Library/Logs/27anims-reborn-startup.log"
 #endif
 #include "../shared/AfterLaunch.h"
+#include "CornerResetPolicy.h"
 
 @interface SBFFluidBehaviorSettings : NSObject <NSCopying>
 @property (nonatomic) double dampingRatio;
@@ -1331,18 +1332,31 @@ static void CG27ClearCornerResetAnimations(UIView *root) {
     }
 }
 
+// Only the card's own clipping layers follow the window corner. Small rounded
+// views riding in the item container or its accessories (the home bar pill,
+// badges) keep their stock radius: rescaling them is a model change that
+// SpringBoard never undoes, so the home bar stayed smeared until a respring.
+// The closing card is clipped inside SBIconView > SBIconImageCrossfadeView, so
+// those subtrees must be walked and sized in root space (CornerResetPolicy.h),
+// or they keep the droplet radius and the icon lands round.
+static BOOL CG27SkipsCornerReset(UIView *v) {
+    return CG27CornerResetSkipsClass(class_getName(v.class));
+}
+
 static void CG27ResetCornerLayers(UIView *root, double radius, SBFFluidBehaviorSettings *settings) {
     if (!root) return;
     double W = UIScreen.mainScreen.bounds.size.width;
+    double rootWidth = root.bounds.size.width;
     double response = settings.response * UIAnimationDragCoefficient();
     if (!isfinite(response) || response <= 0) return;
     NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:root];
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     while (stack.count) {
         UIView *v = stack.lastObject; [stack removeLastObject];
-        if ([NSStringFromClass(v.class) containsString:@"Badge"]) continue;
+        if (CG27SkipsCornerReset(v)) continue;
         CALayer *layer = v.layer;
-        if (layer.cornerRadius > 0 && v.bounds.size.width > 1) {
+        if (layer.cornerRadius > 0 &&
+            CG27CornerResetFollowsCard(v.bounds.size.width, [v convertRect:v.bounds toView:root].size.width, rootWidth)) {
             double target = radius * v.bounds.size.width / W;
             double current = (layer.presentationLayer ?: layer).cornerRadius;
             [v stopSettingPresentationValueForKey:@"cornerRadius"];

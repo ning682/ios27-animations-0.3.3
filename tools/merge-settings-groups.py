@@ -70,19 +70,15 @@ main['items'] = [
 ]
 save(rp, main)
 
+# Beta 2.2 owns the AppAnimations controls; never reinsert the 1.5.5 sliders.
 ap, animation = load('AppAnimations')
 _, notification = load('NotificationCenter')
-_, advanced = load('Advanced')
 by_key = {x['key']: x for x in animation['items'] if 'key' in x}
-app_controls = [by_key['AppAnimations'],
-    {'cell':'PSStaticTextCell','label':'Opening speed'},by_key['OpenSpeed'],
-    {'cell':'PSStaticTextCell','label':'Closing speed'},by_key['CloseSpeed']]
-controls = [{'cell':'PSGroupCell'}] + app_controls
-controls += [{'cell':'PSGroupCell','label':'Notification Center'}]
-controls += [x for x in notification['items'] if x.get('cell') != 'PSGroupCell']
-controls += [{'cell':'PSGroupCell','label':'Advanced'}]
-controls += [x for x in advanced['items'] if x.get('cell') != 'PSGroupCell']
-animation['items'] = controls
+animation['items'] = [
+    {'cell':'PSGroupCell'}, by_key['AppAnimations'], by_key['NativeWallpaperZoom'],
+    {'cell':'PSGroupCell','label':'Notification Center'},
+    *(x for x in notification['items'] if x.get('cell') != 'PSGroupCell'),
+]
 save(ap, animation)
 for lang in ('en.lproj','ru.lproj'):
     shutil.rmtree(root / lang, ignore_errors=True)

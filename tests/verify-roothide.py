@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert fields['Architecture']=='iphoneos-arm64e',fields
     source_control=dict(x.split(': ',1) for x in (root/'iOS27Animations/control').read_text().splitlines() if ': ' in x)
     assert fields['Version']==source_control['Version'],fields
-    assert fields['Author']=='Ning',fields
+    assert fields['Author']=='Ning&bazik1337',fields
     assert fields['Maintainer']=='Ning',fields
     assert fields['Package']=='com.ning.ios2627anims',fields
     assert fields['Name']=='iOS 27 动画' and 'Icon' not in fields,fields
@@ -139,14 +139,18 @@ with tempfile.TemporaryDirectory() as tmp:
         assert hashlib.sha256(raw).hexdigest()==expected['sha256'],name
     assert not any(x.startswith('usr/share/icons/') for x in files),'unexpected Sileo package artwork'
     assert switch_rows==plistlib.loads((root/'iOS27Animations/Prefs/Resources/Root.plist').read_bytes())['items']
-    for page in ('Root','AppAnimations','NotificationCenter','Advanced','BannerAnimation','NotificationGlass','KeyboardShell17'):
+    for page in ('Root','AppAnimations','NotificationCenter','BannerAnimation','NotificationGlass','KeyboardShell17'):
         assert (prefs/'zh-Hans.lproj'/(page+'.strings')).is_file()
     assert (prefs/'AppAnimations.plist').is_file() and (prefs/'NotificationCenter.plist').is_file()
     assert (prefs/'BannerAnimation.plist').is_file()
     app_rows=plistlib.loads((prefs/'AppAnimations.plist').read_bytes())['items']
-    assert [x.get('label') for x in app_rows if x.get('cell')=='PSGroupCell']==[None,'Notification Center','Advanced']
+    assert b"iOS27AnimsRebornCornerRadiusReset" in lib.read_bytes(), "missing Reborn runtime"
+    assert b"iOS2627AnimsCornerRadiusReset" not in lib.read_bytes(), "legacy animation runtime present"
+    assert plistlib.loads((prefs/'AppAnimations.plist').read_bytes()) == plistlib.loads((root/'iOS27Animations/Prefs/Resources/AppAnimations.plist').read_bytes())
+    assert not (prefs/'Advanced.plist').exists()
+    assert [x.get('label') for x in app_rows if x.get('cell')=='PSGroupCell']==[None,'Notification Center']
     assert not any(x.get('cell')=='PSLinkCell' for x in app_rows)
-    assert [x['key'] for x in app_rows if 'key' in x]==['AppAnimations','OpenSpeed','CloseSpeed','IconFlyIn','ClearSheet','Intensity','GestureBounce','FlyStrength','GlobalSlow']
+    assert [x['key'] for x in app_rows if 'key' in x]==['AppAnimations','NativeWallpaperZoom','IconFlyIn','ClearSheet']
     prefs_info=plistlib.loads((prefs/'Info.plist').read_bytes())
     assert prefs_info['CFBundleShortVersionString']==prefs_info['CFBundleVersion']==fields['Version']
     out=[]

@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     assert fields["Package"] == "com.ning.ios2627anims", fields
     source_fields = dict(line.split(": ", 1) for line in (root / "iOS27Animations/control").read_text().splitlines() if ": " in line)
     assert fields["Version"] == source_fields["Version"] and fields["Architecture"] == "iphoneos-arm64", fields
-    assert fields["Author"] == fields["Maintainer"] == "Ning", fields
+    assert fields["Author"] == "Ning&bazik1337" and fields["Maintainer"] == "Ning", fields
     assert fields["Name"] == "iOS 27 动画" and "Icon" not in fields, fields
     assert package.name == f"{fields['Package']}_{fields['Version']}_{fields['Architecture']}.deb"
     assert "com.opa334.libsandy" in fields["Depends"]
@@ -75,6 +75,10 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     media_lib = dest / "var/jb/Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.dylib"
     desktop_bins = tuple(dest / ("var/jb/Library/MobileSubstrate/DynamicLibraries/" + name + ".dylib") for name in ("LiquidDesktop", "LiquidDesktopBackboard"))
     app = prefs / "iOS2627AnimsPrefs"
+    assert b"iOS27AnimsRebornCornerRadiusReset" in main.read_bytes(), "missing Reborn runtime"
+    assert b"iOS2627AnimsCornerRadiusReset" not in main.read_bytes(), "legacy animation runtime present"
+    assert plistlib.loads((prefs/'AppAnimations.plist').read_bytes()) == plistlib.loads((root/'iOS27Animations/Prefs/Resources/AppAnimations.plist').read_bytes())
+    assert not (prefs/'Advanced.plist').exists()
     resource = dest / "var/jb/Library/Application Support/iOS27Animations/TheseusSwitchResources.bundle"
     lf_bundle = dest / "var/jb/Library/Application Support/iOS27Animations/LiquidFlashlight27.bundle"
     assert main.is_file() and media_lib.is_file() and app.is_file() and (resource / "default.metallib").stat().st_size > 1000

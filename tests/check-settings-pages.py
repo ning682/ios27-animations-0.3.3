@@ -4,7 +4,7 @@ import hashlib,json,pathlib,plistlib,re
 root=pathlib.Path(__file__).resolve().parents[1]
 res=root/'iOS27Animations/Prefs/Resources'
 fixture=json.loads((root/'tests/fixtures/settings-before-submenus.json').read_text())
-pages={name:plistlib.loads((res/(name+'.plist')).read_bytes()) for name in ('Root','AppAnimations','NotificationCenter','Advanced','KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass','TabBarHiddenTabs')}
+pages={name:plistlib.loads((res/(name+'.plist')).read_bytes()) for name in ('Root','AppAnimations','NotificationCenter','KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass','TabBarHiddenTabs')}
 main_all=pages['Root']['items']
 cards=[]
 for row in main_all:
@@ -63,8 +63,8 @@ assert [(x['label'],x['plist']) for x in links]==[('ios27动画','AppAnimations'
 assert [x['key'] for x in pages['BannerAnimation']['items'] if 'key' in x]==['BannerElasticity','BannerTransitionScale','BannerDwellScale']
 app_rows=pages['AppAnimations']['items']
 assert not any(x.get('cell')=='PSLinkCell' for x in app_rows), 'nested third-level links remain'
-assert [x.get('label') for x in app_rows if x.get('cell')=='PSGroupCell']==[None,'Notification Center','Advanced']
-assert [x['key'] for x in app_rows if 'key' in x]==['AppAnimations','OpenSpeed','CloseSpeed','IconFlyIn','ClearSheet','Intensity','GestureBounce','FlyStrength','GlobalSlow']
+assert [x.get('label') for x in app_rows if x.get('cell')=='PSGroupCell']==[None,'Notification Center']
+assert [x['key'] for x in app_rows if 'key' in x]==['AppAnimations','NativeWallpaperZoom','IconFlyIn','ClearSheet']
 assert {x['key'] for x in main if 'key' in x}=={'Enabled','LiquidSwitchEnabled','BannerAnimationEnabled','KeyboardGlassEnabled','NotificationGlassEnabled'}
 assert sum(x.get('cell')=='PSSwitchCell' and x.get('key')=='BannerAnimationEnabled' for x in main)==1
 assert (root/'iOS27Animations/Makefile').read_text().count('$(BANNER_DIR)/NB27Banner.m')==1
@@ -113,7 +113,7 @@ assert 'com.apple.Preferences' in filter_text
 assert not (root/'iOS27Animations/Prefs/Resources/KeyboardGlassEntry.plist').exists()
 assert not list((root/'iOS27Animations/Prefs').glob('KeyboardGlass*.dylib'))
 
-expected={'AppAnimations':['AppAnimations','OpenSpeed','CloseSpeed','IconFlyIn','ClearSheet','Intensity','GestureBounce','FlyStrength','GlobalSlow']}
+expected={'AppAnimations':['AppAnimations','NativeWallpaperZoom','IconFlyIn','ClearSheet']}
 controls={x['key']:x for name,page in pages.items() if name not in ('KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass','TabBarHiddenTabs') for x in page['items'] if 'key' in x and x['key'] not in ('KeyboardGlassEnabled','KeyboardShellEnabled','BannerAnimationEnabled','NotificationGlassEnabled','TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled','Flashlight27Enabled','LiquidDesktopEnabled')}
 legacy_controls={key:dict(value) for key,value in fixture['controls'].items()}
 for value in legacy_controls.values():
@@ -122,13 +122,18 @@ for value in legacy_controls.values():
 # These two visible labels were explicitly renamed; all preference semantics stay fixed.
 legacy_controls['Enabled']['label']='启用27动画'
 legacy_controls['LiquidSwitchEnabled']['label']='启用液态开关'
+# Only animation-specific controls changed. Other preferences still match the frozen fixture.
+for key in ('OpenSpeed', 'CloseSpeed', 'Intensity', 'GestureBounce', 'FlyStrength', 'GlobalSlow'):
+    del legacy_controls[key]
+legacy_controls['NativeWallpaperZoom'] = dict(legacy_controls['AppAnimations'], key='NativeWallpaperZoom',
+                                            label='System wallpaper zoom', default=False)
 assert controls==legacy_controls, 'preference controls, defaults, domains or ranges changed'
 assert {x['key'] for x in pages['BannerAnimation']['items'] if 'key' in x}=={'BannerElasticity','BannerTransitionScale','BannerDwellScale'}
 for name,keys in expected.items():
     rows=pages[name]['items']
     assert rows[0]=={'cell':'PSGroupCell'}
     if name=='AppAnimations':
-        assert [x.get('label') for x in rows if x.get('cell')=='PSGroupCell']==[None,'Notification Center','Advanced']
+        assert [x.get('label') for x in rows if x.get('cell')=='PSGroupCell']==[None,'Notification Center']
     else:
         assert sum(x.get('cell')=='PSGroupCell' for x in rows)==1, name+' split into cards'
     assert [x['key'] for x in rows if 'key' in x]==keys
@@ -144,7 +149,7 @@ for name,keys in expected.items():
         assert labels<=set(trans), (name,lang,labels-set(trans))
 controller_path='iOS27Animations/Prefs/CG27RootListController.m'
 for path,digest in fixture['immutable'].items():
-    if path != controller_path:
+    if path not in (controller_path, 'iOS27Animations/GenieEngine.h'):
         assert hashlib.sha256((root/path).read_bytes()).hexdigest()==digest, 'unrelated code changed: '+path
 baseline=json.loads((root/'tests/fixtures/settings-controller-before-switch-fix.json').read_text())
 source=(root/controller_path).read_text()
@@ -182,4 +187,4 @@ assert '@interface CG27KeyboardShell17Controller : KS17RootListController' in ks
 assert 'loadSpecifiersFromPlistName:@"KeyboardShell17"' in ks17_ctl
 assert 'CG27KeyboardShell17Controller' in (root/'iOS27Animations/Prefs/Makefile').read_text() or 'KeyboardShell17Controller.m' in (root/'iOS27Animations/Prefs/Makefile').read_text()
 assert 'KeyboardShell17/Prefs/KS17RootListController.m' in (root/'iOS27Animations/Prefs/Makefile').read_text()
-print('PASS: three submenus, one card per page, all 10 controls/languages and animation engine unchanged; approved promotion/icon removal and appearance changes only (static only)')
+print('PASS: Reborn controls and localization, independent feature cards, and existing settings controller contracts')

@@ -1,5 +1,9 @@
 # iOS 27 Animations + Liquid Switch
 
+## 0.3.58：切换至 Reborn Beta 2.2
+
+合并版的动画核心取自 [bazik1337 的 Reborn Beta 2.2](https://github.com/ba31k/ios26-27-anims/releases/tag/reborn-v1.0.0-beta.2.2)（`d00bd06f`），不再编译 1.5.5 核心。`iOS27AnimationsReborn/` 保留原作者源码快照，不另打进合并包。合并版沿用现有偏好域、通知名和 SpringBoard 入口，仅保留已有的偏好读取与视图查找优化；液态桌面及其他扩展模块源码不变。
+
 ## 0.3.29: eliminate hosted TabBar long-press lens page bleed without altering glass shader
 
 - Fix long-press glass lens showing sharp page text and app icons through the hosted `ngHostedPlatter` (and dark-mode `lightVeil` leak) using a deterministic two-step local capture in `TabBarFeature/tools/lens_backdrop_patch.py`:
@@ -89,8 +93,8 @@
 
 ## Сурсы
 
-- `iOS27Animations` 1.5.5
-- `iOS27AnimationsReborn` 1.0.0 Beta 2
+- `iOS27Animations`: Ning 0.3.58, with the Reborn Beta 2.2 animation engine
+- `iOS27AnimationsReborn`: unchanged upstream Reborn Beta 2.2 snapshot by bazik1337
 
 ```sh
 make -C iOS27Animations package FINALPACKAGE=1

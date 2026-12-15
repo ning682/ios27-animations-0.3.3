@@ -5,8 +5,17 @@
 #define G27_N 3
 #define G27_V (G27_N * G27_N)
 
-static const double G27GenieScale = 0.4;
-static const double G27Multiplier = 0.5;
+static inline double G27GenieScaleForGridClass(unsigned long gridClass) {
+    return gridClass == 1 ? 1.0 / 1.75 : (gridClass >= 2 && gridClass <= 4 ? 1.0 / 1.25 : 1.0 / 2.5);
+}
+
+static inline double G27GenieScaleForIcon(double iconW, double iconH, double windowW) {
+    if (iconW > windowW * 0.25 || iconH > windowW * 0.25) {
+        bool small = iconW < windowW * 0.5 && iconH < windowW * 0.5 && fabs(iconW - iconH) < windowW * 0.08;
+        return small ? 1.0 / 1.75 : 1.0 / 1.25;
+    }
+    return 1.0 / 2.5;
+}
 
 typedef struct {
     double p[G27_V][2], v[G27_V][2];
@@ -15,6 +24,7 @@ typedef struct {
     double zeta;
     double px;
     double ms;
+    double gs;
     bool active;
 } G27Genie;
 
@@ -42,22 +52,37 @@ static inline void G27SpringStep(double *x, double *v, double target, double res
 
 static inline double G27Clamp(double x, double lo, double hi) { return x < lo ? lo : x > hi ? hi : x; }
 
-static inline void G27GenieRetarget(G27Genie *g, bool active, double iconCX, double iconCY, double iconW,
-                                    double W, double H, double response, double zeta) {
+static inline double G27ClosingSnapshotAlpha(double b) {
+    double x = G27Clamp((1 - b - .25) / .35, 0, 1);
+    if (x <= 0 || x >= 1) return x;
+    double lo = 0, hi = 1, t = x;
+    for (int i = 0; i < 32; i++) {
+        t = (lo + hi) * .5;
+        double u = 1 - t, bx = .75 * u * u * t + .75 * u * t * t + t * t * t;
+        if (bx < x) lo = t; else hi = t;
+    }
+    double u = 1 - t, y = .3 * u * u * t + 3 * u * t * t + t * t * t;
+    return G27Clamp(10 * y, 0, 1);
+}
+
+static inline void G27GenieRetargetWithScale(G27Genie *g, bool active, double iconCX, double iconCY, double iconW,
+                                             double W, double H, double response, double zeta, double gs) {
     double px = G27Clamp((iconCX - iconW / 2) / W, 0, 1);
     double raw = G27Clamp(2 * iconCY / H - 1, -1, 1);
     double gy = raw >= 0 ? raw : 0.75 * raw;
     double gAttr = active ? gy : -gy;
     double gE = active ? gAttr : -gAttr;
-    double sp = active ? 1 - G27GenieScale : 0;
+    double sp = active ? 1 - gs : 0;
     double mpx = active ? px : 0.5, mpy = 0.5;
     g->px = px;
-    g->ms = G27Clamp(iconW / W / G27GenieScale, 0.05, 0.95);
+    g->gs = gs;
+    g->ms = G27Clamp(iconW / W / gs, 0.05, 4.0);
     g->active = active;
     for (int i = 0; i < G27_N; i++) {
         double r = (double)i / (G27_N - 1);
         double w = gE >= 0 ? sqrt(r) : 1 - sqrt(1 - r);
-        double resp = response * (1 + G27Multiplier * gAttr * (1 - 2 * w));
+        double multiplier = gs == 1.0 / 1.25 ? 0.25 : 0.5;
+        double resp = response * (1 + multiplier * gAttr * (1 - 2 * w));
         for (int j = 0; j < G27_N; j++) {
             int k = i * G27_N + j;
             double c = (double)j / (G27_N - 1);
@@ -71,15 +96,25 @@ static inline void G27GenieRetarget(G27Genie *g, bool active, double iconCX, dou
     g->zeta = zeta;
 }
 
-static inline void G27GenieStart(G27Genie *g, bool active, double iconCX, double iconCY, double iconW,
-                                 double W, double H, double response, double zeta) {
-    G27GenieRetarget(g, !active, iconCX, iconCY, iconW, W, H, response, zeta);
+static inline void G27GenieRetarget(G27Genie *g, bool active, double iconCX, double iconCY, double iconW, double iconH,
+                                    double W, double H, double response, double zeta) {
+    G27GenieRetargetWithScale(g, active, iconCX, iconCY, iconW, W, H, response, zeta, G27GenieScaleForIcon(iconW, iconH, W));
+}
+
+static inline void G27GenieStartWithScale(G27Genie *g, bool active, double iconCX, double iconCY, double iconW,
+                                          double W, double H, double response, double zeta, double gs) {
+    G27GenieRetargetWithScale(g, !active, iconCX, iconCY, iconW, W, H, response, zeta, gs);
     for (int k = 0; k < G27_V; k++) {
         g->p[k][0] = g->target[k][0]; g->p[k][1] = g->target[k][1];
         g->v[k][0] = g->v[k][1] = 0;
     }
     g->b = g->bTarget; g->bv = 0;
-    G27GenieRetarget(g, active, iconCX, iconCY, iconW, W, H, response, zeta);
+    G27GenieRetargetWithScale(g, active, iconCX, iconCY, iconW, W, H, response, zeta, gs);
+}
+
+static inline void G27GenieStart(G27Genie *g, bool active, double iconCX, double iconCY, double iconW, double iconH,
+                                 double W, double H, double response, double zeta) {
+    G27GenieStartWithScale(g, active, iconCX, iconCY, iconW, W, H, response, zeta, G27GenieScaleForIcon(iconW, iconH, W));
 }
 
 static inline void G27GenieStep(G27Genie *g, double dt) {
@@ -125,7 +160,7 @@ static inline bool G27GenieSettled(const G27Genie *g) {
 }
 
 static inline void G27GenieMesh(const G27Genie *g, double b, double out[G27_V][2]) {
-    double ms = g->ms, gs = G27GenieScale, msgs = ms * gs;
+    double ms = g->ms, gs = g->gs, msgs = ms * gs;
     double k = (ms + (1 - ms) * (1 - b)) / (msgs + (1 - b) * (1 - msgs));
     double sp = 1 - gs;
     double counter = 0.5 - g->px + (1 - sp) * (g->px - 0.5);
