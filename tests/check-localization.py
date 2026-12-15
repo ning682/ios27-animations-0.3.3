@@ -47,7 +47,7 @@ control=dict(line.split(': ',1) for line in (original/'control').read_text().spl
 assert control['Version']==os.environ.get('PACKAGE_VERSION','0.3') and control['Architecture']==os.environ.get('PACKAGE_ARCH','iphoneos-arm64e')
 assert control['Package']=='com.ning.ios2627anims'
 assert control['Name']=='iOS 27 动画' and 'Icon' not in control
-assert control['Author']=='Ning&bazik1337' and control['Maintainer']=='Ning'
+assert control['Author']=='Ning' and control['Maintainer']=='Ning'
 assert (root/'iOS27Animations/Tweak.x').is_file() and (root/'iOS27Animations/GenieEngine.h').is_file()
 assert (root/'iOS27AnimationsReborn/Tweak.x').is_file()
 wf=(root/'.github/workflows/build-roothide.yml').read_text()

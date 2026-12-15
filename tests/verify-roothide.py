@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert fields['Architecture']=='iphoneos-arm64e',fields
     source_control=dict(x.split(': ',1) for x in (root/'iOS27Animations/control').read_text().splitlines() if ': ' in x)
     assert fields['Version']==source_control['Version'],fields
-    assert fields['Author']=='Ning&bazik1337',fields
+    assert fields['Author']=='Ning',fields
     assert fields['Maintainer']=='Ning',fields
     assert fields['Package']=='com.ning.ios2627anims',fields
     assert fields['Name']=='iOS 27 动画' and 'Icon' not in fields,fields

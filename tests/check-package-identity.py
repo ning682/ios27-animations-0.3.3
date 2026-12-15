@@ -11,7 +11,7 @@ control = dict(line.split(': ', 1) for line in
                (ROOT / 'iOS27Animations/control').read_text().splitlines() if ': ' in line)
 assert control['Package'] == NEW
 assert control['Name'] == 'iOS 27 动画'
-assert control['Author'] == 'Ning&bazik1337' and control['Maintainer'] == 'Ning'
+assert control['Author'] == 'Ning' and control['Maintainer'] == 'Ning'
 import os
 expected_arch = os.environ.get('PACKAGE_ARCH', 'iphoneos-arm64e')
 expected_ver = os.environ.get('PACKAGE_VERSION', '0.3')
@@ -69,5 +69,5 @@ assert not re.search(r'^\s+(push|pull_request|schedule):', workflow, re.M)
 rootless = (ROOT / '.github/workflows/build-arm64-rootless.yml').read_text()
 assert 'PACKAGE_SCHEME: rootless' in rootless and 'PACKAGE_ARCH: iphoneos-arm64' in rootless
 assert 'verify-arm64-rootless.py' in rootless and 'MACHO_SUBTYPE:' in rootless
-print('PASS package identity: Sileo name iOS 27 动画; Author Ning&bazik1337 / Maintainer Ning; ' + expected)
+print('PASS package identity: Sileo name iOS 27 动画; Author Ning / Maintainer Ning; ' + expected)
 print('PASS old package ID is limited to upgrade metadata; all preference domains use the new namespace')

@@ -2,9 +2,9 @@ Package: com.ning.ios2627anims
 Name: iOS 27 动画
 Version: 0.3.58
 Architecture: iphoneos-arm64e
-Description: Reborn Beta 2.2 应用开关动画与通知中心图标飞入，集成液态桌面等扩展功能。
+Description: 应用开关动画与通知中心图标飞入，集成液态桌面等扩展功能。
 Maintainer: Ning
-Author: Ning&bazik1337
+Author: Ning
 Homepage: https://github.com/ning682/ios27-animations-0.3.3
 Section: Tweaks
 Depends: mobilesubstrate, preferenceloader, com.opa334.libsandy, firmware (>= 16.0), roothide (>= 0.0.1)

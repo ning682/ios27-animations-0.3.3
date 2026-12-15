@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     assert fields["Package"] == "com.ning.ios2627anims", fields
     source_fields = dict(line.split(": ", 1) for line in (root / "iOS27Animations/control").read_text().splitlines() if ": " in line)
     assert fields["Version"] == source_fields["Version"] and fields["Architecture"] == "iphoneos-arm64", fields
-    assert fields["Author"] == "Ning&bazik1337" and fields["Maintainer"] == "Ning", fields
+    assert fields["Author"] == "Ning" and fields["Maintainer"] == "Ning", fields
     assert fields["Name"] == "iOS 27 动画" and "Icon" not in fields, fields
     assert package.name == f"{fields['Package']}_{fields['Version']}_{fields['Architecture']}.deb"
     assert "com.opa334.libsandy" in fields["Depends"]
