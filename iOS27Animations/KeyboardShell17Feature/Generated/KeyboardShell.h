@@ -189,13 +189,6 @@ void KS17ReloadPreferences(void);
 BOOL KS17HideCandidateHighlightEnabled(void);
 CGFloat KS17CapCornerRadius(void);
 
-/* RimEffects.m */
-void KSGInitializeContours(void);
-void KSGRefreshContours(NSMapTable<UIWindow *, UIView *> *frontLayouts,
-                        NSMapTable<UIWindow *, UIView *> *frontPlanes);
-void KSGRemoveContourForLayout(UIView *layout);
-void KSGClearAllContours(void);
-
 /* Tweak.m */
 extern NSHashTable<UIView *> *docks;
 extern NSHashTable<UIView *> *backdrops;

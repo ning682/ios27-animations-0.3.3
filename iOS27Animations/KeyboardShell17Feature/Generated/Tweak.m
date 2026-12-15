@@ -138,7 +138,6 @@ static void Refresh(void) {
     PruneDockArtwork();
     RefreshKeyboardOutlines();
     PruneKeyboardViews(seenBackings);
-    KSGRefreshContours(frontLayouts, frontPlanes);
 }
 
 void RefreshImmediately(void) {
@@ -434,7 +433,6 @@ void I27KS17DeactivateAll(void) {
                 Reset([states objectForKey:window]);
                 [states removeObjectForKey:window];
             }
-            KSGClearAllContours();
             foregroundRebuildUntil = 0;
             PruneDockArtwork();
             RefreshCandidateBars(nil);
@@ -485,7 +483,6 @@ void I27KS17StartHooks(void) {
                                                         object:nil
                                                          queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *note) {
-            KSGClearAllContours();
             QueueRefresh();
         }];
         for (NSNotificationName kbNote in @[UIKeyboardWillHideNotification,
@@ -499,7 +496,6 @@ void I27KS17StartHooks(void) {
                 QueueRefresh();
             }];
         }
-        KSGInitializeContours();
         layouts = [NSHashTable weakObjectsHashTable];
         NSArray<NSString *> *types = @[@"UIKeyboardImpl", @"UIKeyboardLayoutStar", @"UIKBKeyplaneView",
             @"TUIKeyplaneView", @"UIKeyboardDockView", @"UIKeyboardDockItemButton", @"UIKeyboardMenuView",

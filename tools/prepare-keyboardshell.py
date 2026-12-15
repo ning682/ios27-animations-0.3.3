@@ -18,9 +18,6 @@ GENERATED = ANIM / 'KeyboardShell17Feature' / 'Generated'
 HEADERS = [
     'KeyboardShell.h',
     'KS17Preferences.h',
-    'GlassPlatterEdges.h',
-    'KeyboardContour.h',
-    'KeyboardContourMath.h',
 ]
 
 SOURCES = [
@@ -32,7 +29,6 @@ SOURCES = [
     'Dock.m',
     'CandidateBar.m',
     'Snapshots.m',
-    'RimEffects.m',
 ]
 
 
@@ -63,6 +59,13 @@ def replace_once(text: str, old: str, new: str, label: str) -> str:
 
 
 def stage_tweak(text: str) -> str:
+    # Omit only the extra contour overlay; keep the keyboard's existing shape.
+    for call in (
+        '    KSGRefreshContours(frontLayouts, frontPlanes);\n',
+        '            KSGClearAllContours();\n',
+        '        KSGInitializeContours();\n',
+    ):
+        text = replace_once(text, call, '', 'Tweak.remove-added-contour')
     text = '#import "../KeyboardShell17Integration.h"\nvoid KS17ClearAllTintedNativeSurfaces(void);\n' + text
     text = replace_once(
         text,
@@ -195,7 +198,6 @@ def stage_tweak(text: str) -> str:
         '                Reset([states objectForKey:window]);\n'
         '                [states removeObjectForKey:window];\n'
         '            }\n'
-        '            KSGClearAllContours();\n'
         '            foregroundRebuildUntil = 0;\n'
         '            PruneDockArtwork();\n'
         '            RefreshCandidateBars(nil);\n'
@@ -356,7 +358,19 @@ def build_outputs() -> dict:
     verify_upstream()
     outputs = {}
     for name in HEADERS:
-        outputs[name] = (UPSTREAM / name).read_bytes()
+        text = (UPSTREAM / name).read_text(encoding='utf-8')
+        if name == 'KeyboardShell.h':
+            text = replace_once(
+                text,
+                '/* RimEffects.m */\n'
+                'void KSGInitializeContours(void);\n'
+                'void KSGRefreshContours(NSMapTable<UIWindow *, UIView *> *frontLayouts,\n'
+                '                        NSMapTable<UIWindow *, UIView *> *frontPlanes);\n'
+                'void KSGRemoveContourForLayout(UIView *layout);\n'
+                'void KSGClearAllContours(void);\n\n',
+                '', 'KeyboardShell.remove-added-contour-declarations',
+            )
+        outputs[name] = text.encode('utf-8')
     for name in SOURCES:
         text = (UPSTREAM / name).read_text(encoding='utf-8')
         if name == 'Tweak.m':
@@ -367,6 +381,9 @@ def build_outputs() -> dict:
             text = stage_snapshots(text)
         elif name == 'KeyboardViews.m':
             text = stage_keyboard_views(text)
+        elif name == 'Keyplane.m':
+            text = replace_once(text, '    KSGRemoveContourForLayout(state.layout);\n',
+                                '', 'Keyplane.remove-added-contour-cleanup')
         outputs[name] = text.encode('utf-8')
     return outputs
 

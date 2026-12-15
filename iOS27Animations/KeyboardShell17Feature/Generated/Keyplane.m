@@ -212,7 +212,6 @@ static void RemoveAtlas(KSKThemeState *state) {
 }
 
 void Reset(KSKThemeState *state) {
-    KSGRemoveContourForLayout(state.layout);
     RemoveAtlas(state);
     state.layout = nil;
     state.artworkWindow = nil;
