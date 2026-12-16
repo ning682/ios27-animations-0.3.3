@@ -3,6 +3,21 @@
 #include <cstdint>
 
 namespace I27LD {
+// Called with the renderer lock held and only by the completion of the
+// owning command buffer. Unpooled textures and old devices may be absent.
+template<class Slots, class Texture>
+void releaseCompleted(Slots &slots, Texture a, Texture b, Texture c, Texture crop) {
+    unsigned remaining = !!a + !!b + !!c + !!crop;
+    if (!remaining) return;
+    for (auto &slot : slots) {
+        if (!slot.inUse) continue;
+        if (slot.texture == a || slot.texture == b || slot.texture == c || slot.texture == crop) {
+            slot.inUse = false;
+            if (!--remaining) break;
+        }
+    }
+}
+
 // Preserve a bounded working set for fully visible pods when scrolling creates
 // many one-off clipped sizes. Only exact dimensions/format are ever reused.
 inline constexpr std::size_t kReservedPodTextures = 16;

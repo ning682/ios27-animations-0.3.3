@@ -129,6 +129,7 @@ def stage_payload(stage, scheme, receipt, profile=False):
             out = tmp/f'{name}.dylib'
             upstream.xcrun('clang++', *target, '-dynamiclib','-lc++','-Wl,-undefined,error','-Wl,-twolevel_namespace',
                     f'-Wl,-install_name,@rpath/{out.name}', *objects, *flags, *link_flags, '-o', out)
+            if not profile: upstream.xcrun('strip','-x',out)
             upstream.run('codesign','--force','--sign','-','--timestamp=none',out)
             upstream.run('codesign','--verify','--strict','--verbose=4',out)
             raw = out.read_bytes()

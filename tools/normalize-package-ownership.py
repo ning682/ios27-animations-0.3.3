@@ -23,7 +23,22 @@ def tar_bytes(name,data):
 
 def compress(name,data):
     if name.endswith('.lzma'):return lzma.compress(data,format=lzma.FORMAT_ALONE,preset=9|lzma.PRESET_EXTREME)
-    if name.endswith('.xz'):return lzma.compress(data,format=lzma.FORMAT_XZ,check=lzma.CHECK_CRC64,filters=[{'id':lzma.FILTER_LZMA2,'preset':9|lzma.PRESET_EXTREME,'dict_size':4*1024*1024}])
+    if name.endswith('.xz'):
+        # Compare against 0.3.59 using only standard, single-stream XZ/LZMA2.
+        # No runtime unpacker or new decoder filters on the target device.
+        def encode(lc,lp,pb,mb,depth):
+            opts = dict(id=lzma.FILTER_LZMA2, preset=9|lzma.PRESET_EXTREME,
+                        dict_size=mb*1024*1024, lc=lc, lp=lp, pb=pb, depth=depth)
+            return lzma.compress(data, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64, filters=[opts])
+        choices=[(3,0,2,4,0),(2,2,2,8,256),(1,2,2,8,512),(0,2,2,8,512),
+                 (2,1,2,8,512),(3,0,2,8,512),(2,2,0,8,512),(3,1,2,8,512)]
+        if not name.startswith('data.'): choices=choices[:1]
+        best=None
+        for style in choices:
+            candidate=encode(*style)
+            if best is None or len(candidate)<len(best): best=candidate
+        assert lzma.decompress(best)==data
+        return best
     if name.endswith('.gz'):return gzip.compress(data,compresslevel=9,mtime=0)
     raise ValueError('unsupported tar compression: '+name)
 

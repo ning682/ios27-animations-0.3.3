@@ -49,7 +49,7 @@ def verify_menu_payload(base, rows, main):
          'TabBarAdaptiveWidthEnabled', 'TabBarHiddenTabs'],
         ['BannerAnimationEnabled', 'BannerAnimation', 'NotificationGlassEnabled', 'NotificationGlass'],
         ['KeyboardGlassEnabled', 'KeyboardGlass', 'KeyboardShellEnabled', 'KeyboardShell17'],
-        ['Flashlight27Enabled', 'GlassEditMenuEnabled'],
+        ['Flashlight27Enabled','Glass3DEnabled','Glass3D','PopupGlassEnabled','PopupGlass','GlassEditMenuEnabled'],
         ['resetSettings', 'respring'],
     ], groups
     by_key = {row['key']:row for row in rows if 'key' in row}
@@ -58,7 +58,12 @@ def verify_menu_payload(base, rows, main):
     assert by_key['Flashlight27Enabled']['label'] == '启用27手电筒'
     assert by_key['Flashlight27Enabled']['default'] is False
     names = objc_class_names(main.read_bytes())
-    expected_classes = {b'I27EMMenuBridge', b'I27EMMenuGlassPlatterView'}
+    expected_classes = {b'I27EMMenuBridge', b'I27EMMenuGlassPlatterView', b'L3MenuState', b'LiquidAlertGlassView', b'LAActionState'}
+    bundle = base/'Library/PreferenceBundles/iOS2627AnimsPrefs.bundle'
+    for page in ('Glass3D','PopupGlass'):
+        installed = plistlib.loads((bundle/(page+'.plist')).read_bytes())
+        assert installed == plistlib.loads((ROOT/'iOS27Animations/Prefs/Resources'/(page+'.plist')).read_bytes())
+        assert (bundle/'zh-Hans.lproj'/(page+'.strings')).is_file()
     assert expected_classes <= names, ('missing menu runtime classes in main dylib', expected_classes - names)
     assert not any('theseusmenu' in p.name.lower() or 'glasseditmenu' in p.name.lower()
                    for p in main.parent.glob('*.dylib'))

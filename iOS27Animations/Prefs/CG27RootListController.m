@@ -8,6 +8,7 @@
 #import "CG27PageController.h"
 #import "../LiquidDesktopFeature/DesktopPreferences.h"
 #import "../../shared/GlassEditMenuConfiguration.h"
+#import "../../shared/GlassExtrasConfiguration.h"
 #include <spawn.h>
 #include <unistd.h>
 
@@ -87,6 +88,17 @@ static void CG27ApplySliderTint(UIView *view) {
 
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     NSString *key=[specifier propertyForKey:@"key"];
+    BOOL menu = [key isEqualToString:(__bridge NSString *)I27GLASS3D_KEY];
+    if ((menu || [key isEqualToString:(__bridge NSString *)I27POPUPGLASS_KEY]) &&
+        [[specifier propertyForKey:@"defaults"] isEqualToString:kCG27Domain]) {
+        BOOL flag = NO;
+        if (!CG27TBDecodeBoolean(value, &flag)) return;
+        [super setPreferenceValue:@(flag) specifier:specifier];
+        CFPreferencesSetAppValue((__bridge CFStringRef)key, flag ? kCFBooleanTrue : kCFBooleanFalse, I27EXTRAS_DOMAIN);
+        CFPreferencesAppSynchronize(I27EXTRAS_DOMAIN);
+        if (menu) I27Publish3D(NO); else I27PublishPopup(NO);
+        return;
+    }
     if ([key hasPrefix:@"TabBarHide"] &&
         [[specifier propertyForKey:@"defaults"] isEqualToString:CG27TBDomain] &&
         ([key isEqualToString:CG27TBHideMasterKey] || [CG27TBHiddenKeys() containsObject:key])) {
@@ -200,7 +212,15 @@ static void CG27ApplySliderTint(UIView *view) {
         NSDictionary *saved = nil;
         BOOL flag = NO;
         if (CG27TBSavedDictionaryFromImage(&saved, NULL) &&
-            CG27TBReadSavedBoolKey(saved, I27EMKey, &flag, NULL)) (void)I27EMPublish(flag);
+            CG27TBReadSavedBoolKey(saved, I27EMKey, &flag, NULL)) {
+            BOOL live = NO;
+            if (!I27EMRead(&live) || live != flag) (void)I27EMPublish(flag);
+        }
+    }
+    NSString *page = [self.specifier propertyForKey:@"plist"];
+    if (page.length && ![page isEqualToString:@"Root"] && ![page isEqualToString:@"TabBarHiddenTabs"]) {
+        self.navigationController.navigationBar.tintColor = CG27Tint();
+        return;
     }
     CG27PublishLiquidSwitchPreference();
     NSError *tabBarError = nil;
@@ -271,6 +291,8 @@ static void CG27ApplySliderTint(UIView *view) {
     }
     CFPreferencesAppSynchronize(domain);
     (void)I27EMPublish(NO);
+    I27Publish3D(YES);
+    I27PublishPopup(YES);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         I27LD_CHANGED, NULL, NULL, YES);
     NSError *tabBarError = nil;

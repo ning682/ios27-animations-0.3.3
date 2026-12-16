@@ -252,6 +252,54 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>label</key>
+			<string>启用3D玻璃</string>
+			<key>key</key>
+			<string>Glass3DEnabled</string>
+			<key>defaults</key>
+			<string>com.ning.ios2627anims</string>
+			<key>default</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>I27Glass3DPage</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>3D玻璃设置</string>
+			<key>plist</key>
+			<string>Glass3D</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>启用弹窗玻璃</string>
+			<key>key</key>
+			<string>PopupGlassEnabled</string>
+			<key>defaults</key>
+			<string>com.ning.ios2627anims</string>
+			<key>default</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>I27PopupGlassPage</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>弹窗玻璃设置</string>
+			<key>plist</key>
+			<string>PopupGlass</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
 			<string>启用玻璃编辑菜单</string>
 			<key>key</key>
 			<string>GlassEditMenuEnabled</string>

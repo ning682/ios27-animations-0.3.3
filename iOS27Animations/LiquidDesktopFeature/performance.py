@@ -184,6 +184,59 @@ def sources(upstream, profile=False, runtime=None):
         old = f'CheckoutScratchLocked(device, {args}, scratchFormat)'
         assert renderer.count(old) == count
         renderer = renderer.replace(old, f'CheckoutScratchLocked(device, {args}, scratchFormat, fullPod)')
+    # Only metadata, never frame pixels. Do not grow the fixed-capacity
+    # vectors during the scrolling working set warm-up.
+    renderer = replace_once(renderer, '    gActiveCmdCrop->clear();\n}', '''    gActiveCmdCrop->clear();
+    gTexturePool->reserve(kMaxPooledTextures);
+    gActiveCmdScratch->reserve(kMaxActiveCmdEntries);
+    gActiveCmdCrop->reserve(kMaxActiveCmdEntries);
+    gWeightsCache->reserve(16);
+}''')
+    # Completion previously acquired the same lock a second time to scan
+    # three textures after returning the crop. Retire all four together.
+    start = renderer.index('static void CheckinScratchTriple(')
+    end = renderer.index('static bool EncodeBlurPass(', start)
+    renderer = renderer[:start] + renderer[end:]
+    start = renderer.index('        if (cropTex && gTexturePool) {')
+    end = renderer.index('// 1-tap sub-rectangle crop', start)
+    assert renderer[start:end].count('CheckinScratchTriple(') == 1
+    renderer = renderer[:start] + """        if (gTexturePool) I27LD::releaseCompleted(*gTexturePool, t0, t1, t2, cropTex);
+    }
+}
+
+""" + renderer[end:]
+    # Every blur destination comes from an exact width/height match.
+    # Compute the identical float pair once for all four encoders.
+    renderer = replace_once(renderer, '                           int32_t radius) {\n    target.texture = dstTex;',
+        '                           int32_t radius, simd_float2 texelSize) {\n    target.texture = dstTex;')
+    renderer = replace_once(renderer, 'blurParams.texelSize = simd_make_float2(1.0f / (float)dstTex.width, 1.0f / (float)dstTex.height);',
+        'blurParams.texelSize = texelSize;')
+    marker = '    // Preserve all four passes and their ordering; stop on encoder failure.'
+    renderer = replace_once(renderer, marker, marker + '\n    const simd_float2 texelSize = simd_make_float2(1.0f / (float)blurW, 1.0f / (float)blurH);')
+    for key in ('detailRadius', 'coarseRadius'):
+        old = 'uniforms.' + key + ')'
+        assert renderer.count(old) == 2
+        renderer = renderer.replace(old, old[:-1] + ', texelSize)')
+    for role in ('source', 'destination'):
+        obj = role + 'Texture.usage'
+        assert renderer.count(obj) == 2
+        renderer = renderer.replace(obj, role + 'Usage')
+        guard = '    if (' + role + 'Usage != MTLTextureUsageUnknown'
+        renderer = replace_once(renderer, guard, '    const MTLTextureUsage ' + role + 'Usage = ' + obj + ';\n' + guard)
+    # Keep layer references only inside a single synchronous refresh. Never
+    # cache views between frames; UIKit can replace a layer on any callback.
+    folder = replace_once(folder, '    if (binding && binding.material == material && binding.backdrop) {',
+        '    CALayer *boundBackdrop = binding.material == material ? binding.backdrop : nil;\n    if (boundBackdrop) {')
+    start = folder.index('    if (boundBackdrop) {')
+    end = folder.index('    if (!layer) layer = GFNativeBackdrop(material);', start)
+    frag = folder[start:end]
+    assert frag.count('binding.backdropIsMaterialRoot') == 2
+    frag = frag.replace('binding.backdropIsMaterialRoot', 'isRoot').replace('binding.backdrop','boundBackdrop')
+    folder = folder[:start] + frag.replace('    if (boundBackdrop) {', '    if (boundBackdrop) {\n        BOOL isRoot = binding.backdropIsMaterialRoot;') + folder[end:]
+    folder = replace_once(folder, '        GFFolderBinding *existing=GFAssociatedBinding(layer,&GFLayerBindingKey);',
+        '        GFFolderBinding *existing=ownerOfLayer;')
+    dock = replace_once(dock, '    CGFloat w = CGRectGetWidth(background.bounds);\n    CGFloat h = CGRectGetHeight(background.bounds);',
+        '    const CGRect layoutBounds = background.bounds;\n    CGFloat w = CGRectGetWidth(layoutBounds);\n    CGFloat h = CGRectGetHeight(layoutBounds);')
     folder, dock = runtime.frontend(folder, dock, replace_once)
     gf_header, router = runtime.backboard(upstream, router, 'GF', profile, replace_once)
     ng_header, ng_router = runtime.backboard(upstream,

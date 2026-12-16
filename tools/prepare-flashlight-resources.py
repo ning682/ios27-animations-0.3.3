@@ -22,6 +22,9 @@ def prepare_bundle(out_dir: pathlib.Path) -> pathlib.Path:
         shutil.rmtree(bundle)
     bundle.mkdir(parents=True, exist_ok=True)
     count = 0
+    lossless = UPSTREAM.parent / 'Lossless'
+    images = json.loads((lossless/'manifest.json').read_text())
+    before = after = pngs = 0
     for row in manifest['files']:
         if not row['path'].startswith(FW_PREFIX):
             continue
@@ -30,8 +33,21 @@ def prepare_bundle(out_dir: pathlib.Path) -> pathlib.Path:
         assert len(data) == row['bytes'] and hashlib.sha256(data).hexdigest() == row['sha256'], str(src)
         dst = bundle / row['path'][len(FW_PREFIX):]
         dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.suffix == '.png':
+            # Frozen optipng -nx -o2 outputs. Original inputs are never overwritten.
+            candidate = (lossless / (row['sha256'] + '.png')).read_bytes()
+            digest, _, mode, w, h = images[row['sha256']]
+            assert hashlib.sha256(candidate).hexdigest() == digest
+            assert candidate[:33] == data[:33] and len(candidate) <= len(data)
+            assert struct.unpack_from('>II', candidate, 16) == (w, h)
+            before += len(data)
+            after += len(candidate)
+            pngs += 1
+            data = candidate
         dst.write_bytes(data)
         count += 1
+    assert pngs == 17 and len(images) == 16
+    print('Lossless PNG bytes:', before, '->', after)
     assert count == 26, f'Expected 26 firmware files, got {count}'
     version = next(
         line.split(': ', 1)[1]
@@ -76,6 +92,7 @@ def compile_media_slice(slice_arch: str, sdk: str, work: pathlib.Path) -> pathli
         ],
         check=True,
     )
+    subprocess.run(['xcrun','strip','-x',str(dst)], check=True)
     subprocess.run(['codesign', '--force', '--sign', '-', '--timestamp=none', str(dst)], check=True)
     subprocess.run(['codesign', '--verify', '--strict', '--all-architectures', str(dst)], check=True)
     undefined = subprocess.check_output(['nm', '-u', str(dst)], text=True)

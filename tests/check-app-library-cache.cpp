@@ -11,6 +11,19 @@ struct Slot {
 };
 
 int main() {
+    struct Item { int texture; bool inUse; };
+    for (int shift=0; shift<48; ++shift) for (int mask=0; mask<16; ++mask) {
+        std::vector<Item> pool;
+        for (int i=0;i<48;++i) pool.push_back({1+(i+shift)%48, (i%3)!=0});
+        auto before=pool;
+        const int a=(mask&1)?1:0, b=(mask&2)?10:0, c=(mask&4)?35:0, crop=(mask&8)?48:0;
+        I27LD::releaseCompleted(pool,a,b,c,crop);
+        for (int i=0;i<48;++i) {
+            const auto k=before[i].texture;
+            assert(pool[i].inUse==(before[i].inUse && k!=a && k!=b && k!=c && k!=crop));
+        }
+    }
+    std::puts("PASS: 768 completion cases; 36864 ownership checks");
     // Model clipped cards with varying sizes interleaved with a recurring set
     // of complete cards. No rendering, frame-rate or power claim is implied.
     std::vector<Slot> lru, guarded;

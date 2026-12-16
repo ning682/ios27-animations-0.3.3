@@ -153,6 +153,14 @@ static NGKeyboardEdgeImages *NGMakeEdgeImages(CGSize size,CGFloat radius,CGFloat
 // never installs old images over new geometry. All layer writes are main-thread.
 static void NGRequestEdges(UIView *host,NGKeyboardEdgeState *state,
     CGSize size,CGFloat radius,CGFloat scale,BOOL dark,CGFloat brightness,CGFloat thickness,CGFloat shape) {
+    // Reuse the matching immutable request. Do not bypass a changed generation,
+    // in-flight completion, or failure recovery even when sizes change A->B->A.
+    NSArray *prior=state.key;
+    if(prior && prior==state.appliedKey && prior.count==8 &&
+       [prior[0] doubleValue]==size.width && [prior[1] doubleValue]==size.height &&
+       [prior[2] doubleValue]==radius && [prior[3] doubleValue]==scale &&
+       [prior[4] boolValue]==dark && [prior[5] doubleValue]==brightness &&
+       [prior[6] doubleValue]==thickness && [prior[7] doubleValue]==shape)return;
     NSArray *key=@[@(size.width),@(size.height),@(radius),@(scale),@(dark),@(brightness),@(thickness),@(shape)];
     if(![state.key isEqual:key]){
         state.key=key;state.generation++;state.failures=0;state.retryAfter=0;

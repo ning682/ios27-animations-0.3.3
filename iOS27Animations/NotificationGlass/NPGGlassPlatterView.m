@@ -164,15 +164,17 @@ static UIImage *NPGCreateFixedRegularImage(BOOL dark, CGFloat intensity) {
 }
 
 static UIImage *NPGFixedRegularImage(BOOL dark, CGFloat intensity) {
-    static NSCache<NSString *, UIImage *> *cache;
+    static NSCache<NSNumber *, UIImage *> *cache;
     static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{ cache = [NSCache new]; cache.countLimit = 32; });
+    dispatch_once(&onceToken, ^{
+        cache = [NSCache new]; cache.countLimit = 8; cache.totalCostLimit = 2 * 1024 * 1024;
+    });
     NSInteger level = (NSInteger)lrint(fmin(fmax(intensity, 0.0), 1.0) * 20.0);
-    NSString *key = [NSString stringWithFormat:@"%@-%ld", dark ? @"dark" : @"light", (long)level];
+    NSNumber *key = @(level + (dark ? 21 : 0));
     UIImage *image = [cache objectForKey:key];
     if (image == nil) {
         image = NPGCreateFixedRegularImage(dark, (CGFloat)level / 20.0);
-        if (image) [cache setObject:image forKey:key];
+        if (image) [cache setObject:image forKey:key cost:CGImageGetBytesPerRow(image.CGImage) * CGImageGetHeight(image.CGImage)];
     }
     return image;
 }

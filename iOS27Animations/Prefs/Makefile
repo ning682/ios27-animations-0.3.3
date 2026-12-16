@@ -3,6 +3,7 @@ ARCHS = arm64e
 include $(THEOS)/makefiles/common.mk
 BUNDLE_NAME = iOS2627AnimsPrefs
 iOS2627AnimsPrefs_FILES = CG27RootListController.m KeyboardGlassController.m KeyboardShell17Controller.m ../KeyboardShell17/Prefs/KS17RootListController.m
+iOS2627AnimsPrefs_FILES += Glass3DPage.m PopupGlassPage.m ../GlassExtras/PopupRuntime.m
 iOS2627AnimsPrefs_INSTALL_PATH = /Library/PreferenceBundles
 iOS2627AnimsPrefs_FRAMEWORKS = UIKit Foundation CoreFoundation CoreGraphics
 iOS2627AnimsPrefs_PRIVATE_FRAMEWORKS = Preferences

@@ -47,7 +47,7 @@ for page in ('Root', 'AppAnimations', 'NotificationCenter', 'BannerAnimation', '
                 expected_domain = 'com.ning.keyboardglass' if row['key']=='KeyboardGlassEnabled' else NEW
                 expected_notification = 'com.ning.keyboardglass/ReloadPrefs' if row['key']=='KeyboardGlassEnabled' else NEW + '/changed'
             assert row['defaults'] == expected_domain
-            if row['key'] in ('LiquidDesktopEnabled', 'GlassEditMenuEnabled'):
+            if row['key'] in ('LiquidDesktopEnabled', 'GlassEditMenuEnabled', 'Glass3DEnabled', 'PopupGlassEnabled'):
                 assert 'PostNotification' not in row, 'Controller-only notification must not be duplicated'
             else:
                 assert row['PostNotification'] == expected_notification

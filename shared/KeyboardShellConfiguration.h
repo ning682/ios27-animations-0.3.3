@@ -223,5 +223,7 @@ static inline BOOL CG27KSPublishSavedPreference(NSError **error) {
     BOOL enabled = NO;
     if (value && !CG27KSDecodeBoolean(value, &enabled))
         return CG27KSFail(error, 6, @"invalid-saved-keyboardshell-value");
+    BOOL published = NO;
+    if (CG27KSReadSnapshot(&published) && published == enabled) return YES;
     return CG27KSPublishValue(enabled, error);
 }
