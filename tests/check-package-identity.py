@@ -24,6 +24,8 @@ assert 'com.keyboardshell17.theme' in control['Conflicts'].split(', ')
 assert 'com.keyboardshell17.theme' in control['Replaces'].split(', ')
 assert 'com.ning.liquidflashlight27' in control['Conflicts'].split(', ')
 assert 'com.ning.liquidflashlight27' in control['Replaces'].split(', ')
+assert 'com.ning.glasssystemui' in control['Conflicts'].split(', ')
+assert 'com.ning.glasssystemui' in control['Replaces'].split(', ')
 assert 'firmware (>= 16.0)' in control['Depends']
 assert {'com.banshengnianhua.theseusmenu','com.ning.theseusmenu'} <= set(control['Conflicts'].split(', '))
 assert control['Version']==expected_ver
@@ -47,7 +49,7 @@ for page in ('Root', 'AppAnimations', 'NotificationCenter', 'BannerAnimation', '
                 expected_domain = 'com.ning.keyboardglass' if row['key']=='KeyboardGlassEnabled' else NEW
                 expected_notification = 'com.ning.keyboardglass/ReloadPrefs' if row['key']=='KeyboardGlassEnabled' else NEW + '/changed'
             assert row['defaults'] == expected_domain
-            if row['key'] in ('LiquidDesktopEnabled', 'GlassEditMenuEnabled', 'Glass3DEnabled', 'PopupGlassEnabled'):
+            if row['key'] in ('LiquidDesktopEnabled', 'GlassEditMenuEnabled', 'Glass3DEnabled', 'PopupGlassEnabled', 'SystemGlassEnabled'):
                 assert 'PostNotification' not in row, 'Controller-only notification must not be duplicated'
             else:
                 assert row['PostNotification'] == expected_notification
@@ -66,6 +68,7 @@ assert all(f'usr/share/doc/{NEW}/' in step for step in workflow.splitlines() if 
 assert workflow.count(f'usr/share/doc/{NEW}/Theseus') == 4
 assert workflow.count(f'usr/share/doc/{NEW}/KeyboardShell17') == 3
 assert workflow.count(f'usr/share/doc/{NEW}/LiquidFlashlight27') == 4
+assert workflow.count(f'usr/share/doc/{NEW}/GlassSystemUI') == 3
 assert 'python3 tests/check-package-identity.py' in workflow
 assert not re.search(r'^\s+(push|pull_request|schedule):', workflow, re.M)
 rootless = (ROOT / '.github/workflows/build-arm64-rootless.yml').read_text()

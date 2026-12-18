@@ -53,6 +53,10 @@ flashlight_toggle = {'cell':'PSSwitchCell','label':'启用27手电筒','key':'Fl
 # The controller publishes changes to the glass edit menu preference.
 glass_edit_menu_toggle = {'cell':'PSSwitchCell','label':'启用玻璃编辑菜单','key':'GlassEditMenuEnabled',
                           'defaults':'com.ning.ios2627anims','default':False}
+system_glass_toggle = {'cell':'PSSwitchCell','label':'启用系统全局玻璃','key':'SystemGlassEnabled',
+                       'defaults':'com.ning.ios2627anims','default':False}
+system_glass_link = {'cell':'PSLinkCell','detail':'I27SystemGlassPage','isController':True,
+                     'label':'系统全局玻璃设置','plist':'SystemGlass'}
 notification_glass_toggle = {'cell':'PSSwitchCell','label':'启用通知卡片玻璃','key':'NotificationGlassEnabled',
                              'defaults':'com.ning.notificationplatterglass','default':False,
                              'PostNotification':'com.ning.notificationplatterglass.preferences-changed'}
@@ -64,14 +68,14 @@ main['items'] = [
     {'cell':'PSGroupCell'}, enabled, app,
     {'cell':'PSGroupCell'}, liquid, desktop_toggle,
     tabbar_toggle, tabbar_search_toggle, tabbar_adaptive_toggle, tabbar_hidden_link,
-    {'cell':'PSGroupCell'}, banner_toggle, banner_link, notification_glass_toggle, notification_glass_link,
-    {'cell':'PSGroupCell'}, kg_toggle, keyboard, ks17_toggle, ks17_link,
     {'cell':'PSGroupCell'}, flashlight_toggle,
     {'cell': 'PSSwitchCell', 'label': '启用3D玻璃', 'key': 'Glass3DEnabled', 'defaults': 'com.ning.ios2627anims', 'default': False},
     {'cell': 'PSLinkCell', 'detail': 'I27Glass3DPage', 'isController': True, 'label': '3D玻璃设置', 'plist': 'Glass3D'},
     {'cell': 'PSSwitchCell', 'label': '启用弹窗玻璃', 'key': 'PopupGlassEnabled', 'defaults': 'com.ning.ios2627anims', 'default': False},
     {'cell': 'PSLinkCell', 'detail': 'I27PopupGlassPage', 'isController': True, 'label': '弹窗玻璃设置', 'plist': 'PopupGlass'},
-    glass_edit_menu_toggle,
+    glass_edit_menu_toggle, system_glass_toggle, system_glass_link,
+    {'cell':'PSGroupCell'}, banner_toggle, banner_link, notification_glass_toggle, notification_glass_link,
+    {'cell':'PSGroupCell'}, kg_toggle, keyboard, ks17_toggle, ks17_link,
     {'cell':'PSGroupCell'},
     next(x for x in rows if x.get('action') == 'resetSettings'),
     next(x for x in rows if x.get('action') == 'respring'),

@@ -1,4 +1,4 @@
-name: iOS 27 Animations 0.3.60 rootless arm64
+name: iOS 27 Animations 0.3.61 rootless arm64
 on:
   workflow_dispatch:
     inputs:
@@ -32,7 +32,7 @@ jobs:
         env:
           PACKAGE_SCHEME: rootless
           PACKAGE_ARCH: iphoneos-arm64
-          PACKAGE_VERSION: 0.3.60
+          PACKAGE_VERSION: 0.3.61
         run: |
           cd "$RUNNER_TEMP/ios27-rootless"
           python3 tests/check-liquid-desktop-runtime.py
@@ -43,7 +43,9 @@ jobs:
           python3 tests/check-settings-pages.py
           python3 tests/check-glass-edit-menu.py
           python3 tests/check-glass-extras.py
+          python3 tests/check-system-glass.py
           xcrun swiftc -frontend -parse iOS27Animations/GlassEditMenu/Runtime/*.swift
+          xcrun swiftc -frontend -parse iOS27Animations/SystemGlass/*.swift
           python3 tests/check-reborn-integration.py
           cc -std=c11 -Wall -Wextra -Werror tests/reborn-corner-reset.c -lm -o "$RUNNER_TEMP/reborn-corner-reset"
           "$RUNNER_TEMP/reborn-corner-reset"
@@ -140,7 +142,8 @@ jobs:
             "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/Theseus" \
             "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/GlassEditMenu" \
             "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/KeyboardShell17" \
-            "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/LiquidFlashlight27"
+            "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/LiquidFlashlight27" \
+            "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/GlassSystemUI"
           cp -R "$RUNNER_TEMP/switch-resources/TheseusSwitchResources.bundle" "$RESOURCE_ROOT/"
           cp -R "$RUNNER_TEMP/tabbar-resources/TabBarResources.bundle" "$RESOURCE_ROOT/"
           cp -R "$RUNNER_TEMP/flashlight-resources/LiquidFlashlight27.bundle" "$RESOURCE_ROOT/"
@@ -152,6 +155,8 @@ jobs:
           cp iOS27Animations/SwitchFeature/Vendor/manifest.json "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/Theseus/vendor-manifest.json"
           cp iOS27Animations/KeyboardShell17/THIRD_PARTY/GlassPlatter/LICENSE "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/KeyboardShell17/LICENSE"
           cp iOS27Animations/KeyboardShell17/THIRD_PARTY/GlassPlatter/NOTICE "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/KeyboardShell17/NOTICE"
+          cp iOS27Animations/SystemGlass/Vendor/GlassPlatter/LICENSE "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/GlassSystemUI/LICENSE"
+          cp iOS27Animations/SystemGlass/Vendor/GlassPlatter/NOTICE "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/GlassSystemUI/NOTICE"
           cp iOS27Animations/FlashlightFeature/Upstream/README.md "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/LiquidFlashlight27/README.md"
           cp iOS27Animations/FlashlightFeature/Upstream/NOTICE.md "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/LiquidFlashlight27/NOTICE.md"
           cp iOS27Animations/FlashlightFeature/Upstream/firmware-manifest.json "$STAGE_ROOT/usr/share/doc/com.ning.ios2627anims/LiquidFlashlight27/firmware-manifest.json"
@@ -162,7 +167,7 @@ jobs:
           strip -x "$PREFS_BIN"
           codesign --force --deep --sign - "$STAGE"
           codesign --force --sign - "$DYLIB"
-          make -C iOS27Animations before-package internal-package after-package PACKAGE_VERSION='0.3.60' TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
+          make -C iOS27Animations before-package internal-package after-package PACKAGE_VERSION='0.3.61' TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
       - name: Verify rootless arm64 package and signatures
         env:
           PACKAGE_ARCH: arm64
@@ -180,7 +185,7 @@ jobs:
       - name: Upload arm64 package and verification
         uses: actions/upload-artifact@v4
         with:
-          name: iOS27Animations-0.3.60-universal-rootless${{ inputs.profile_app_library && '-profile' || '' }}
+          name: iOS27Animations-0.3.61-universal-rootless${{ inputs.profile_app_library && '-profile' || '' }}
           path: |
             ${{ runner.temp }}/ios27-rootless/iOS27Animations/packages/*.deb
             ${{ runner.temp }}/ios27-rootless/iOS27Animations/packages/*.json

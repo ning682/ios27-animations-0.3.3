@@ -17,12 +17,12 @@ for row in main_all:
 assert [[r.get('key') or r.get('plist') or r.get('action') for r in card] for card in cards]==[
     ['Enabled','AppAnimations'],
     ['LiquidSwitchEnabled','LiquidDesktopEnabled','TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled','TabBarHiddenTabs'],
+    ['Flashlight27Enabled','Glass3DEnabled','Glass3D','PopupGlassEnabled','PopupGlass','GlassEditMenuEnabled','SystemGlassEnabled','SystemGlass'],
     ['BannerAnimationEnabled','BannerAnimation','NotificationGlassEnabled','NotificationGlass'],
     ['KeyboardGlassEnabled','KeyboardGlass','KeyboardShellEnabled','KeyboardShell17'],
-    ['Flashlight27Enabled','Glass3DEnabled','Glass3D','PopupGlassEnabled','PopupGlass','GlassEditMenuEnabled'],
     ['resetSettings','respring']
 ], 'root settings card membership or order changed'
-animations, liquid, notifications, keyboard, flashlight, actions=cards
+animations, liquid, flashlight, notifications, keyboard, actions=cards
 assert animations[0]['label']=='启用27动画'
 assert liquid[0]['label']=='启用液态开关'
 assert liquid[1:]==[
@@ -51,19 +51,24 @@ assert flashlight==[
     {'cell': 'PSSwitchCell', 'label': '启用弹窗玻璃', 'key': 'PopupGlassEnabled', 'defaults': 'com.ning.ios2627anims', 'default': False},
     {'cell': 'PSLinkCell', 'detail': 'I27PopupGlassPage', 'isController': True, 'label': '弹窗玻璃设置', 'plist': 'PopupGlass'},
     {'cell':'PSSwitchCell','label':'启用玻璃编辑菜单','key':'GlassEditMenuEnabled','defaults':'com.ning.ios2627anims','default':False},
+    {'cell':'PSSwitchCell','label':'启用系统全局玻璃','key':'SystemGlassEnabled','defaults':'com.ning.ios2627anims','default':False},
+    {'cell':'PSLinkCell','detail':'I27SystemGlassPage','isController':True,'label':'系统全局玻璃设置','plist':'SystemGlass'},
 ]
 assert actions==[{'action':'resetSettings','cell':'PSButtonCell','label':'Reset settings'}, {'action':'respring','cell':'PSButtonCell','label':'Respring'}]
 links=[x for x in main_all if x.get('cell')=='PSLinkCell']
 assert [(x['label'],x['plist']) for x in links]==[
-    ('ios27动画','AppAnimations'),('隐藏底栏冗余按钮','TabBarHiddenTabs'),('通知横幅动画','BannerAnimation'),
-    ('通知卡片玻璃','NotificationGlass'),('Keyboard edge glow','KeyboardGlass'),('KeyboardShell17','KeyboardShell17'),
-    ('3D玻璃设置','Glass3D'),('弹窗玻璃设置','PopupGlass'),
+    ('ios27动画','AppAnimations'),('隐藏底栏冗余按钮','TabBarHiddenTabs'),
+    ('3D玻璃设置','Glass3D'),('弹窗玻璃设置','PopupGlass'),('系统全局玻璃设置','SystemGlass'),
+    ('通知横幅动画','BannerAnimation'),('通知卡片玻璃','NotificationGlass'),
+    ('Keyboard edge glow','KeyboardGlass'),('KeyboardShell17','KeyboardShell17'),
 ]
 root_pairs=re.findall(r'^"([^"\n]+)"\s*=\s*"([^"\n]*)";', (res/'zh-Hans.lproj'/'Root.strings').read_text(),re.M)
 root_trans=dict(root_pairs)
 assert len(root_trans)==len(root_pairs), 'duplicate root translation'
 assert root_trans['启用27手电筒']=='启用27手电筒'
 assert root_trans['启用玻璃编辑菜单']=='启用玻璃编辑菜单'
+assert root_trans['启用系统全局玻璃']=='启用系统全局玻璃'
+assert root_trans['系统全局玻璃设置']=='系统全局玻璃设置'
 assert '启用27样式手电筒' not in root_trans
 assert [x['key'] for x in pages['BannerAnimation']['items'] if 'key' in x]==['BannerElasticity','BannerTransitionScale','BannerDwellScale']
 app_rows=pages['AppAnimations']['items']
@@ -116,7 +121,7 @@ assert not (root/'iOS27Animations/Prefs/Resources/KeyboardGlassEntry.plist').exi
 assert not list((root/'iOS27Animations/Prefs').glob('KeyboardGlass*.dylib'))
 
 expected={'AppAnimations':['AppAnimations','NativeWallpaperZoom','IconFlyIn','ClearSheet']}
-controls={x['key']:x for name,page in pages.items() if name not in ('KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass','TabBarHiddenTabs') for x in page['items'] if 'key' in x and x['key'] not in ('KeyboardGlassEnabled','KeyboardShellEnabled','BannerAnimationEnabled','NotificationGlassEnabled','TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled','Flashlight27Enabled','GlassEditMenuEnabled','Glass3DEnabled','PopupGlassEnabled','LiquidDesktopEnabled')}
+controls={x['key']:x for name,page in pages.items() if name not in ('KeyboardGlass','KeyboardShell17','BannerAnimation','NotificationGlass','TabBarHiddenTabs') for x in page['items'] if 'key' in x and x['key'] not in ('KeyboardGlassEnabled','KeyboardShellEnabled','BannerAnimationEnabled','NotificationGlassEnabled','TabBarEnabled','TabBarStandaloneSearchEnabled','TabBarAdaptiveWidthEnabled','Flashlight27Enabled','GlassEditMenuEnabled','SystemGlassEnabled','Glass3DEnabled','PopupGlassEnabled','LiquidDesktopEnabled')}
 legacy_controls={key:dict(value) for key,value in fixture['controls'].items()}
 for value in legacy_controls.values():
     value['defaults']='com.ning.ios2627anims'

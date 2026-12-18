@@ -47,25 +47,27 @@ def verify_menu_payload(base, rows, main):
         ['Enabled', 'AppAnimations'],
         ['LiquidSwitchEnabled', 'LiquidDesktopEnabled', 'TabBarEnabled', 'TabBarStandaloneSearchEnabled',
          'TabBarAdaptiveWidthEnabled', 'TabBarHiddenTabs'],
+        ['Flashlight27Enabled','Glass3DEnabled','Glass3D','PopupGlassEnabled','PopupGlass','GlassEditMenuEnabled','SystemGlassEnabled','SystemGlass'],
         ['BannerAnimationEnabled', 'BannerAnimation', 'NotificationGlassEnabled', 'NotificationGlass'],
         ['KeyboardGlassEnabled', 'KeyboardGlass', 'KeyboardShellEnabled', 'KeyboardShell17'],
-        ['Flashlight27Enabled','Glass3DEnabled','Glass3D','PopupGlassEnabled','PopupGlass','GlassEditMenuEnabled'],
         ['resetSettings', 'respring'],
     ], groups
     by_key = {row['key']:row for row in rows if 'key' in row}
     assert by_key['GlassEditMenuEnabled'] == {'cell':'PSSwitchCell','label':'启用玻璃编辑菜单',
         'key':'GlassEditMenuEnabled','defaults':'com.ning.ios2627anims','default':False}
+    assert by_key['SystemGlassEnabled'] == {'cell':'PSSwitchCell','label':'启用系统全局玻璃',
+        'key':'SystemGlassEnabled','defaults':'com.ning.ios2627anims','default':False}
     assert by_key['Flashlight27Enabled']['label'] == '启用27手电筒'
     assert by_key['Flashlight27Enabled']['default'] is False
     names = objc_class_names(main.read_bytes())
-    expected_classes = {b'I27EMMenuBridge', b'I27EMMenuGlassPlatterView', b'L3MenuState', b'LiquidAlertGlassView', b'LAActionState'}
+    expected_classes = {b'I27EMMenuBridge', b'I27EMMenuGlassPlatterView', b'L3MenuState', b'LiquidAlertGlassView', b'LAActionState', b'I27GSGlassPlatterView', b'GSSafariBarHost', b'GSSafariCapsuleState'}
     bundle = base/'Library/PreferenceBundles/iOS2627AnimsPrefs.bundle'
-    for page in ('Glass3D','PopupGlass'):
+    for page in ('Glass3D','PopupGlass','SystemGlass'):
         installed = plistlib.loads((bundle/(page+'.plist')).read_bytes())
         assert installed == plistlib.loads((ROOT/'iOS27Animations/Prefs/Resources'/(page+'.plist')).read_bytes())
         assert (bundle/'zh-Hans.lproj'/(page+'.strings')).is_file()
     assert expected_classes <= names, ('missing menu runtime classes in main dylib', expected_classes - names)
-    assert not any('theseusmenu' in p.name.lower() or 'glasseditmenu' in p.name.lower()
+    assert not any('theseusmenu' in p.name.lower() or 'glasseditmenu' in p.name.lower() or 'glasssystemui' in p.name.lower()
                    for p in main.parent.glob('*.dylib'))
     profile = base/'Library/libSandy/GlassEditMenu_ReadConfig.plist'
     prefix = '' if base.as_posix().endswith('/var/jb') else '/rootfs'

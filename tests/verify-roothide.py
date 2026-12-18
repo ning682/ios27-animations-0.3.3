@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert item.stat().st_mode & 0o777 == 0o644
     assert plistlib.loads((d/'Library/PreferenceBundles/iOS2627AnimsPrefs.bundle/KeyboardGlass.plist').read_bytes())['items']
     assert (d/f'Library/PreferenceBundles/iOS2627AnimsPrefs.bundle/zh-Hans.lproj/KeyboardGlass.strings').is_file()
-    for profile_name in ('iOS27Animations_SwitchReadConfig.plist','KeyboardGlass_ReadConfig.plist','TabBar_ReadConfig.plist','iOS27Animations_KeyboardShellReadConfig.plist','KeyboardShell17_ReadConfig.plist','GlassEditMenu_ReadConfig.plist'):
+    for profile_name in ('iOS27Animations_SwitchReadConfig.plist','KeyboardGlass_ReadConfig.plist','TabBar_ReadConfig.plist','iOS27Animations_KeyboardShellReadConfig.plist','KeyboardShell17_ReadConfig.plist','GlassEditMenu_ReadConfig.plist','SystemGlass_ReadConfig.plist'):
         member=members.get('Library/libSandy/'+profile_name)
         assert member is not None,profile_name
         assert member.uid==member.gid==0 and member.mode==0o644,(member.name,member.uid,member.gid,member.mode)
@@ -73,8 +73,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert plistlib.loads((d/'Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.plist').read_bytes())=={'Filter':{'Executables':['mediaserverd','cameracaptured']}}
     media_deps=run('xcrun','otool','-L',str(media_lib)) if sys.platform=='darwin' else ''
     assert '/Frameworks/' not in media_deps, media_deps
+    sg_read=d/'Library/libSandy/SystemGlass_ReadConfig.plist'
+    assert plistlib.loads(sg_read.read_bytes())=={'AllowedProcesses':['*'],'Extensions':[{'type':'file','extension_class':'com.apple.app-sandbox.read','path':'/rootfs/var/mobile/Library/Accessibility/iOS27Animations-systemglass.plist'}]}
+    assert 'com.ning.glasssystemui' in fields['Conflicts'].split(', ')
+    assert 'com.ning.glasssystemui' in fields['Replaces'].split(', ')
     lf_bundle=d/'Library/Application Support/iOS27Animations/LiquidFlashlight27.bundle'
     assert (lf_bundle/'Flashlight-Dynamic.ca/main.caml').is_file()
+    import re
+    lf_inc=(root/'iOS27Animations/FlashlightFeature/Generated/frontend/LF27ResourceManifest.inc').read_text()
+    lf_manifest=dict(re.findall(r'@"([^"]+)": @"([a-f0-9]{64})"', lf_inc))
+    assert len(lf_manifest)==26
+    for rel_path, expected_sha in lf_manifest.items():
+        actual_file=lf_bundle/rel_path
+        assert actual_file.is_file(), f'missing flashlight bundle resource: {rel_path}'
+        assert hashlib.sha256(actual_file.read_bytes()).hexdigest()==expected_sha, f'flashlight deb resource SHA256 mismatch vs LF27ResourceManifest.inc: {rel_path}'
     resource=d/'Library/Application Support/iOS27Animations/TheseusSwitchResources.bundle'
     assert (resource/'default.metallib').stat().st_size>1000
     assert plistlib.loads((resource/'Info.plist').read_bytes())['CFBundleVersion']=='0.3'
@@ -116,6 +128,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (d/'usr/share/doc/com.ning.ios2627anims/KeyboardShell17'/name).is_file()
     for name in ('README.md','NOTICE.md','firmware-manifest.json'):
         assert (d/'usr/share/doc/com.ning.ios2627anims/LiquidFlashlight27'/name).is_file()
+    for name in ('LICENSE','NOTICE'):
+        assert (d/'usr/share/doc/com.ning.ios2627anims/GlassSystemUI'/name).is_file()
     entry=plistlib.loads((d/'Library/PreferenceLoader/Preferences/iOS2627AnimsPrefs.plist').read_bytes())['entry']
     assert entry['icon']=='icon.png' and entry['isController'] is True
     icon_manifest=json.loads((root/'tests/fixtures/settings-icon.json').read_text())

@@ -9,6 +9,7 @@
 #import "../LiquidDesktopFeature/DesktopPreferences.h"
 #import "../../shared/GlassEditMenuConfiguration.h"
 #import "../../shared/GlassExtrasConfiguration.h"
+#import "../../shared/SystemGlassConfiguration.h"
 #include <spawn.h>
 #include <unistd.h>
 
@@ -97,6 +98,24 @@ static void CG27ApplySliderTint(UIView *view) {
         CFPreferencesSetAppValue((__bridge CFStringRef)key, flag ? kCFBooleanTrue : kCFBooleanFalse, I27EXTRAS_DOMAIN);
         CFPreferencesAppSynchronize(I27EXTRAS_DOMAIN);
         if (menu) I27Publish3D(NO); else I27PublishPopup(NO);
+        return;
+    }
+    if (([key isEqualToString:I27GSEnabledKey] ||
+         [key isEqualToString:I27GSSearchKey] ||
+         [key isEqualToString:I27GSFloatingKey] ||
+         [key isEqualToString:I27GSLibraryKey] ||
+         [key isEqualToString:I27GSSpotlightKey] ||
+         [key isEqualToString:I27GSNavigationKey] ||
+         [key isEqualToString:I27GSDiagnosticsKey] ||
+         [key isEqualToString:I27GSExcludeKey]) &&
+        [[specifier propertyForKey:@"defaults"] isEqualToString:I27GSDomain]) {
+        [super setPreferenceValue:value specifier:specifier];
+        CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value,
+                                 (__bridge CFStringRef)I27GSDomain);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)I27GSDomain);
+        NSError *sgError = nil;
+        if (!I27GSPublishSavedPreference(&sgError))
+            NSLog(@"[iOS27SystemGlass] Settings publish failed: %@:%ld", sgError.domain, (long)sgError.code);
         return;
     }
     if ([key hasPrefix:@"TabBarHide"] &&
@@ -229,6 +248,13 @@ static void CG27ApplySliderTint(UIView *view) {
     NSError *ksError = nil;
     if (!CG27KSPublishSavedPreference(&ksError))
         NSLog(@"[iOS27KeyboardShell] Settings refresh publish failed: %@:%ld", ksError.domain, (long)ksError.code);
+    NSError *sgError = nil;
+    if (!I27GSPublishSavedPreference(&sgError))
+        NSLog(@"[iOS27SystemGlass] Settings refresh publish failed: %@:%ld", sgError.domain, (long)sgError.code);
+    if (!page.length || [page isEqualToString:@"Root"]) {
+        I27Publish3D(NO);
+        I27PublishPopup(NO);
+    }
     self.navigationController.navigationBar.tintColor = CG27Tint();
 }
 
@@ -293,6 +319,9 @@ static void CG27ApplySliderTint(UIView *view) {
     (void)I27EMPublish(NO);
     I27Publish3D(YES);
     I27PublishPopup(YES);
+    NSError *sgError = nil;
+    if (!I27GSPublishSavedPreference(&sgError))
+        NSLog(@"[iOS27SystemGlass] Reset publish failed: %@:%ld", sgError.domain, (long)sgError.code);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         I27LD_CHANGED, NULL, NULL, YES);
     NSError *tabBarError = nil;

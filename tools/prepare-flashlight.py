@@ -161,6 +161,33 @@ extern "C" void LF27InstallIntegration(NSBundle *resourceBundle) {
     return replace_once(text, old, new, 'LF27Integration.mm')
 
 
+def stage_resource_manifest(text: str) -> str:
+    lossless_dir = FEATURE / 'Lossless'
+    lossless = json.loads((lossless_dir / 'manifest.json').read_text(encoding='utf-8'))
+    fw_manifest = json.loads((UPSTREAM / 'firmware-manifest.json').read_text(encoding='utf-8'))
+    fw_prefix = '24C5058a__iPhone16,2/System/Library/PrivateFrameworks/SpringBoard.framework/'
+    entries = {}
+    for row in fw_manifest['files']:
+        if not row['path'].startswith(fw_prefix):
+            continue
+        rel = row['path'][len(fw_prefix):]
+        digest = row['sha256']
+        if rel.endswith('.png'):
+            comp_digest = lossless[digest][0]
+            comp_path = lossless_dir / f'{digest}.png'
+            assert sha(comp_path.read_bytes()) == comp_digest, rel
+            digest = comp_digest
+        entries[rel] = digest
+    assert len(entries) == 26
+    lines = ['// Generated from original 24C5058a / iPhone16,2 with verified lossless PNG digests; do not substitute sample resources.', '@{']
+    for k, v in sorted(entries.items()):
+        lines.append(f'    @"{k}": @"{v}",')
+    lines.append('}')
+    staged = '\n'.join(lines) + '\n'
+    assert len(text) > 0
+    return staged
+
+
 def build_outputs() -> dict:
     verify_upstream()
     outputs = {}
@@ -170,6 +197,8 @@ def build_outputs() -> dict:
             outputs[rel] = stage_integration_h(p.read_text(encoding='utf-8')).encode('utf-8')
         elif rel == 'integration/LF27Integration.mm':
             outputs[rel] = stage_integration_mm(p.read_text(encoding='utf-8')).encode('utf-8')
+        elif rel == 'frontend/LF27ResourceManifest.inc':
+            outputs[rel] = stage_resource_manifest(p.read_text(encoding='utf-8')).encode('utf-8')
         else:
             outputs[rel] = p.read_bytes()
     return outputs
