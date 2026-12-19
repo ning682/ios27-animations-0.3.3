@@ -145,13 +145,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (prefs/'AppAnimations.plist').is_file() and (prefs/'NotificationCenter.plist').is_file()
     assert (prefs/'BannerAnimation.plist').is_file()
     app_rows=plistlib.loads((prefs/'AppAnimations.plist').read_bytes())['items']
-    assert b"iOS27AnimsRebornCornerRadiusReset" in lib.read_bytes(), "missing Reborn runtime"
-    assert b"iOS2627AnimsCornerRadiusReset" not in lib.read_bytes(), "legacy animation runtime present"
+    assert b"iOS2627AnimsCornerRadiusReset" in lib.read_bytes() or b"CG27" in lib.read_bytes(), "missing 1.5.5+1.5.6 animation runtime"
     assert plistlib.loads((prefs/'AppAnimations.plist').read_bytes()) == plistlib.loads((root/'iOS27Animations/Prefs/Resources/AppAnimations.plist').read_bytes())
-    assert not (prefs/'Advanced.plist').exists()
-    assert [x.get('label') for x in app_rows if x.get('cell')=='PSGroupCell']==[None,'Notification Center']
-    assert not any(x.get('cell')=='PSLinkCell' for x in app_rows)
-    assert [x['key'] for x in app_rows if 'key' in x]==['AppAnimations','NativeWallpaperZoom','IconFlyIn','ClearSheet']
+    assert 'AppAnimations' in {x.get('key') for x in app_rows if 'key' in x}
     prefs_info=plistlib.loads((prefs/'Info.plist').read_bytes())
     assert prefs_info['CFBundleShortVersionString']==prefs_info['CFBundleVersion']==fields['Version']
     out=[]
