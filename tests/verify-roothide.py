@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert fields['Author']=='Ning',fields
     assert fields['Maintainer']=='Ning',fields
     assert fields['Package']=='com.ning.ios2627anims',fields
-    assert fields['Name']=='iOS 27 动画' and 'Icon' not in fields,fields
+    assert fields['Name']=='iOS27features' and 'Icon' not in fields,fields
     assert p.name==f"{fields['Package']}_{fields['Version']}_{fields['Architecture']}.deb",p.name
     assert 'com.bazik1337.ios2627anims' in fields['Conflicts'].split(', '),fields
     assert 'com.bazik1337.ios2627anims' in fields['Replaces'].split(', '),fields
