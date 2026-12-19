@@ -1,6 +1,6 @@
 Package: com.ning.ios2627anims
-Name: iOS 27 动画
-Version: 0.3.62
+Name: iOS27features
+Version: 1.0
 Architecture: iphoneos-arm64e
 Description: 应用开关动画与通知中心图标飞入，集成液态桌面、系统全局玻璃、玻璃编辑菜单、3D 玻璃与弹窗玻璃。
 Maintainer: Ning

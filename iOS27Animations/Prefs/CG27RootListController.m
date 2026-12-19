@@ -286,14 +286,24 @@ static void CG27ApplySliderTint(UIView *view) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 104)];
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 128)];
     UILabel *title = [UILabel new];
-    title.text = CG27L(@"iOS 27 Animations");
+    title.text = @"iOS27features";
     title.font = [UIFont systemFontOfSize:30 weight:UIFontWeightBold];
     title.translatesAutoresizingMaskIntoConstraints = NO;
     [header addSubview:title];
+    UILabel *thanks = [UILabel new];
+    thanks.text = @"感谢「半生年华」https://abc07968695-a11y.github.io/Sileo/\n感谢「ba31k」提供部分源码https://repo.ba31k.com/";
+    thanks.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightRegular];
+    thanks.textColor = UIColor.secondaryLabelColor;
+    thanks.textAlignment = NSTextAlignmentCenter;
+    thanks.numberOfLines = 2;
+    thanks.translatesAutoresizingMaskIntoConstraints = NO;
+    [header addSubview:thanks];
     [title.centerXAnchor constraintEqualToAnchor:header.centerXAnchor].active = YES;
-    [title.topAnchor constraintEqualToAnchor:header.topAnchor constant:28].active = YES;
+    [title.topAnchor constraintEqualToAnchor:header.topAnchor constant:24].active = YES;
+    [thanks.centerXAnchor constraintEqualToAnchor:header.centerXAnchor].active = YES;
+    [thanks.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:8].active = YES;
     self.table.tableHeaderView = header;
 }
 

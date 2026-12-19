@@ -23,18 +23,52 @@
 			<string>iOS 27 animation</string>
 		</dict>
 		<dict>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>label</key>
+			<string>Opening speed</string>
+		</dict>
+		<dict>
 			<key>PostNotification</key>
 			<string>com.ning.ios2627anims/changed</string>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
+			<string>PSSliderCell</string>
 			<key>default</key>
-			<false/>
+			<real>1.0</real>
 			<key>defaults</key>
 			<string>com.ning.ios2627anims</string>
 			<key>key</key>
-			<string>NativeWallpaperZoom</string>
+			<string>OpenSpeed</string>
+			<key>max</key>
+			<real>2.0</real>
+			<key>min</key>
+			<real>0.5</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
 			<key>label</key>
-			<string>System wallpaper zoom</string>
+			<string>Closing speed</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.ning.ios2627anims/changed</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.ning.ios2627anims</string>
+			<key>key</key>
+			<string>CloseSpeed</string>
+			<key>max</key>
+			<real>2.0</real>
+			<key>min</key>
+			<real>0.5</real>
+			<key>showValue</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -69,6 +103,98 @@
 			<string>ClearSheet</string>
 			<key>label</key>
 			<string>No blur behind</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Advanced</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>label</key>
+			<string>Window bend</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.ning.ios2627anims/changed</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.ning.ios2627anims</string>
+			<key>key</key>
+			<string>Intensity</string>
+			<key>max</key>
+			<real>2.0</real>
+			<key>min</key>
+			<real>0.0</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.ning.ios2627anims/changed</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.ios2627anims</string>
+			<key>key</key>
+			<string>GestureBounce</string>
+			<key>label</key>
+			<string>Bounce into icon</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>label</key>
+			<string>Icon fly-in distance</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.ning.ios2627anims/changed</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.ning.ios2627anims</string>
+			<key>key</key>
+			<string>FlyStrength</string>
+			<key>max</key>
+			<real>3.0</real>
+			<key>min</key>
+			<real>0.0</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>label</key>
+			<string>Slow motion</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.ning.ios2627anims/changed</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.ning.ios2627anims</string>
+			<key>key</key>
+			<string>GlobalSlow</string>
+			<key>max</key>
+			<real>5.0</real>
+			<key>min</key>
+			<real>1.0</real>
+			<key>showValue</key>
+			<true/>
 		</dict>
 	</array>
 	<key>title</key>
