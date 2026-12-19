@@ -6,21 +6,34 @@ static char fieldKey,gsLibraryKey,gsDockSource,gsSearchBreakerKey,gsSearchSuppre
 static BOOL gSearchRestoringAlpha=NO;
 static BOOL gsSearchKindGS(id obj,NSString *name);
 static void GSField(UITextField *field);
+static void gsSearchMarkSuppressedGS(UIView *v){
+    if(!v)return;
+    if(objc_getAssociatedObject(v,&gsSearchSuppressedKey)==nil){
+        objc_setAssociatedObject(v,&gsSearchSuppressedKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        gGSSearchSuppressedCount++;
+    }
+}
 static BOOL gsIsSearchSuppressedGS(UIView *v){
     if(!v || gSearchRestoringAlpha)return NO;
-    if(objc_getAssociatedObject(v,&gsSearchSuppressedKey)!=nil)return YES;
-    if(GSOn(@"Search") && GSOn(@"Spotlight") && gsSearchKindGS(v,@"SPUIHeaderBlurView"))return YES;
+    if(gGSSearchSuppressedCount>0 && objc_getAssociatedObject(v,&gsSearchSuppressedKey)!=nil)return YES;
+    if(gGSSearchOn && gGSSpotlightOn && (gGSIsSpringBoard || gGSIsSpotlight)){
+        Class spuiCls=gsClsSPUIHeaderBlurGS();
+        if(spuiCls && [v isKindOfClass:spuiCls])return YES;
+    }
     return NO;
 }
 static void gsSearchReleaseViewGS(UIView *v,CGFloat originalAlpha){
     if(!v)return;
-    objc_setAssociatedObject(v,&gsSearchSuppressedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if(objc_getAssociatedObject(v,&gsSearchSuppressedKey)!=nil){
+        objc_setAssociatedObject(v,&gsSearchSuppressedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if(gGSSearchSuppressedCount>0)gGSSearchSuppressedCount--;
+    }
     BOOL prev=gSearchRestoringAlpha;gSearchRestoringAlpha=YES;
     if(v.alpha<0.01)[UIView performWithoutAnimation:^{v.alpha=originalAlpha;v.layer.opacity=(float)originalAlpha;}];
     gSearchRestoringAlpha=prev;
 }
 static BOOL gsSearchExpectsDarkGlassGS(UITextField *field){
-    if([bundle.lowercaseString containsString:@"spotlight"])return YES;
+    if(gGSIsSpotlight)return YES;
     UIColor *c=field.textColor ?: field.leftView.tintColor ?: field.tintColor;
     if(!c)return NO;
     UIColor *resolved=[c resolvedColorWithTraitCollection:field.traitCollection];
@@ -31,11 +44,11 @@ static BOOL gsSearchExpectsDarkGlassGS(UITextField *field){
     return NO;
 }
 static BOOL gsSearchIsSpotlightContextGS(UITextField *field){
-    if([bundle.lowercaseString containsString:@"spotlight"])return YES;
-    if([bundle isEqual:@"com.apple.springboard"]){
+    if(gGSIsSpotlight)return YES;
+    if(gGSIsSpringBoard){
         for(UIView *v=field;v;v=v.superview){
-            NSString *cls=NSStringFromClass(v.class);
-            if([cls containsString:@"SPUI"] || [cls containsString:@"SearchUI"] || [cls containsString:@"Spotlight"])return YES;
+            Class vc=object_getClass(v);
+            if(gsClassNameContainsGS(vc,"SPUI") || gsClassNameContainsGS(vc,"SearchUI") || gsClassNameContainsGS(vc,"Spotlight"))return YES;
         }
     }
     return NO;
@@ -56,8 +69,29 @@ static BOOL gsSearchKindGS(id object,NSString *name){
     Class cls=NSClassFromString(name);return cls && [object isKindOfClass:cls];
 }
 static BOOL gsSearchNamedBackgroundGS(UIView *v){
-    for(NSString *name in @[@"_UISearchBarSearchFieldBackgroundView",@"_UITextFieldRoundedRectBackgroundViewNeue",@"_UITextFieldRoundedRectBackgroundView",@"UISearchBarBackground",@"_UISearchBarBackground",@"TLKProminenceView",@"SPUITextFieldBackgroundView",@"SPUIHeaderBlurView"])
-        if(gsSearchKindGS(v,name))return YES;
+    if(!v)return NO;
+    static Class clss[8];
+    static int clsCount=0;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        const char *names[8]={
+            "_UISearchBarSearchFieldBackgroundView",
+            "_UITextFieldRoundedRectBackgroundViewNeue",
+            "_UITextFieldRoundedRectBackgroundView",
+            "UISearchBarBackground",
+            "_UISearchBarBackground",
+            "TLKProminenceView",
+            "SPUITextFieldBackgroundView",
+            "SPUIHeaderBlurView"
+        };
+        for(int i=0;i<8;i++){
+            Class c=objc_getClass(names[i]);
+            if(c)clss[clsCount++]=c;
+        }
+    });
+    for(int i=0;i<clsCount;i++){
+        if([v isKindOfClass:clss[i]])return YES;
+    }
     return NO;
 }
 static BOOL gsSearchHasInteractiveOrTextGS(UIView *v,NSInteger depth){
@@ -82,7 +116,13 @@ static BOOL gsSearchPlainBgViewGS(UIView *v){
     return NO;
 }
 static BOOL gsSearchOuterBarBgGS(UIView *v){
-    return gsSearchKindGS(v,@"UISearchBarBackground") || gsSearchKindGS(v,@"_UISearchBarBackground");
+    if(!v)return NO;
+    static Class c1,c2;static dispatch_once_t once;
+    dispatch_once(&once,^{
+        c1=objc_getClass("UISearchBarBackground");
+        c2=objc_getClass("_UISearchBarBackground");
+    });
+    return (c1 && [v isKindOfClass:c1]) || (c2 && [v isKindOfClass:c2]);
 }
 @interface GSUSearchBgRecord : NSObject
 @property(nonatomic) CGFloat originalAlpha;
@@ -166,9 +206,9 @@ static void gsCollectSearchBgsGS(UIView *node,UITextField *field,BOOL library,NS
     BOOL same=library?gsSearchFieldRectGS(inField,field.bounds):gsSearchFieldLooseRectGS(inField,field.bounds);
     BOOL isTarget=NO;
     if(library){
-        isTarget=same && [node isDescendantOfView:field] && (gsSearchKindGS(node,@"MTMaterialView") || [node isKindOfClass:UIVisualEffectView.class]);
+        isTarget=same && [node isDescendantOfView:field] && ((gsClsMTMaterialGS() && [node isKindOfClass:gsClsMTMaterialGS()]) || [node isKindOfClass:UIVisualEffectView.class]);
     }else{
-        isTarget=same && (gsSearchNamedBackgroundGS(node) || [node isKindOfClass:UIVisualEffectView.class] || gsSearchKindGS(node,@"MTMaterialView") || gsSearchPlainBgViewGS(node));
+        isTarget=same && (gsSearchNamedBackgroundGS(node) || [node isKindOfClass:UIVisualEffectView.class] || (gsClsMTMaterialGS() && [node isKindOfClass:gsClsMTMaterialGS()]) || gsSearchPlainBgViewGS(node));
     }
     if(isTarget){
         [matches addObject:node];
@@ -188,13 +228,13 @@ static void gsSearchCollectOuterAncestorsGS(UIView *field,NSHashTable<UIView *> 
                 if(sub==field || [field isDescendantOfView:sub] || gsIsPlatterViewGS(sub))continue;
                 CGRect subRect=[sub convertRect:sub.bounds toView:field];
                 if(gsSearchFieldLooseRectGS(subRect,field.bounds)){
-                    if([sub isKindOfClass:UIVisualEffectView.class] || gsSearchKindGS(sub,@"MTMaterialView") || gsSearchNamedBackgroundGS(sub) || gsSearchPlainBgViewGS(sub)){
+                    if([sub isKindOfClass:UIVisualEffectView.class] || (gsClsMTMaterialGS() && [sub isKindOfClass:gsClsMTMaterialGS()]) || gsSearchNamedBackgroundGS(sub) || gsSearchPlainBgViewGS(sub)){
                         [matches addObject:sub];
                         if(seen && seen.count<6)[seen addObject:[NSString stringWithFormat:@"anc:%@(%.0fx%.0f)",NSStringFromClass(sub.class),sub.bounds.size.width,sub.bounds.size.height]];
                     }
                 }
             }
-            if([cur isKindOfClass:UIVisualEffectView.class] || gsSearchKindGS(cur,@"MTMaterialView") || gsSearchNamedBackgroundGS(cur)){
+            if([cur isKindOfClass:UIVisualEffectView.class] || (gsClsMTMaterialGS() && [cur isKindOfClass:gsClsMTMaterialGS()]) || gsSearchNamedBackgroundGS(cur)){
                 [matches addObject:cur];
             }else if(gsSearchColorVisibleGS(cur.backgroundColor) || (cur.layer.backgroundColor && CGColorGetAlpha(cur.layer.backgroundColor)>0.01)){
                 cur.backgroundColor=UIColor.clearColor;
@@ -216,7 +256,7 @@ static void gsCollectOuterSearchBarBgsGS(UIView *bar,UITextField *field,NSHashTa
 }
 static UIView *gsLibraryHost(UIView *field){
     for(UIView *v=field;v;v=v.superview)
-        if(gsSearchKindGS(v,@"SBHSearchBar") && [v.accessibilityIdentifier isEqual:@"dewey-search-bar"])return v;
+        if((gsClsSBHSearchBarGS() && [v isKindOfClass:gsClsSBHSearchBarGS()]) && [v.accessibilityIdentifier isEqual:@"dewey-search-bar"])return v;
     return nil;
 }
 static BOOL gsLibraryRootGS(UIView *bar){
@@ -226,7 +266,7 @@ static BOOL gsLibraryRootGS(UIView *bar){
 }
 static UITextField *gsLibraryField(UIView *v,NSInteger depth,NSInteger *budget){
     if(!v || depth<0 || --*budget<0)return nil;
-    if([v isKindOfClass:UITextField.class] && gsSearchKindGS(v,@"SBHSearchTextField") && [v.accessibilityIdentifier isEqual:@"dewey-search-field"])return (UITextField *)v;
+    if([v isKindOfClass:UITextField.class] && (gsClsSBHSearchTextFieldGS() && [v isKindOfClass:gsClsSBHSearchTextFieldGS()]) && [v.accessibilityIdentifier isEqual:@"dewey-search-field"])return (UITextField *)v;
     for(UIView *s in v.subviews){UITextField *f=gsLibraryField(s,depth-1,budget);if(f)return f;}
     return nil;
 }
@@ -239,7 +279,7 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
         state.window=field.window;
         state.context=context;
     }
-    BOOL spotlight=[bundle.lowercaseString containsString:@"spotlight"] || [bundle isEqual:@"com.apple.springboard"];
+    BOOL spotlight=(gGSIsSpotlight || gGSIsSpringBoard);
     NSHashTable<UIView *> *matches=[NSHashTable weakObjectsHashTable];
     NSMutableArray<NSString *> *seen=GSDiagOn()?[NSMutableArray array]:nil;
     NSInteger budget=128;
@@ -285,7 +325,7 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
     for(UIView *v in matches){
         GSUSearchBgRecord *r=[state.suppressed objectForKey:v];
         if(!r){r=[GSUSearchBgRecord new];r.originalAlpha=v.alpha>0.01?v.alpha:1.0;[state.suppressed setObject:r forKey:v];}
-        objc_setAssociatedObject(v,&gsSearchSuppressedKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        gsSearchMarkSuppressedGS(v);
         if(v.class!=UIView.class && ![v isKindOfClass:UIControl.class] && ![v isKindOfClass:UILabel.class]){
             hookSearchAlphaLockGS(v.class);
         }
@@ -334,7 +374,7 @@ static void libraryGS(UIView *bar,UITextField *field){
         gsRestoreSearchFieldGS(field);gsRestoreSearchFieldGS(old.field);objc_setAssociatedObject(bar,&gsLibraryKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);return;
     }
     BOOL valid=bar && field && bar.window && field.window==bar.window && [field isDescendantOfView:bar] && gsLibraryHost(field)==bar &&
-        gsSearchKindGS(field,@"SBHSearchTextField") && [field.accessibilityIdentifier isEqual:@"dewey-search-field"] && gsLibraryRootGS(bar);
+        (gsClsSBHSearchTextFieldGS() && [field isKindOfClass:gsClsSBHSearchTextFieldGS()]) && [field.accessibilityIdentifier isEqual:@"dewey-search-field"] && gsLibraryRootGS(bar);
     if(!valid){
         gsRestoreSearchFieldGS(field);gsRestoreSearchFieldGS(old.field);objc_setAssociatedObject(bar,&gsLibraryKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);return;
     }
@@ -344,7 +384,7 @@ static void libraryGS(UIView *bar,UITextField *field){
 }
 static void gsSuppressSpotlightBlurViewGS(UIView *blurView){
     if(!blurView || !GSOn(@"Search") || !GSOn(@"Spotlight"))return;
-    objc_setAssociatedObject(blurView,&gsSearchSuppressedKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    gsSearchMarkSuppressedGS(blurView);
     [blurView.layer removeAllAnimations];
     if([blurView isKindOfClass:UIVisualEffectView.class]){
         UIVisualEffectView *vev=(UIVisualEffectView *)blurView;
@@ -371,8 +411,8 @@ static void gsSuppressSpotlightBlurViewGS(UIView *blurView){
 static void GSField(UITextField *field){
     if(![field isKindOfClass:UITextField.class])return;
     gsTrackSearchFieldGS(field);UIView *libraryBar=gsLibraryHost(field);
-    if(libraryBar || gsSearchKindGS(field,@"SBHSearchTextField")){libraryGS(libraryBar,field);return;}
-    BOOL spotlight=[bundle.lowercaseString containsString:@"spotlight"] || [bundle isEqual:@"com.apple.springboard"];
+    if(libraryBar || (gsClsSBHSearchTextFieldGS() && [field isKindOfClass:gsClsSBHSearchTextFieldGS()])){libraryGS(libraryBar,field);return;}
+    BOOL spotlight=(gGSIsSpotlight || gGSIsSpringBoard);
     if(!GSOn(@"Search") || (spotlight && !GSOn(@"Spotlight"))){gsRestoreSearchFieldGS(field);return;}
     // Never tear down GlassPlatter or release suppressed native gray backgrounds when the field
     // temporarily fades out (alpha<0.02), hides, or leaves window during Spotlight dismiss/present;

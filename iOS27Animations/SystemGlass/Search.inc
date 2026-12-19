@@ -11,13 +11,26 @@ static void gsSearchSettingsChangedGS(void){
     for(UITextField *field in gsSearchFieldsGS().allObjects)GSField(field);
     for(UINavigationController *nav in gsDockedNavsGS().allObjects)scheduleDockGS(nav);
 }
+static BOOL gsStrMatchesSearchTermGS(NSString *str){
+    if(!str.length)return NO;
+    static NSArray<NSString *> *terms;static dispatch_once_t once;
+    dispatch_once(&once,^{
+        terms=@[@"搜索",@"搜尋",@"search",@"magnifyingglass",@"検索",@"suche",@"buscar",@"recherche"];
+    });
+    for(NSString *term in terms){
+        if([str localizedCaseInsensitiveContainsString:term])return YES;
+    }
+    return NO;
+}
 static BOOL keepTop(UIViewController *vc){
-    if(!GSOn(@"Search") || !GSOn(@"Floating") || !vc || (!vc.viewIfLoaded.window && !vc.navigationController.viewIfLoaded.window) || vc.traitCollection.userInterfaceIdiom!=UIUserInterfaceIdiomPhone)return YES;
-    if([@[@"com.apple.springboard",@"com.apple.AppStore",@"com.apple.mobileslideshow",@"com.apple.mobilesafari"] containsObject:bundle] || [bundle.lowercaseString containsString:@"spotlight"])return YES;
-    for(UITabBarItem *item in vc.tabBarController.tabBar.items){
-        NSString *name=[NSString stringWithFormat:@"%@ %@ %@ %@",item.title,item.accessibilityLabel,item.accessibilityIdentifier,item.image];
-        for(NSString *term in @[@"搜索",@"搜尋",@"search",@"magnifyingglass",@"検索",@"suche",@"buscar",@"recherche"])
-            if([name localizedCaseInsensitiveContainsString:term])return YES;
+    if(!gGSSearchOn || !gGSFloatingOn || gGSKeepTopFixedBundle || !vc || (!vc.viewIfLoaded.window && !vc.navigationController.viewIfLoaded.window) || vc.traitCollection.userInterfaceIdiom!=UIUserInterfaceIdiomPhone)return YES;
+    UITabBar *tabBar=vc.tabBarController.tabBar;
+    if(!tabBar)return NO;
+    for(UITabBarItem *item in tabBar.items){
+        if(gsStrMatchesSearchTermGS(item.title) ||
+           gsStrMatchesSearchTermGS(item.accessibilityLabel) ||
+           gsStrMatchesSearchTermGS(item.accessibilityIdentifier))return YES;
+        if(item.image && gsStrMatchesSearchTermGS(item.image.description))return YES;
     }
     return NO;
 }
@@ -57,7 +70,7 @@ static void updateDockGS(UINavigationController *nav){
         return;
     }
     if(!sc && (!b.window || b.window!=nav.view.window || b.bounds.size.width<160 || b.hidden)){
-        GSLog(@"dock",@"skip-bare-hidden",[NSString stringWithFormat:@"cls=%@ w=%.0f h=%d",NSStringFromClass(b.class),b.bounds.size.width,b.hidden]);
+        if(GSDiagOn())GSLog(@"dock",@"skip-bare-hidden",[NSString stringWithFormat:@"cls=%@ w=%.0f h=%d",NSStringFromClass(b.class),b.bounds.size.width,b.hidden]);
         return;
     }
     if(!sc && ![b isDescendantOfView:nav.navigationBar]){
@@ -101,7 +114,7 @@ static void registerBarGS(UISearchBar *bar){
         if(!g.adjusting)[g refresh];
         return;
     }
-    if(!bar.window || !GSOn(@"Floating") || !GSOn(@"Search"))return;
+    if(!bar.window || gGSKeepTopFixedBundle || !gGSFloatingOn || !gGSSearchOn)return;
     for(UIResponder *r=bar;r;r=r.nextResponder){
         if(![r isKindOfClass:UIViewController.class])continue;
         UIViewController *v=(UIViewController *)r;
@@ -117,7 +130,7 @@ static void searchControllerGS(UISearchController *sc){
     GSUDockHost *g=dockHostGS(sc.searchBar);if(g && !g.adjusting){[g place];[g refresh];}
 }
 static void scheduleDockForViewGS(UIView *v){
-    if(!v || !v.window || !GSOn(@"Search") || !GSOn(@"Floating"))return;
+    if(!v || !v.window || gGSKeepTopFixedBundle || !gGSSearchOn || !gGSFloatingOn)return;
     NSInteger budget=18;
     for(UIResponder *r=v;r && budget-->0;r=r.nextResponder){
         if([r isKindOfClass:UINavigationController.class]){
@@ -132,7 +145,7 @@ static void scheduleDockForViewGS(UIView *v){
     }
 }
 static void scheduleDockForVCGS(UIViewController *vc){
-    if(!vc || !GSOn(@"Search") || !GSOn(@"Floating"))return;
+    if(!vc || gGSKeepTopFixedBundle || !gGSSearchOn || !gGSFloatingOn)return;
     UINavigationController *nav=[vc isKindOfClass:UINavigationController.class]?(UINavigationController *)vc:vc.navigationController;
     if(nav)scheduleDockGS(nav);
 }

@@ -45,6 +45,7 @@ static BOOL gsDockTargetGS(CGRect root,CGRect safe,CGRect tab,CGRect keyboard,CG
 @property(nonatomic) CGFloat insetBase,insetAdded;
 @property(nonatomic) CGRect keyboardFrame;
 @property(nonatomic) BOOL keyboardKnown;
+@property(nonatomic) CGRect lastLayoutBounds;
 - (void)refresh;
 - (void)place;
 - (void)stop;
@@ -160,16 +161,19 @@ static void gsDockCollectToolbarsGS(UIView *v,UIWindow *w,UIView *root,NSInteger
     [super layoutSubviews];
     CGRect b=self.bounds;
     if(!gsSearchFiniteGS(b) || b.size.width<80 || b.size.height<24)return;
-    GSPlatterApply(self,b,b.size.height*0.5,24.0,85.0,68.0,55.0);
+    UIView *platter=GSPlatterApply(self,b,b.size.height*0.5,24.0,85.0,68.0,55.0);
+    if(CGRectEqualToRect(_lastLayoutBounds,b) && platter && self.subviews.firstObject==platter)return;
+    _lastLayoutBounds=b;
     CGFloat cy=b.size.height*0.5;
-    _iconView.frame=CGRectMake(16.0,round(cy-12.0),24.0,24.0);
-    _micView.frame=CGRectMake(b.size.width-40.0,round(cy-12.0),24.0,24.0);
-    CGFloat labelX=CGRectGetMaxX(_iconView.frame)+8.0;
-    CGFloat labelW=MAX(40.0,CGRectGetMinX(_micView.frame)-labelX-8.0);
-    _placeholderLabel.frame=CGRectMake(labelX,round(cy-13.0),labelW,26.0);
-    [self bringSubviewToFront:_iconView];
-    [self bringSubviewToFront:_placeholderLabel];
-    [self bringSubviewToFront:_micView];
+    CGRect iconF=CGRectMake(16.0,round(cy-12.0),24.0,24.0);
+    CGRect micF=CGRectMake(b.size.width-40.0,round(cy-12.0),24.0,24.0);
+    CGFloat labelX=CGRectGetMaxX(iconF)+8.0;
+    CGFloat labelW=MAX(40.0,CGRectGetMinX(micF)-labelX-8.0);
+    CGRect labelF=CGRectMake(labelX,round(cy-13.0),labelW,26.0);
+    if(!CGRectEqualToRect(_iconView.frame,iconF))_iconView.frame=iconF;
+    if(!CGRectEqualToRect(_micView.frame,micF))_micView.frame=micF;
+    if(!CGRectEqualToRect(_placeholderLabel.frame,labelF))_placeholderLabel.frame=labelF;
+    if(self.subviews.firstObject!=platter && platter)[self sendSubviewToBack:platter];
 }
 - (void)syncPlaceholder {
     UISearchBar *b=self.bar;
@@ -285,7 +289,7 @@ static void gsDockCollectToolbarsGS(UIView *v,UIWindow *w,UIView *root,NSInteger
             [sb.searchTextField becomeFirstResponder];
         }
     });
-    GSLog(@"dock",@"proxy-activated",NSStringFromClass(b.class));
+    if(GSDiagOn())GSLog(@"dock",@"proxy-activated",NSStringFromClass(b.class));
 }
 - (UIView *)hostRoot {
     return self.navigation.viewIfLoaded;
@@ -431,7 +435,7 @@ static void gsDockCollectToolbarsGS(UIView *v,UIWindow *w,UIView *root,NSInteger
     }
     CGFloat extra=MAX(reserve,MIN(78,uncovered-CGRectGetMinY(target)));
     [self reserveInset:extra];
-    GSLog(@"dock",@"proxy-placed",[NSString stringWithFormat:@"bar=%@ rect=%.0f,%.0f,%.0f,%.0f res=%.0f",NSStringFromClass(b.class),target.origin.x,target.origin.y,target.size.width,target.size.height,extra]);
+    if(GSDiagOn())GSLog(@"dock",@"proxy-placed",[NSString stringWithFormat:@"bar=%@ rect=%.0f,%.0f,%.0f,%.0f res=%.0f",NSStringFromClass(b.class),target.origin.x,target.origin.y,target.size.width,target.size.height,extra]);
     self.adjusting=NO;
 }
 @end

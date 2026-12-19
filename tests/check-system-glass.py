@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify SystemGlass (GlassSystemUI 0.1.28) single-dylib integration & layout invariants."""
+"""Verify SystemGlass (GlassSystemUI 0.1.39) single-dylib integration & layout invariants."""
 from pathlib import Path
 import hashlib
 import os
@@ -32,7 +32,7 @@ assert '@objc(I27GSGlassPlatterView)' in swift_platter
 assert 'public final class I27GSGlassPlatterView: UIView' in swift_platter
 assert 'var useScrubbedBlur: Bool = true' in swift_platter
 swift_mat = (SG / 'I27GSMaterial.swift').read_text()
-for sym in ('I27GSCreatePlatter', 'I27GSCreateNavBarPlatter', 'I27GSConfigurePlatter'):
+for sym in ('I27GSCreatePlatter', 'I27GSCreateNavBarPlatter', 'I27GSConfigurePlatter', 'I27GSConfigurePlatterIfNeeded'):
     assert f'@_cdecl("{sym}")' in swift_mat, sym
 
 # 4. Sandbox snapshot & libSandy wiring
@@ -74,12 +74,14 @@ for marker in (
     'I27GSCreatePlatter',
     'I27GSCreateNavBarPlatter',
     'I27GSConfigurePlatter',
+    'I27GSConfigurePlatterIfNeeded',
     'gsInstallHooksIfNeeded',
     'gsIsHardExcludedBundleGS',
     'com.tencent.xin',
     'com.tencent.mqq',
     'com.unionpay.chsp',
     'com.tencent.wetype',
+    'com.ss.iphone.ugc.Aweme',
     'com.apple.InputUI',
     '.appex/',
     'installSafariGS',
@@ -89,6 +91,9 @@ for marker in (
     'gsSafariSelectedCapsuleFrameGS',
     'gsSafariHitTestCapsuleFrameGS',
     'gsSafariLockAlphaGS',
+    'gsSafariCollectCapsulesGS',
+    'gsSafariStripGeomAnimsGS',
+    'gGSSearchSuppressedCount',
     'gsIsPlatterViewGS',
     'SPUIHeaderBlurView',
     'PXCuratedLibraryOverlayButton',
@@ -98,7 +103,7 @@ for marker in (
 for forbidden in ('UIAlertController', 'object_setClass(', '.hidden=YES', 'layer.mask=', 'TheseusTabBar'):
     assert forbidden not in src, forbidden
 
-# 7. Exact SearchDock parity with standalone GlassSystemUI 0.1.28 (only GS* -> I27GS* factory names)
+# 7. Exact SearchDock parity with standalone GlassSystemUI 0.1.39 (only GS* -> I27GS* factory names)
 gs_search_dock = (SG / 'SearchDock.inc').read_text()
 assert 'gsDockCollectLiquidTabBarsGS' not in gs_search_dock
 assert 'GSUDockHost' in gs_search_dock and 'gsDockTargetGS' in gs_search_dock
@@ -113,4 +118,4 @@ for name in re.findall(r'(?m)^static [\w *]+?\b(\w+)\(', main):
 
 # 9. Validate standalone layout math models too
 runpy.run_path(str(SG / 'SearchDock.inc')) if False else None
-print('PASS: SystemGlass 0.1.28 single-dylib contracts, iOS 17+ gate, Safari 0.1.28 & static ordering OK')
+print('PASS: SystemGlass 0.1.39 single-dylib contracts, iOS 17+ gate, Safari 0.1.39, zero-recursion fix & static ordering OK')
