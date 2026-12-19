@@ -94,10 +94,7 @@ static void NGApplySwitchFeaturePreference(void) {
 static void NGRecoverSwitchConfiguration(void) {
     NGPublishSwitchPreferenceIfTrusted();
     NGApplySwitchFeaturePreference();
-    if (NGSwitchFeatureEnabled()) {
-        NGPrewarmSwitchEngine();
-        NGRefreshVisibleSwitches();
-    }
+    if (NGSwitchFeatureEnabled()) NGRefreshVisibleSwitches();
 }
 
 static void NGSwitchPreferenceChanged(__unused CFNotificationCenterRef center, __unused void *observer,

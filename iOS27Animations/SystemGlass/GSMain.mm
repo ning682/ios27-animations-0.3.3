@@ -726,8 +726,11 @@ static BOOL gsInstallHooksIfNeeded(void){
         afterLayoutGS(UISearchTextField.class,@selector(didMoveToWindow),^(id f){GSField(f);});
         afterIdGS(UISearchTextField.class,@selector(willMoveToWindow:),^(id f,id w){if(w)GSField(f);});
         afterIdGS(UISearchTextField.class,@selector(didAddSubview:),^(id f,__unused id s){GSField(f);});
-        installSpotlightGS();
-        if([bundle isEqual:@"com.apple.springboard"] || [bundle.lowercaseString containsString:@"spotlight"]){installLibraryGS();return YES;}
+        if(gGSIsSpringBoard || gGSIsSpotlight){
+            installSpotlightGS();
+            installLibraryGS();
+            return YES;
+        }
         hookNavBgVevReplaceGS();
         hookTintLockGS(UINavigationBar.class);
         hookTintLockGS(UIToolbar.class);
@@ -789,9 +792,12 @@ static BOOL gsInstallHooksIfNeeded(void){
         afterBoolGS(UISearchController.class,@selector(viewDidDisappear:),^(id sc){searchControllerGS(sc);});
     return YES;
 }
-static void gsRefreshAfterChangeGS(void){
+static void gsRefreshAfterChangeGS(BOOL force){
+    BOOL prevLive=gGSLiveEnabled,prevNav=gGSNavOn,prevSrch=gGSSearchOn,prevFlt=gGSFloatingOn,prevLib=gGSLibraryOn,prevSp=gGSSpotlightOn,prevDiag=gGSDiagOn,prevExcl=excluded;
     reloadGS();
+    BOOL changed=force || prevLive!=gGSLiveEnabled || prevNav!=gGSNavOn || prevSrch!=gGSSearchOn || prevFlt!=gGSFloatingOn || prevLib!=gGSLibraryOn || prevSp!=gGSSpotlightOn || prevDiag!=gGSDiagOn || prevExcl!=excluded;
     if(gsHooksInstalled){
+        if(!changed)return;
         navSettingsChangedGS();
         gsSearchSettingsChangedGS();
         gsSafariSettingsChangedGS();
@@ -820,13 +826,13 @@ static void installGS(void){
             reloadGS();
             static int token;
             notify_register_dispatch(I27GSChanged.UTF8String,&token,dispatch_get_main_queue(),^(__unused int t){
-                gsRefreshAfterChangeGS();
+                gsRefreshAfterChangeGS(YES);
             });
             [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n){
-                gsRefreshAfterChangeGS();
+                gsRefreshAfterChangeGS(YES);
             }];
             [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n){
-                gsRefreshAfterChangeGS();
+                gsRefreshAfterChangeGS(NO);
             }];
             (void)gsInstallHooksIfNeeded();
         });
