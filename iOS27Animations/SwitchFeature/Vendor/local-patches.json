@@ -7,7 +7,7 @@
   "Vendor/Theseus/Sources/Theseus/Rendering/TheseusRenderer.swift": {
     "upstream_sha256": "cba7c8ff8ef15c2db1b2230980f0bd07a7e9eda45cf482765cd7eb23a7a505fa",
     "reason": "Register Metal drain completion before commit; global nonblocking drawable prefetch; bypass redundant 2-pass blur and pool checkout when effectiveRadius==0; share process-wide TexturePool; reuse MTLRenderPassDescriptor and empty MergeShapeParams; maintain 60Hz/0.5x floor for small switch lenses under constrained mode.",
-    "patched_sha256": "ad70a16ec06e78262e085abfe2515cf8fbcd1606c9fe11f64a55b195db635ea0"
+    "patched_sha256": "13d275ee912a23b7c8060977141b2da118ce91b2065801403603b6078dca92c0"
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/BackgroundCaptureDraw.swift": {
     "upstream_sha256": "adc48d72a6dd63fca5285e19b6d575a540254c3a756e1d9735b885b8f3614465",

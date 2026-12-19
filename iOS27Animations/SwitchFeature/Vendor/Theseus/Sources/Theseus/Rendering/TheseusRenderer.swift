@@ -59,6 +59,7 @@ final class TheseusRenderer: NSObject {
         }
     }
     private static let idleCacheGrace: TimeInterval = 3
+    private static var activeRendererCount: Int = 0
     private var idleCleanup: DispatchWorkItem?
     private var idleCleanupGeneration: UInt64 = 0
 
@@ -197,6 +198,7 @@ final class TheseusRenderer: NSObject {
         }
         displayLink?.isPaused = false
         isRendering = true
+        Self.activeRendererCount += 1
         markAllFramesCompleted()
         if usesNonblockingDrawableAcquisition, let layer = metalLayer {
             requestPrefetchedDrawable(for: layer)
@@ -267,6 +269,7 @@ final class TheseusRenderer: NSObject {
         displayLink?.invalidate()
         displayLink = nil
         isRendering = false
+        Self.activeRendererCount = max(0, Self.activeRendererCount - 1)
 
         if Thread.isMainThread {
             drainGPUWithoutBlocking()
@@ -301,6 +304,7 @@ final class TheseusRenderer: NSObject {
     // No change to CAMetalLayer/drawable, last presented image, or animation state.
     // Metal command buffers keep submitted textures alive until the GPU is done.
     private func purgeCachedResources() {
+        if Self.activeRendererCount == 0 { texturePool.drain() }
         viewLayerCapture?.invalidate()
         backgroundCaptureDraw?.invalidate()
         itemLayerContext = nil
