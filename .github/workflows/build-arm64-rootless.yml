@@ -32,7 +32,7 @@ jobs:
         env:
           PACKAGE_SCHEME: rootless
           PACKAGE_ARCH: iphoneos-arm64
-          PACKAGE_VERSION: 1.0
+          PACKAGE_VERSION: "1.0"
         run: |
           cd "$RUNNER_TEMP/ios27-rootless"
           python3 tests/check-liquid-desktop-runtime.py
