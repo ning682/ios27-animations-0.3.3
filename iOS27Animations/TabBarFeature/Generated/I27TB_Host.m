@@ -2422,6 +2422,10 @@ NSString *I27TBSystemTabBadgeValue(UIView *bar, UIView *control, NSInteger index
     if (I27TBSystemTabIsCustomBar(bar)) {
         return I27TBCustomBadgeValue(control);
     }
+    if (NSClassFromString(@"MMTabBar") != nil && control) {
+        NSString *wcBadge = I27TBCustomBadgeValue(control);
+        if (wcBadge.length > 0) return wcBadge;
+    }
     if (!I27TBSystemTabIsQQHost() || !control) return nil;
     UIView *root = I27TBFindQQToolBarRootView(control);
     if (!root) return nil;

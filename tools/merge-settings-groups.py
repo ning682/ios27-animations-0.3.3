@@ -82,16 +82,17 @@ main['items'] = [
 ]
 save(rp, main)
 
-# Beta 2.2 owns the AppAnimations controls; never reinsert the 1.5.5 sliders.
+# 1.5.5+1.5.6 owns the AppAnimations controls (keep existing sliders & Advanced page).
 ap, animation = load('AppAnimations')
 _, notification = load('NotificationCenter')
-by_key = {x['key']: x for x in animation['items'] if 'key' in x}
-animation['items'] = [
-    {'cell':'PSGroupCell'}, by_key['AppAnimations'], by_key['NativeWallpaperZoom'],
-    {'cell':'PSGroupCell','label':'Notification Center'},
-    *(x for x in notification['items'] if x.get('cell') != 'PSGroupCell'),
-]
-save(ap, animation)
+if 'NativeWallpaperZoom' in {x.get('key') for x in animation['items']}:
+    by_key = {x['key']: x for x in animation['items'] if 'key' in x}
+    animation['items'] = [
+        {'cell':'PSGroupCell'}, by_key['AppAnimations'], by_key['NativeWallpaperZoom'],
+        {'cell':'PSGroupCell','label':'Notification Center'},
+        *(x for x in notification['items'] if x.get('cell') != 'PSGroupCell'),
+    ]
+    save(ap, animation)
 for lang in ('en.lproj','ru.lproj'):
     shutil.rmtree(root / lang, ignore_errors=True)
 # Every native slider keeps a separate visible caption immediately above it.

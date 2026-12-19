@@ -2422,6 +2422,10 @@ NSString *NGSystemTabBadgeValue(UIView *bar, UIView *control, NSInteger index) {
     if (NGSystemTabIsCustomBar(bar)) {
         return NGCustomBadgeValue(control);
     }
+    if (NSClassFromString(@"MMTabBar") != nil && control) {
+        NSString *wcBadge = NGCustomBadgeValue(control);
+        if (wcBadge.length > 0) return wcBadge;
+    }
     if (!NGSystemTabIsQQHost() || !control) return nil;
     UIView *root = NGFindQQToolBarRootView(control);
     if (!root) return nil;

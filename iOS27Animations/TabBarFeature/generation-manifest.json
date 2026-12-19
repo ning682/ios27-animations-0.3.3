@@ -682,7 +682,7 @@
   "input_hashes": {
     "Sources/Bridge.swift": "5aae3e5b30af51f5f307466a5d13a2447a66bc331d9aa393970cc1797abdcef8",
     "Sources/Host.h": "b00bd6d6d03e45c6791c458a84439b759bc5c18d23512df347d0e9f326990ca6",
-    "Sources/Host.m": "33cb71e3159671c0783dd9d95d29cb1dd5c8b581746ca4b5412ea38ad7330706",
+    "Sources/Host.m": "9aaecf07b6db7366a85a50957c4905b34d9b662df9d7ca0011890c6a0c292694",
     "Sources/NativeGeometry.h": "a084b3fd376af8a69c7a36b43c22874a3159d9f0fd329fdf8a83ca562af1036f",
     "Sources/TabBarIntegration.h": "34c146cccd17359eecf7d98ae4cc38a41a51f1e3be237295f03083d6be271f89",
     "Sources/TabBarIntegration.m": "ef3a7e178b5e3107e349c3739411c333b73e23056bcd17c8bcb593df2bd1d316",
@@ -802,7 +802,7 @@
     "Generated/I27TB_GlassKnobShadowView.swift": "a22de7987652a660f39090620686f81a2e1270d11d2a616c626bd96bb848cc6a",
     "Generated/I27TB_HapticManager.swift": "790149a6469d798d99e5b4f891cbbfd9f176278ff36964f0dfe056457bcbda6f",
     "Generated/I27TB_Host.h": "5faedc73a601f0e1509e424d6e908c96f3afdfd4a08cbcbd9d66af46fdc59096",
-    "Generated/I27TB_Host.m": "4da11c9fae8404328d47f8215f67dd6fc986801451206640c8eaaccdafc23fcf",
+    "Generated/I27TB_Host.m": "27fa2ae55c6bcd492b359c7e412ff7cb0aeaaffe3f38ddca2129af96b9ba1cc6",
     "Generated/I27TB_KnobGlassMorph.swift": "0e49268ec2b3c49d93f3a3eeaa9ef01015a9d6d8a9ca1fbaae28903229080e9c",
     "Generated/I27TB_KnobGlassMotion.swift": "699ea1641e6e2efa6fa10c15f4e0277aac0a1b65434d760544d92218fd8b0117",
     "Generated/I27TB_LayoutTransition.swift": "1cc8bcc80e913bf731d21cb0342e0fdb96b0d84fd06effd27efc6156080cc0dd",
