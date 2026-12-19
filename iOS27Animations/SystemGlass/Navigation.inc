@@ -16,6 +16,7 @@
 static void navGS(UIView *view);
 static void toolbarGS(UIView *view);
 static void navTransitionKickGS(UIView *view);
+static void navTransitionKickIfActiveGS(UIView *view);
 static void navButtonWillMoveGS(UIView *btn,UIView *newSuperview);
 static void navButtonStateChangedGS(UIView *btn);
 static void releaseNavMaterialGS(GSUNavMaterial *material);
@@ -66,6 +67,7 @@ static void syncNavTransitionFrameGS(GSUNavState *state);
 @property(nonatomic,strong) NSMutableArray<GSUNavButtonPlatter *> *buttons;
 @property(nonatomic,strong) CADisplayLink *displayLink;
 @property(nonatomic) CFTimeInterval linkDeadline;
+@property(nonatomic) CFTimeInterval linkHardDeadline;
 @property(nonatomic) NSInteger calmFrames;
 @property(nonatomic) BOOL toolbarSettleQueued;
 @property(nonatomic) CGRect lastToolbarBounds;
@@ -87,6 +89,8 @@ static void syncNavTransitionFrameGS(GSUNavState *state);
         [_displayLink invalidate];
         _displayLink=nil;
     }
+    _linkDeadline=0;
+    _linkHardDeadline=0;
     _calmFrames=0;
 }
 - (void)dealloc {
@@ -269,8 +273,11 @@ static GSUNavState *ensureNavStateGS(UIView *owner){
 }
 static void startNavDisplayLinkGS(UINavigationBar *bar,GSUNavState *state,CFTimeInterval duration){
     if(!bar || !state || !bar.window)return;
-    CFTimeInterval until=CACurrentMediaTime()+duration;
+    CFTimeInterval now=CACurrentMediaTime();
+    CFTimeInterval until=now+duration;
     if(until>state.linkDeadline)state.linkDeadline=until;
+    CFTimeInterval hardCap=now+MAX(duration+0.65,1.2);
+    if(hardCap>state.linkHardDeadline)state.linkHardDeadline=hardCap;
     state.calmFrames=0;
     if(!state.displayLink){
         GSUNavLinkProxy *proxy=[GSUNavLinkProxy new];
@@ -911,7 +918,7 @@ static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar
         CGFloat midY=CGRectGetMidY(frameInHost);
         if(midY>CGRectGetMaxY(cvRect)+8.0 || midY<CGRectGetMinY(cvRect)-8.0){
             if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
-            return YES;
+            return anyAnim;
         }
     }
     CGFloat radius=MIN(frameInHost.size.width,frameInHost.size.height)*0.5;
@@ -1043,10 +1050,12 @@ static void syncNavTransitionFrameGS(GSUNavState *state){
         if(updateNavButtonPillLiveGS(b,bar,pillsHost,state,YES))anyAnim=YES;
     }];
     if(dead.count)[state.buttons removeObjectsAtIndexes:dead];
+    UINavigationController *nc=navControllerForBarGS(bar);
+    BOOL interactiveTrans=(nc && nc.transitionCoordinator!=nil);
     CFTimeInterval now=CACurrentMediaTime();
-    if(!anyAnim && now>=state.linkDeadline){
-        state.calmFrames++;
-        if(state.calmFrames>=3){
+    BOOL timedOut=(!interactiveTrans && state.linkHardDeadline>0 && now>=state.linkHardDeadline);
+    if(timedOut || (!anyAnim && now>=state.linkDeadline)){
+        if(timedOut || ++state.calmFrames>=3){
             // One final model-layer settle pass so frames are exact after animation ends.
             ensureNavPillsHostGS(bar,state);
             for(GSUNavButtonPlatter *b in state.buttons){
@@ -1066,6 +1075,15 @@ static void navTransitionKickGS(UIView *view){
     ensureNavPillsHostGS(bar,state);
     startNavDisplayLinkGS(bar,state,0.55);
 }
+static void navTransitionKickIfActiveGS(UIView *view){
+    if(!view || !GSOn(@"Navigation"))return;
+    UINavigationBar *bar=(UINavigationBar *)ancestorGS(view,UINavigationBar.class);
+    if(!bar || !bar.window)return;
+    if(!navBarInTransitionGS(bar))return;
+    GSUNavState *state=ensureNavStateGS(bar);
+    ensureNavPillsHostGS(bar,state);
+    startNavDisplayLinkGS(bar,state,0.55);
+}
 static void navButtonWillMoveGS(UIView *btn,UIView *newSuperview){
     if(!btn || newSuperview)return;
     UINavigationBar *bar=(UINavigationBar *)ancestorGS(btn,UINavigationBar.class);
@@ -1080,7 +1098,7 @@ static void navButtonWillMoveGS(UIView *btn,UIView *newSuperview){
         }
     }];
     if(dead.count)[state.buttons removeObjectsAtIndexes:dead];
-    if(bar.window && GSOn(@"Navigation"))startNavDisplayLinkGS(bar,state,0.45);
+    if(bar.window && GSOn(@"Navigation") && navBarInTransitionGS(bar))startNavDisplayLinkGS(bar,state,0.45);
 }
 static void navButtonStateChangedGS(UIView *btn){
     if(!btn || !GSOn(@"Navigation"))return;

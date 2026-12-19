@@ -136,9 +136,6 @@ public class TheseusSwitch: UIControl {
     private var pendingFlight = false
     // Only visual recovery after a Clock cell reuse; never a real touch.
     private var clockReplayInFlight = false
-    private var programmaticTransitionInFlight = false
-    private var idleTeardownWork: DispatchWorkItem?
-    private var lastGlassRenderKey: (x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat, lens: CGFloat, fill: CGFloat, stretch: CGFloat, trackOpacity: Float)?
     private var flightAt: CFTimeInterval?
     private var flightStart: CFTimeInterval?
     private var pendingThumbX: CGFloat?
@@ -204,7 +201,6 @@ public class TheseusSwitch: UIControl {
         setupLayers()
         setupGestures()
         setupAccessibility()
-        registerMemoryWarningObserver()
     }
 
     public required init?(coder: NSCoder) {
@@ -212,47 +208,6 @@ public class TheseusSwitch: UIControl {
         setupLayers()
         setupGestures()
         setupAccessibility()
-        registerMemoryWarningObserver()
-    }
-
-    deinit {
-        idleTeardownWork?.cancel()
-        NotificationCenter.default.removeObserver(self)
-    }
-
-    private func registerMemoryWarningObserver() {
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleSwitchMemoryWarning),
-            name: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil
-        )
-    }
-
-    @objc private func handleSwitchMemoryWarning() {
-        guard !isPressing, !isLensVisible, glassLink == nil, pressBeginsAt == nil else { return }
-        teardownGlass()
-    }
-
-    private func cancelIdleGlassTeardown() {
-        idleTeardownWork?.cancel()
-        idleTeardownWork = nil
-    }
-
-    private func scheduleIdleGlassTeardown() {
-        cancelIdleGlassTeardown()
-        guard theseusView != nil else { return }
-        let generation = releaseGeneration
-        let work = DispatchWorkItem { [weak self] in
-            guard let self = self,
-                  self.releaseGeneration == generation,
-                  !self.isPressing, !self.isLensVisible,
-                  self.glassLink == nil, self.pressBeginsAt == nil else { return }
-            self.idleTeardownWork = nil
-            self.teardownGlass()
-        }
-        idleTeardownWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: work)
     }
 
     private func setupLayers() {
@@ -457,7 +412,6 @@ public class TheseusSwitch: UIControl {
             CATransaction.setDisableActions(true)
             self.fillLayer.opacity = from + (to - from) * eased
             CATransaction.commit()
-            self.theseusView?.invalidateBackground()
             if progress >= 1.0 {
                 self.trackColorLink?.invalidate()
                 self.trackColorLink = nil
@@ -497,9 +451,9 @@ public class TheseusSwitch: UIControl {
                 if view is UITableViewCell || view is UICollectionViewCell {
                     return view
                 }
-                if localRow == nil && depth < 8 && !(view is UIWindow) && !(view.next is UIViewController) {
+                if localRow == nil && depth < 4 && !(view is UIWindow) && !(view.next is UIViewController) {
                     let s = view.frame.size
-                    if s.width >= 90 && s.height >= 36 && s.height <= 260 {
+                    if s.width >= 90 && s.height >= 36 && s.height <= 220 {
                         localRow = view
                     }
                 }
@@ -557,7 +511,6 @@ public class TheseusSwitch: UIControl {
     }
 
     private func setupGlassIfNeeded() {
-        cancelIdleGlassTeardown()
         guard theseusView == nil else { return }
         guard let container = theseusContainer,
               let sourceView = theseusSourceView else { return }
@@ -792,13 +745,11 @@ public class TheseusSwitch: UIControl {
     }
 
     private func showGlass() {
-        cancelIdleGlassTeardown()
         setupGlassIfNeeded()
         guard let glass = theseusView else { return }
 
         let wasVisible = isLensVisible
         isLensVisible = true
-        lastGlassRenderKey = nil
         pressStartTime = CACurrentMediaTime()
         let springs = usesIOS26Look ? KnobGlassMorph.switchSprings26 : KnobGlassMorph.switchSprings
         if glassMorph.phase == .idle, glassMorph.springs != springs {
@@ -810,9 +761,7 @@ public class TheseusSwitch: UIControl {
             glass.sourceView = sourceView
         }
         glass.resumeRendering()
-        // Drive redraws on demand from stepGlass/crossfadeTrackFill so a held
-        // stationary thumb stays at 0 GPU/CPU instead of spinning at 60fps.
-        glass.continuousUpdate = false
+        glass.continuousUpdate = true
         glass.invalidateBackground()
         glass.shape.cornerRadius = -layout.glassCornerRadius
         glassMotion.omega = KnobGlassMotion.followOmega
@@ -846,7 +795,7 @@ public class TheseusSwitch: UIControl {
         }
         if let thumbX = pendingThumbX {
             pendingThumbX = nil
-            if glassRevealed { setThumbX(thumbX) }
+            setThumbX(thumbX)
         }
         if pendingFlight {
             pendingFlight = false
@@ -870,9 +819,6 @@ public class TheseusSwitch: UIControl {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         glass.layer.opacity = 1
-        if releaseAt != nil || flightAt != nil || flightStart != nil || programmaticTransitionInFlight {
-            setThumbX(releaseTargetX)
-        }
         thumbLayer.transform = CATransform3DIdentity
         thumbLayer.opacity = 0
         CATransaction.commit()
@@ -885,9 +831,7 @@ public class TheseusSwitch: UIControl {
         glassLink = DisplayLinkDriver.shared.add { [weak self] _ in
             guard let self = self else { return }
             let now = CACurrentMediaTime()
-            // Clamp per-tick delta so a single host main-thread stall never
-            // skips the entire morph/flight spring in one jump.
-            let interval = min(max(now - self.glassTime, 0), 1.0 / 30.0)
+            let interval = now - self.glassTime
             self.glassTime = now
             self.stepGlass(by: interval)
         }
@@ -974,34 +918,13 @@ public class TheseusSwitch: UIControl {
         glassShadowView?.layer.opacity = glassRevealed ? shadowOpacity : 0
         if !glassRevealed {
             // No successful frame (or non-Metal backend): use an opaque, draggable knob.
-            // Follow the same spring until the glass is ready so quick taps never teleport.
+            // During Clock recovery, follow the same spring until the glass is ready.
             if clockReplayInFlight || qqCaptureSourceProvider != nil { setThumbX(glassMotion.position) }
-            else if releaseAt != nil || flightAt != nil || flightStart != nil || programmaticTransitionInFlight { setThumbX(glassMotion.position) }
             thumbLayer.transform = CATransform3DIdentity
             thumbLayer.opacity = 1
         }
         CATransaction.commit()
         setLensState(fill: fill, lens: lens)
-        let trackOpacity = fillLayer.opacity
-        let needsBackdropRefresh: Bool
-        if !glassRevealed {
-            needsBackdropRefresh = true
-        } else if let prev = lastGlassRenderKey {
-            needsBackdropRefresh = abs(prev.x - frame.origin.x) > 0.05
-                || abs(prev.y - frame.origin.y) > 0.05
-                || abs(prev.w - frame.width) > 0.05
-                || abs(prev.h - frame.height) > 0.05
-                || abs(prev.lens - lens) > 0.001
-                || abs(prev.fill - fill) > 0.001
-                || abs(prev.stretch - stretch) > 0.0005
-                || abs(prev.trackOpacity - trackOpacity) > 0.001
-        } else {
-            needsBackdropRefresh = true
-        }
-        if needsBackdropRefresh {
-            lastGlassRenderKey = (frame.origin.x, frame.origin.y, frame.width, frame.height, lens, fill, stretch, trackOpacity)
-            glass.invalidateBackground()
-        }
     }
 
     private func flightSwing(at time: CFTimeInterval) -> CGFloat {
@@ -1020,16 +943,17 @@ public class TheseusSwitch: UIControl {
     }
 
     private func landGlass() {
+        if clockReplayInFlight {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            setThumbX(releaseTargetX)
+            CATransaction.commit()
+            clockReplayInFlight = false
+        }
+        isLensVisible = false
+        glassPresentationGeneration += 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if clockReplayInFlight || programmaticTransitionInFlight || !glassRevealed {
-            setThumbX(releaseTargetX)
-        }
-        clockReplayInFlight = false
-        programmaticTransitionInFlight = false
-        isLensVisible = false
-        lastGlassRenderKey = nil
-        glassPresentationGeneration += 1
         thumbLayer.transform = CATransform3DIdentity
         thumbLayer.opacity = 1
         if let glass = theseusView {
@@ -1047,7 +971,6 @@ public class TheseusSwitch: UIControl {
         CATransaction.commit()
         glassRevealTime = nil
         setLensState(fill: 0, lens: 1)
-        scheduleIdleGlassTeardown()
     }
 
     private func hideGlass(
@@ -1062,7 +985,6 @@ public class TheseusSwitch: UIControl {
         }
 
         isLensVisible = false
-        lastGlassRenderKey = nil
         glassPresentationGeneration += 1
         glass.onPresent = nil
         glass.continuousUpdate = false
@@ -1095,16 +1017,12 @@ public class TheseusSwitch: UIControl {
             glass.pauseRendering()
             glass.isHidden = true
             self.glassShadowView?.isHidden = true
-            self.scheduleIdleGlassTeardown()
             completion?()
         }
     }
 
     private func teardownGlass() {
-        cancelIdleGlassTeardown()
         clockReplayInFlight = false
-        programmaticTransitionInFlight = false
-        lastGlassRenderKey = nil
         stopGlassLink()
         glassPresentationGeneration += 1
         theseusView?.onPresent = nil
@@ -1372,48 +1290,6 @@ public class TheseusSwitch: UIControl {
         updateTrackColor(animated: true, duration: Self.trackColorDuration)
     }
 
-    /// Visual-only liquid transition when a host drives UISwitch via
-    /// `setOn:animated:YES` (for example tapping the whole setting row).
-    /// Never emits events or haptics and stays fully cancelable on reuse/touch.
-    func playProgrammaticTransition(to value: Bool) {
-        guard _isOn != value else { return }
-        guard !isPressing, window != nil, !isHidden, !prefersReducedMotion, bounds.width > 0 else {
-            synchronizeNativeValue(value)
-            return
-        }
-        let startX = _isOn ? thumbOnX : thumbOffX
-        releaseGeneration += 1
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        teardownGlass()
-        thumbLayer.removeAllAnimations()
-        fillLayer.removeAllAnimations()
-        _isOn = value
-        visuallyOn = !value
-        updateTrackColor(animated: false)
-        setThumbX(startX, animated: false)
-        pressStartThumbX = startX
-        pressTargetX = startX
-        CATransaction.commit()
-        setupGlassIfNeeded()
-        visuallyOn = value
-        guard theseusView != nil else {
-            updateTrackColor(animated: true)
-            setThumbX(value ? thumbOnX : thumbOffX, animated: true)
-            return
-        }
-        programmaticTransitionInFlight = true
-        releaseTargetX = value ? thumbOnX : thumbOffX
-        pressBeginsAt = nil
-        flightAt = nil
-        flightStart = nil
-        pendingThumbX = nil
-        pendingFlight = true
-        releaseAt = CACurrentMediaTime() + Self.clockReplayMorphTime
-        showGlass()
-        updateTrackColor(animated: true, duration: Self.trackColorDuration)
-    }
-
     private func animateRelease(to newValue: Bool, cancelled: Bool) {
         let finalThumbFrame = thumbFrame(x: newValue ? thumbOnX : thumbOffX)
 
@@ -1434,7 +1310,6 @@ public class TheseusSwitch: UIControl {
             } else {
                 theseusView?.continuousUpdate = false
                 theseusView?.pauseRendering()
-                scheduleIdleGlassTeardown()
             }
             return
         }
@@ -1448,9 +1323,7 @@ public class TheseusSwitch: UIControl {
             pendingFlight = true
             releaseAt = pressedAt + Self.minimumLensTime
         } else {
-            if glassRevealed {
-                setThumbX(finalThumbFrame.origin.x, animated: false)
-            }
+            setThumbX(finalThumbFrame.origin.x, animated: false)
             let latency = usesIOS26Look ? Self.releaseLatency26 : Self.releaseLatency
             flightAt = now + latency
             releaseAt = max(now + latency, pressStartTime + Self.minimumLensTime)

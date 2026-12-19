@@ -11,7 +11,7 @@ public final class I27GSGlassPlatterView: UIView {
     private static let sRGBSpace: CGColorSpace? = CGColorSpace(name: CGColorSpace.sRGB)
     private static let darkBlurEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
     private static let lightBlurEffect = UIBlurEffect(style: .systemUltraThinMaterialLight)
-    private static let maxCacheEntries = 24
+    private static let maxCacheEntries = 16
 
     private struct EdgeCacheKey: Hashable {
         let tw, th, trimX, trimY: Int
@@ -43,6 +43,12 @@ public final class I27GSGlassPlatterView: UIView {
             self,
             selector: #selector(handleMemoryWarning),
             name: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMemoryWarning),
+            name: UIApplication.didEnterBackgroundNotification,
             object: nil
         )
     }

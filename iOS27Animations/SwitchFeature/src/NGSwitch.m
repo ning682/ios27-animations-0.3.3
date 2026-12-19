@@ -49,9 +49,6 @@ static void NGWithoutAnimation(void (^changes)(void)) {
     }];
 }
 static void NGScheduleSwitchSyncAfter(UISwitch *source, NSTimeInterval delay);
-@class NGSwitchBinding;
-static void NGRestoreParentClip(NGSwitchBinding *binding);
-static void NGUpdateParentClip(NGSwitchBinding *binding, UIView *parent);
 
 @interface NGSwitchBinding : NSObject
 @property(nonatomic,weak) UISwitch *source;
@@ -61,54 +58,13 @@ static void NGUpdateParentClip(NGSwitchBinding *binding, UIView *parent);
 @property(nonatomic) BOOL forwarding;
 @property(nonatomic) BOOL modifyingNative;
 @property(nonatomic) BOOL syncScheduled;
-@property(nonatomic) BOOL pendingAnimated;
 @property(nonatomic) BOOL refreshing;
 @property(nonatomic) BOOL refreshScheduled;
 @property(nonatomic) BOOL enabledKnown;
 @property(nonatomic) BOOL mirroredEnabled;
 @property(nonatomic) NSUInteger clockResetVersion;
-@property(nonatomic,weak) UIView *unclippedParent;
-@property(nonatomic) BOOL unclippedParentOriginal;
-@property(nonatomic) BOOL geometryKnown;
-@property(nonatomic,weak) UIView *lastParent;
-@property(nonatomic) CGPoint lastCenter;
-@property(nonatomic) CGAffineTransform lastTransform;
-@property(nonatomic) BOOL lastHidden;
 - (void)commit:(BOOL)value;
 @end
-
-static void NGRestoreParentClip(NGSwitchBinding *binding) {
-    UIView *parent = binding.unclippedParent;
-    if (parent) {
-        if (parent.clipsToBounds != binding.unclippedParentOriginal) {
-            parent.clipsToBounds = binding.unclippedParentOriginal;
-        }
-        binding.unclippedParent = nil;
-        binding.unclippedParentOriginal = NO;
-    }
-}
-
-// Many third-party apps wrap UISwitch in a tight clipsToBounds container
-// (e.g. 51x31pt) that slices off the expanded 59.3x39.7pt liquid glass lens.
-// Reversibly unclip only compact non-scroll wrappers; restore on reparent/removal.
-static void NGUpdateParentClip(NGSwitchBinding *binding, UIView *parent) {
-    if (NGIsClock() || !parent) return;
-    if (binding.unclippedParent && binding.unclippedParent != parent) {
-        NGRestoreParentClip(binding);
-    }
-    if ([parent isKindOfClass:UIScrollView.class] || [parent isKindOfClass:UIWindow.class]) return;
-    CGRect bounds = parent.bounds;
-    BOOL isTightWrapper = CGRectGetWidth(bounds) < 80.0 || CGRectGetHeight(bounds) < 56.0;
-    if (isTightWrapper && parent.clipsToBounds) {
-        if (binding.unclippedParent != parent) {
-            binding.unclippedParent = parent;
-            binding.unclippedParentOriginal = YES;
-        }
-        parent.clipsToBounds = NO;
-    } else if (!isTightWrapper && binding.unclippedParent == parent) {
-        NGRestoreParentClip(binding);
-    }
-}
 
 // A replay ticket belongs to a table + logical index path, never to a
 // reusable cell. The real native valueChanged is still delivered immediately.
@@ -213,10 +169,7 @@ static UITableView *NGClockBeginReplay(NGSwitchBinding *binding, BOOL value) {
 }
 
 @implementation NGSwitchBinding
-- (void)dealloc {
-    NGRestoreParentClip(self);
-    [_overlay removeFromSuperview];
-}
+- (void)dealloc { [_overlay removeFromSuperview]; }
 - (void)commit:(BOOL)value {
     UISwitch *source = self.source;
     if (!source || !source.enabled || !source.userInteractionEnabled || self.forwarding || self.overlay.hidden) return;
@@ -252,8 +205,6 @@ static void NGApplySwitchState(UISwitch *source, NGSwitchBinding *binding) {
     id<NGSwitchComponent> component = (id)binding.overlay;
     BOOL displayed = [(id)component isOn];
     BOOL native = source.isOn;
-    BOOL wantAnimated = binding.pendingAnimated;
-    binding.pendingAnimated = NO;
     BOOL enabled = source.enabled;
     BOOL enabledDirty = !binding.enabledKnown || binding.mirroredEnabled != enabled;
     NSString *label = source.accessibilityLabel;
@@ -261,12 +212,6 @@ static void NGApplySwitchState(UISwitch *source, NGSwitchBinding *binding) {
     BOOL alphaDirty = binding.overlay.alpha != binding.originalAlpha;
     BOOL clockDirty = NGIsClock() && (source.layer.opacity != 0 || [source.layer animationForKey:@"opacity"] != nil);
     if (displayed == native && !enabledDirty && !labelDirty && !alphaDirty && !clockDirty) return;
-    if (displayed != native && wantAnimated && !NGIsClock() &&
-        source.window && !source.hidden && !binding.overlay.hidden && !CGRectIsEmpty(source.bounds) &&
-        [component respondsToSelector:@selector(playProgrammaticTransition:)]) {
-        [component playProgrammaticTransition:native];
-        displayed = native;
-    }
     NGWithoutAnimation(^{
         // UIKit's animated flag describes the native control, not a user gesture
         // on our overlay. A same-value refresh must be a strict no-op.
@@ -327,26 +272,6 @@ void NGScheduleSwitchSync(UISwitch *source) {
     NGScheduleSwitchSyncAfter(source, 0);
 }
 
-void NGScheduleSwitchSyncAnimated(UISwitch *source, BOOL animated) {
-    if (animated && !NGIsClock() && NSThread.isMainThread) {
-        NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
-        if (binding && !binding.forwarding) binding.pendingAnimated = YES;
-    }
-    NGScheduleSwitchSync(source);
-}
-
-void NGPrewarmSwitchEngine(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        if (!NGBundleResources()) return;
-        Class component = NGSwitchComponentClass();
-        SEL sel = @selector(prewarmMetal);
-        if (component && [component respondsToSelector:sel]) {
-            ((void(*)(id, SEL))objc_msgSend)(component, sel);
-        }
-    });
-}
-
 BOOL NGClockHasSwitchOverlay(UISwitch *source) {
     if (!NGIsClock()) return NO;
     NGSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
@@ -359,7 +284,6 @@ void NGRemoveSwitch(UISwitch *source) {
     NGSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
     if (!binding) return;
     NGWithoutAnimation(^{
-        NGRestoreParentClip(binding);
         [binding.overlay removeFromSuperview];
         objc_setAssociatedObject(source,&kNGBindingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         source.alpha = binding.originalAlpha;
@@ -421,22 +345,7 @@ void NGSyncSwitchGeometry(UISwitch *source) {
     // Leave that proven path unchanged in this targeted fix.
     if (!NSThread.isMainThread || NGIsClock() || !NGSwitchFeatureEnabled()) return;
     if (!source.window) return;
-    NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
-    if (!binding) { NGRefreshSwitch(source); return; }
-    UIView *parent = source.superview;
-    if (binding.geometryKnown && parent && binding.lastParent == parent &&
-        binding.overlay.superview == parent && source.alpha == 0 && !source.isAccessibilityElement) {
-        BOOL hidden = source.hidden || CGRectIsEmpty(source.bounds);
-        CGPoint center = [source convertPoint:CGPointMake(CGRectGetMidX(source.bounds), CGRectGetMidY(source.bounds)) toView:parent];
-        center.x -= source.transform.tx;
-        center.y -= source.transform.ty;
-        if (binding.lastHidden == hidden &&
-            CGPointEqualToPoint(binding.lastCenter, center) &&
-            CGAffineTransformEqualToTransform(binding.lastTransform, source.transform) &&
-            binding.overlay.userInteractionEnabled == source.userInteractionEnabled) {
-            return;
-        }
-    }
+    if (!objc_getAssociatedObject(source, &kNGBindingKey)) { NGRefreshSwitch(source); return; }
     NGScheduleRefresh(source);
 }
 
@@ -444,25 +353,11 @@ void NGRefreshSwitch(UISwitch *source) {
     if (NGIsQQSwitchHost()) { NGQQRefreshSwitch(source); return; }
     if (!NSThread.isMainThread || ![source isKindOfClass:UISwitch.class]) return;
     if (!NGSwitchFeatureEnabled()) { NGRemoveSwitch(source); return; }
+    if (!source.superview || !source.window || CGRectIsEmpty(source.bounds)) { NGRemoveSwitch(source); return; }
     NGSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
-    if (!source.superview || !source.window || CGRectIsEmpty(source.bounds)) {
-        if (NGIsClock()) { NGRemoveSwitch(source); return; }
-        if (binding) {
-            // Keep the lightweight overlay shell across off-screen cell reuse /
-            // transient layout passes instead of tearing down and reallocating.
-            // TheseusSwitch.didMoveToWindow already releases all Metal resources.
-            binding.geometryKnown = NO;
-            if (binding.overlay && !binding.overlay.hidden) {
-                NGWithoutAnimation(^{ binding.overlay.hidden = YES; });
-            }
-            if (!source.superview) NGRestoreParentClip(binding);
-        }
-        return;
-    }
     BOOL newlyBound = !binding;
     if (!binding) {
         if (!NGBundleResources()) return; // Do not hide a working native control if resources are missing.
-        NGPrewarmSwitchEngine();
         binding = [NGSwitchBinding new]; binding.source = source;
         binding.originalAlpha = source.alpha; binding.originalAccessibility = source.isAccessibilityElement;
         Class component = NGSwitchComponentClass(); if (!component) return;
@@ -515,15 +410,7 @@ static void NGPerformRefresh(UISwitch *source) {
     if (!NSThread.isMainThread || !NGSwitchFeatureEnabled()) { NGRemoveSwitch(source); return; }
     NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
     if (!binding || binding.refreshing) return;
-    if (!binding.overlay) { NGRemoveSwitch(source); return; }
-    if (!source.superview || !source.window || CGRectIsEmpty(source.bounds)) {
-        binding.geometryKnown = NO;
-        if (!binding.overlay.hidden) {
-            NGWithoutAnimation(^{ binding.overlay.hidden = YES; });
-        }
-        if (!source.superview) NGRestoreParentClip(binding);
-        return;
-    }
+    if (!source.superview || !source.window || CGRectIsEmpty(source.bounds) || !binding.overlay) { NGRemoveSwitch(source); return; }
     binding.refreshing = YES;
     UIView *parent = source.superview;
     // Do not call NGPerformRefresh transaction if nothing changed.
@@ -543,7 +430,6 @@ static void NGPerformRefresh(UISwitch *source) {
         @try {
             NGWithoutAnimation(^{
                 if (binding.overlay.superview != parent) { [binding.overlay removeFromSuperview]; [parent insertSubview:binding.overlay aboveSubview:source]; }
-                NGUpdateParentClip(binding, parent);
                 NGApplySwitchGeometry(source, binding, parent);
                 if (binding.overlay.userInteractionEnabled != source.userInteractionEnabled) binding.overlay.userInteractionEnabled = source.userInteractionEnabled;
                 binding.modifyingNative = YES;
@@ -553,14 +439,8 @@ static void NGPerformRefresh(UISwitch *source) {
             });
         } @finally { binding.refreshing = NO; binding.modifyingNative = NO; }
     } else {
-        NGUpdateParentClip(binding, parent);
         binding.refreshing = NO;
     }
-    binding.geometryKnown = YES;
-    binding.lastParent = parent;
-    binding.lastCenter = center;
-    binding.lastTransform = source.transform;
-    binding.lastHidden = hidden;
     NGApplySwitchState(source, binding);
 }
 

@@ -55,8 +55,6 @@ def check():
     performance_sources()
     raw, variants = upstream.shader_inputs()
     require(set(variants) == {'NG', 'GF'}, 'Missing original shader variant')
-    gf_opt = load('i27ld_folder_shader', HERE / 'folder_fast_shader.py')
-    variants = {**variants, 'GF': gf_opt.optimize(variants['GF'])}
     print(f'Liquid Desktop: {len(expect)} original files verified ({PIN})', flush=True)
     return upstream, {'default': raw, **variants}
 
@@ -112,7 +110,6 @@ def stage_payload(stage, scheme, receipt, profile=False):
                     for folder in ('src','backboard','packaging/include')]
         adapters = {'Upstream/Folder/src/GFFolder.mm': HERE/'FolderSettings.mm',
                     'Integration/DockDefaults.m': HERE/'DockSettings.m',
-                    'Upstream/Dock/src/Tweak.m': tmp/'I27LD_DockTweak.m',
                     'Upstream/Dock/src/NGDock.mm': tmp/'I27LD_NGDock.mm',
                     'Upstream/Folder/backboard/GFBackboardRender.mm': tmp/'GFBackboardRender.mm',
                     'Upstream/Dock/backboard/NGBackboardRender.mm': tmp/'NGBackboardRender.mm',
