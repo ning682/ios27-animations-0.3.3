@@ -41,12 +41,14 @@ final class BackgroundCaptureDraw {
         }
     }
 
+    private static let sharedColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
     private let device: MTLDevice
     private var resources: [CaptureResources] = []
     private var resourceClock: UInt64 = 0
-    private let maxCachedSizes = 3
-    private let maxCachedBytes = 32 * 1024 * 1024
-    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private let maxCachedSizes = 2
+    private let maxCachedBytes = 4 * 1024 * 1024
+    private var colorSpace: CGColorSpace { Self.sharedColorSpace }
 
     init(device: MTLDevice) {
         self.device = device

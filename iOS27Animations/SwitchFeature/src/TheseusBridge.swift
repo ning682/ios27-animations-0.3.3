@@ -62,6 +62,12 @@ final class NGTheseusSwitch: UIView {
     @objc(replayClockTransition:) func replayClockTransition(_ value: Bool) {
         toggle.replayClockTransition(to: value)
     }
+    @objc(playProgrammaticTransition:) func playProgrammaticTransition(_ value: Bool) {
+        toggle.playProgrammaticTransition(to: value)
+    }
+    @objc static func prewarmMetal() {
+        MetalContext.prewarm()
+    }
     @objc func clockTouchActive() -> Bool { toggle.clockTouchActive }
     @objc(setControlEnabled:) func setControlEnabled(_ enabled: Bool) {
         if toggle.isEnabled != enabled { toggle.isEnabled = enabled }

@@ -94,7 +94,10 @@ static void NGApplySwitchFeaturePreference(void) {
 static void NGRecoverSwitchConfiguration(void) {
     NGPublishSwitchPreferenceIfTrusted();
     NGApplySwitchFeaturePreference();
-    if (NGSwitchFeatureEnabled()) NGRefreshVisibleSwitches();
+    if (NGSwitchFeatureEnabled()) {
+        NGPrewarmSwitchEngine();
+        NGRefreshVisibleSwitches();
+    }
 }
 
 static void NGSwitchPreferenceChanged(__unused CFNotificationCenterRef center, __unused void *observer,
@@ -139,7 +142,7 @@ static void NGSwitchOnAnimated(UISwitch *s,SEL c,BOOL v,BOOL a) {
         if (NGClockHasSwitchOverlay(s)) NGClockNativeWithoutAnimation(^{ gSWOnAnimated(s,c,v,NO); });
         else gSWOnAnimated(s,c,v,a);
     }
-    NGScheduleSwitchSync(s);
+    NGScheduleSwitchSyncAnimated(s, a);
 }
 static void NGHookSwitchEnabled(UISwitch *s,SEL c,BOOL v) { if (gSWEnabled) gSWEnabled(s,c,v); if (NGSwitchFeatureEnabled()) NGScheduleSwitchSync(s); else NGRemoveSwitch(s); }
 static void NGSwitchHidden(UISwitch *s,SEL c,BOOL v) { if (gSWHidden) gSWHidden(s,c,v); if (NGSwitchFeatureEnabled()) NGRefreshSwitch(s); else NGRemoveSwitch(s); }

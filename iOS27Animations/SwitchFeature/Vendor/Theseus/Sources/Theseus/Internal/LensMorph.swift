@@ -120,9 +120,11 @@ enum LensMorph {
         layer.transform = to
     }
 
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+
     static func sRGBComponents(_ color: CGColor?) -> [CGFloat]? {
         guard let color = color,
-              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let space = sRGBColorSpace,
               let converted = color.converted(to: space, intent: .defaultIntent, options: nil),
               let components = converted.components,
               components.count == 4 else { return nil }

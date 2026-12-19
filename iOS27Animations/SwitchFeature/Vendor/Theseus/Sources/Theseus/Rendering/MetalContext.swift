@@ -25,6 +25,7 @@ final class MetalContext {
 
     let eventListener: MTLSharedEventListener
     private let eventNotificationQueue: DispatchQueue
+    let sharedTexturePool: TexturePool
 
     static func prewarm() {
         _ = prewarmOnce
@@ -59,6 +60,7 @@ final class MetalContext {
         self.eventListener = MTLSharedEventListener(
             dispatchQueue: self.eventNotificationQueue
         )
+        self.sharedTexturePool = TexturePool(device: device, maxBytes: 4 * 1024 * 1024, maxCount: 12)
 
         do {
             try setupPipelineStates()
@@ -66,6 +68,21 @@ final class MetalContext {
         } catch {
             print("MetalContext: Failed to setup pipeline states: \(error)")
             return nil
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.sharedTexturePool.drain()
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.sharedTexturePool.drain()
         }
     }
 

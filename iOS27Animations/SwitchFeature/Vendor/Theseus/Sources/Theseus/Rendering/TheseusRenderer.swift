@@ -33,6 +33,12 @@ final class TheseusRenderer: NSObject {
     private let blurKernelCalculator: BlurKernelCalculator
     private let frostCoarseKernel: BlurKernelCalculator
     private let frostFillKernel: BlurKernelCalculator
+    private let blurPassDescriptor = MTLRenderPassDescriptor()
+    private let compositePassDescriptor = MTLRenderPassDescriptor()
+    private static let emptyMergeShapes: [MergeShapeParams] = Array(
+        repeating: MergeShapeParams(center: .zero, halfSize: .zero, cornerRadius: 0),
+        count: MergeShapeLimits.maxShapes
+    )
 
     private var displayLink: DisplayLinkDriver.Link?
     private var lastRenderedDisplayTimestamp: CFTimeInterval?
@@ -152,10 +158,15 @@ final class TheseusRenderer: NSObject {
         self.metalLayer = metalLayer
         self.sourceView = sourceView
 
-        self.texturePool = TexturePool(device: context.device)
+        self.texturePool = context.sharedTexturePool
         self.blurKernelCalculator = BlurKernelCalculator(device: context.device)
         self.frostCoarseKernel = BlurKernelCalculator(device: context.device)
         self.frostFillKernel = BlurKernelCalculator(device: context.device)
+        self.blurPassDescriptor.colorAttachments[0].loadAction = .dontCare
+        self.blurPassDescriptor.colorAttachments[0].storeAction = .store
+        self.compositePassDescriptor.colorAttachments[0].loadAction = .clear
+        self.compositePassDescriptor.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        self.compositePassDescriptor.colorAttachments[0].storeAction = .store
 
         // The backing store, not the property: self is not ready until super.init.
         let settings = TheseusSettings.shared
@@ -179,7 +190,7 @@ final class TheseusRenderer: NSObject {
         currentRefractionQuality = TheseusSettings.shared.effectiveRefractionQuality
 
         displayLink = DisplayLinkDriver.shared.add(
-            framesPerSecond: .fps(continuousUpdate ? 60 : currentRefractionQuality.frameRate),
+            framesPerSecond: .fps((continuousUpdate || usesNonblockingDrawableAcquisition) ? 60 : currentRefractionQuality.frameRate),
             priority: .render
         ) { [weak self] _ in
             self?.render()
@@ -290,7 +301,6 @@ final class TheseusRenderer: NSObject {
     // No change to CAMetalLayer/drawable, last presented image, or animation state.
     // Metal command buffers keep submitted textures alive until the GPU is done.
     private func purgeCachedResources() {
-        texturePool.drain()
         viewLayerCapture?.invalidate()
         backgroundCaptureDraw?.invalidate()
         itemLayerContext = nil
@@ -481,7 +491,9 @@ final class TheseusRenderer: NSObject {
         let viewFrame = metalLayer.frame
         let captureRegion = calculateCaptureRegion(viewFrame: viewFrame, in: sourceView)
 
-        let renderScale = currentRefractionQuality.renderScale
+        let rawRenderScale = currentRefractionQuality.renderScale
+        let isSmallLens = viewFrame.width <= 120 && viewFrame.height <= 120
+        let renderScale = (usesNonblockingDrawableAcquisition && isSmallLens) ? max(rawRenderScale, 0.5) : rawRenderScale
 
         let sourceTexture: MTLTexture
         var capturedSurface: (capture: ViewLayerCapture, surface: IOSurface, generation: UInt64)?
@@ -547,11 +559,22 @@ final class TheseusRenderer: NSObject {
             ?? configuration.effectiveBlurRadius(for: currentQuality, pixelsPerPoint: pixelsPerPoint)
         let effectiveSigma = Float(min(detailSigma ?? configuration.effectiveSigma * pixelsPerPoint, CGFloat(effectiveRadius) * 0.5))
 
-        guard let weightsBuffer = blurKernelCalculator.weightsBuffer(
-            radius: effectiveRadius,
-            sigma: effectiveSigma
-        ) else {
-            return false
+        let usesQuarterBlur = glassRim.map { rim in
+            let frost = rim.frost(tintAmount: tintAmount)
+            return frost.blend > 0 || frost.cover > 0 || rim.coarseSigma(tintAmount: tintAmount) * pixelsPerPoint >= Self.quarterBlurPixels
+        } ?? false
+        let averagesInterior = configuration.refraction.interiorAverage > 0 && glassRim == nil
+        let bypassBlur = effectiveRadius == 0 && glassRim == nil && !averagesInterior
+
+        var weightsBuffer: MTLBuffer?
+        if !bypassBlur {
+            guard let buffer = blurKernelCalculator.weightsBuffer(
+                radius: effectiveRadius,
+                sigma: effectiveSigma
+            ) else {
+                return false
+            }
+            weightsBuffer = buffer
         }
 
         guard let commandBuffer = context.commandQueue.makeCommandBuffer() else {
@@ -561,60 +584,69 @@ final class TheseusRenderer: NSObject {
         let textureWidth = sourceTexture.width
         let textureHeight = sourceTexture.height
 
-        let usesQuarterBlur = glassRim.map { rim in
-            let frost = rim.frost(tintAmount: tintAmount)
-            return frost.blend > 0 || frost.cover > 0 || rim.coarseSigma(tintAmount: tintAmount) * pixelsPerPoint >= Self.quarterBlurPixels
-        } ?? false
-        let averagesInterior = configuration.refraction.interiorAverage > 0 && glassRim == nil
-        guard let intermediateTexture1 = texturePool.checkout(width: textureWidth, height: textureHeight) else {
-            return false
-        }
-        guard let intermediateTexture2 = texturePool.checkout(width: textureWidth, height: textureHeight, mipmapped: usesQuarterBlur || averagesInterior) else {
-            texturePool.checkin(intermediateTexture1, generation: poolGeneration)
-            return false
-        }
+        var intermediateTexture1: MTLTexture?
+        var intermediateTexture2: MTLTexture?
+        let blurredTexture: MTLTexture
+        let frostTextures: FrostTextures?
 
-        var blurUniforms = GaussianBlurParams(
-            texelSize: SIMD2<Float>(1.0 / Float(textureWidth), 1.0 / Float(textureHeight)),
-            blurRadius: Int32(effectiveRadius),
-            encodedAverage: glassRim == nil ? 0 : 1
-        )
+        if bypassBlur {
+            blurredTexture = sourceTexture
+            frostTextures = nil
+        } else {
+            guard let t1 = texturePool.checkout(width: textureWidth, height: textureHeight) else {
+                return false
+            }
+            guard let t2 = texturePool.checkout(width: textureWidth, height: textureHeight, mipmapped: usesQuarterBlur || averagesInterior) else {
+                texturePool.checkin(t1, generation: poolGeneration)
+                return false
+            }
+            intermediateTexture1 = t1
+            intermediateTexture2 = t2
 
-        encodeBlurPass(
-            commandBuffer: commandBuffer,
-            sourceTexture: sourceTexture,
-            destinationTexture: intermediateTexture1,
-            uniforms: &blurUniforms,
-            weightsBuffer: weightsBuffer,
-            isHorizontal: false
-        )
+            var blurUniforms = GaussianBlurParams(
+                texelSize: SIMD2<Float>(1.0 / Float(textureWidth), 1.0 / Float(textureHeight)),
+                blurRadius: Int32(effectiveRadius),
+                encodedAverage: glassRim == nil ? 0 : 1
+            )
 
-        encodeBlurPass(
-            commandBuffer: commandBuffer,
-            sourceTexture: intermediateTexture1,
-            destinationTexture: intermediateTexture2,
-            uniforms: &blurUniforms,
-            weightsBuffer: weightsBuffer,
-            isHorizontal: true
-        )
+            encodeBlurPass(
+                commandBuffer: commandBuffer,
+                sourceTexture: sourceTexture,
+                destinationTexture: t1,
+                uniforms: &blurUniforms,
+                weightsBuffer: weightsBuffer!,
+                isHorizontal: false
+            )
 
-        let frostTextures = glassRim.map { rim in
-            encodeFrostBlurs(commandBuffer: commandBuffer, from: intermediateTexture2, rim: rim, tintAmount: tintAmount, pixelsPerPoint: pixelsPerPoint)
+            encodeBlurPass(
+                commandBuffer: commandBuffer,
+                sourceTexture: t1,
+                destinationTexture: t2,
+                uniforms: &blurUniforms,
+                weightsBuffer: weightsBuffer!,
+                isHorizontal: true
+            )
+
+            frostTextures = glassRim.map { rim in
+                encodeFrostBlurs(commandBuffer: commandBuffer, from: t2, rim: rim, tintAmount: tintAmount, pixelsPerPoint: pixelsPerPoint)
+            }
+
+            if averagesInterior, t2.mipmapLevelCount > 1,
+               let blit = commandBuffer.makeBlitCommandEncoder() {
+                let linearView = t2.pixelFormat == .bgra8Unorm
+                    ? t2.makeTextureView(pixelFormat: .bgra8Unorm_srgb)
+                    : nil
+                blit.generateMipmaps(for: linearView ?? t2)
+                blit.endEncoding()
+            }
+            blurredTexture = t2
         }
 
         let outputSize = SIMD2<Float>(Float(drawable.texture.width), Float(drawable.texture.height))
-        if averagesInterior, intermediateTexture2.mipmapLevelCount > 1,
-           let blit = commandBuffer.makeBlitCommandEncoder() {
-            let linearView = intermediateTexture2.pixelFormat == .bgra8Unorm
-                ? intermediateTexture2.makeTextureView(pixelFormat: .bgra8Unorm_srgb)
-                : nil
-            blit.generateMipmaps(for: linearView ?? intermediateTexture2)
-            blit.endEncoding()
-        }
 
         let compositeEncoded = encodeRefractionCompositePass(
             commandBuffer: commandBuffer,
-            blurredTexture: intermediateTexture2,
+            blurredTexture: blurredTexture,
             originalSourceTexture: sourceTexture,
             itemTexture: itemTexture,
             frostTextures: frostTextures,
@@ -640,6 +672,8 @@ final class TheseusRenderer: NSObject {
         }
 
         let completedCapture = capturedSurface
+        let completedT1 = intermediateTexture1
+        let completedT2 = intermediateTexture2
         frameEvent.notify(
             context.eventListener,
             atValue: frameValue
@@ -651,8 +685,12 @@ final class TheseusRenderer: NSObject {
 
             self.lastCompletedFrame = value
 
-            self.texturePool.checkin(intermediateTexture1, generation: poolGeneration)
-            self.texturePool.checkin(intermediateTexture2, generation: poolGeneration)
+            if let t1 = completedT1 {
+                self.texturePool.checkin(t1, generation: poolGeneration)
+            }
+            if let t2 = completedT2 {
+                self.texturePool.checkin(t2, generation: poolGeneration)
+            }
             for texture in frostTextures?.pooled ?? [] {
                 self.texturePool.checkin(texture, generation: poolGeneration)
             }
@@ -764,12 +802,10 @@ final class TheseusRenderer: NSObject {
         weightsBuffer: MTLBuffer,
         isHorizontal: Bool
     ) {
-        let renderPassDescriptor = MTLRenderPassDescriptor()
-        renderPassDescriptor.colorAttachments[0].texture = destinationTexture
-        renderPassDescriptor.colorAttachments[0].loadAction = .dontCare
-        renderPassDescriptor.colorAttachments[0].storeAction = .store
+        blurPassDescriptor.colorAttachments[0].texture = destinationTexture
+        defer { blurPassDescriptor.colorAttachments[0].texture = nil }
 
-        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: blurPassDescriptor) else {
             return
         }
 
@@ -791,14 +827,14 @@ final class TheseusRenderer: NSObject {
     /// View points -> drawable pixels (scale plus padding), then divided by the
     /// stretch scale to match the shader's space for the primary shape.
     private func makeMergeShapeArray(scale: CGFloat) -> ([MergeShapeParams], Int) {
+        if configuration.shape.mergedShapes.isEmpty {
+            return (Self.emptyMergeShapes, 0)
+        }
         let stretch = configuration.morph.scale
         let padding = drawPadding
         let paddingX = padding.x * scale
         let paddingY = padding.y * scale
-        var array = [MergeShapeParams](
-            repeating: MergeShapeParams(center: .zero, halfSize: .zero, cornerRadius: 0),
-            count: MergeShapeLimits.maxShapes
-        )
+        var array = Self.emptyMergeShapes
         let mergedShapes = configuration.shape.mergedShapes.prefix(MergeShapeLimits.maxShapes)
         for (index, shape) in mergedShapes.enumerated() {
             let centerX = (shape.frame.midX * scale + paddingX) / max(stretch.x, 0.0001)
@@ -824,13 +860,10 @@ final class TheseusRenderer: NSObject {
         destinationTexture: MTLTexture,
         viewSize: SIMD2<Float>
     ) -> Bool {
-        let renderPassDescriptor = MTLRenderPassDescriptor()
-        renderPassDescriptor.colorAttachments[0].texture = destinationTexture
-        renderPassDescriptor.colorAttachments[0].loadAction = .clear
-        renderPassDescriptor.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-        renderPassDescriptor.colorAttachments[0].storeAction = .store
+        compositePassDescriptor.colorAttachments[0].texture = destinationTexture
+        defer { compositePassDescriptor.colorAttachments[0].texture = nil }
 
-        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: compositePassDescriptor) else {
             return false
         }
 
@@ -1227,7 +1260,7 @@ final class TheseusRenderer: NSObject {
     private func updateDisplayLinkFrameRate() {
         guard let link = displayLink else { return }
 
-        let targetFPS = continuousUpdate ? 60 : currentRefractionQuality.frameRate
+        let targetFPS = (continuousUpdate || usesNonblockingDrawableAcquisition) ? 60 : currentRefractionQuality.frameRate
         link.preferredFramesPerSecond = targetFPS
     }
 

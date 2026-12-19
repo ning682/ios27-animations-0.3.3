@@ -61,9 +61,7 @@ final class IdleResourceCache<Key: Hashable, Resource> {
 
 final class TexturePool {
     private let device: MTLDevice
-    private let cache = IdleResourceCache<TextureDimensions, MTLTexture>(
-        maxBytes: 8 * 1024 * 1024, maxCount: 24
-    )
+    private let cache: IdleResourceCache<TextureDimensions, MTLTexture>
 
     struct TextureDimensions: Hashable {
         let width: Int
@@ -72,7 +70,12 @@ final class TexturePool {
         let mipmapped: Bool
     }
 
-    init(device: MTLDevice) { self.device = device }
+    init(device: MTLDevice, maxBytes: Int = 4 * 1024 * 1024, maxCount: Int = 12) {
+        self.device = device
+        self.cache = IdleResourceCache<TextureDimensions, MTLTexture>(
+            maxBytes: maxBytes, maxCount: maxCount
+        )
+    }
     var generation: UInt64 { cache.generation }
 
     func checkout(width: Int, height: Int, format: MTLPixelFormat = .bgra8Unorm, mipmapped: Bool = false) -> MTLTexture? {
