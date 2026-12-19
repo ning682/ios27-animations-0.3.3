@@ -26,7 +26,7 @@ for token in ['systemUltraThinMaterialDark','systemUltraThinMaterialLight','a.fr
 assert menu.index('insertSubview:glass atIndex:0') < menu.index('Reconcile(s,found)')
 for token in ['_clampedCornerRadius','MIN(cfg.radius','icon.frame=a','t.origin.x = CGRectGetMaxX(i)+12','Reconcile(s,nil)','bgView','obscuringMaterialView','s.busy','dispatch_once','prepareForReuse','locationInView:list','kCAGradientLayerRadial','Fade(pill','v.userInteractionEnabled = NO','UIAccessibilityIsReduceTransparencyEnabled']:
     assert token in menu, token
-for token in ['[UIVisualEffectView alloc]', 'addGestureRecognizer:', 'sendActionsForControlEvents:', 'CADisplayLink', 'snapshotView', 'setFont:', 'PlatformMetrics', 'list.frame =', 'fx.frame =', 'cell.frame =']:
+for token in ['[UIVisualEffectView alloc]', 'addGestureRecognizer:', 'sendActionsForControlEvents:', 'CADisplayLink', 'snapshotView', 'setFont:', 'list.frame =', 'fx.frame =', 'cell.frame =']:
     assert token not in menu, token
 assert set(re.findall(r'^ +Install\((\w+),', menu, re.M))=={'listClass','menu','cell','content'}
 assert 'overrideUserInterfaceStyle = .light' not in glass and 'platter.alpha' not in glass
@@ -98,3 +98,7 @@ assert 'L3_SNAPSHOT' not in header+prefs+menu and 'L3Current(stateToken)' in men
 assert 'notify_get_state' in header and 'notify_set_state' in header and 'return off' in header
 assert 'UIApplicationWillEnterForegroundNotification' in menu
 assert prefs.index('CFPreferencesSynchronize(') < prefs.index('if (!PublishValues(values))')
+
+assert '_UIContextMenuReusableSeparatorView' in menu and 'SepSetHidden' in menu and 'CVLayout' in menu
+assert '_SFSettingsAlertContentController' in menu and '_UIPopoverView' in menu
+assert 'ApplyMetricsHide' in menu and '_UIContextMenuPlatformMetrics' in menu

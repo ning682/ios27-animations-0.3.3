@@ -25,6 +25,36 @@ public final class L3GlassPlatterView: UIView {
         let bounds: CGRect
         let radius: CGFloat
     }
+    private struct EdgeTileKey: Hashable {
+        let width, height: Int
+        let bodyW, bodyH, bodyX, bodyY: Int
+        let radiusQ, scaleQ: Int
+        let dark: Bool
+    }
+    private struct ShadowTileKey: Hashable {
+        let width, height: Int
+        let barW, barH: Int
+        let radiusQ: Int
+    }
+    private static var edgeCache: [EdgeTileKey: (shade: CGImage, glow: CGImage)] = [:]
+    private static var edgeCacheOrder: [EdgeTileKey] = []
+    private static var shadowCache: [ShadowTileKey: CGImage] = [:]
+    private static var shadowCacheOrder: [ShadowTileKey] = []
+    private static var memoryObserverInstalled = false
+    private static func installMemoryObserverIfNeeded() {
+        guard !memoryObserverInstalled else { return }
+        memoryObserverInstalled = true
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            edgeCache.removeAll(keepingCapacity: false)
+            edgeCacheOrder.removeAll(keepingCapacity: false)
+            shadowCache.removeAll(keepingCapacity: false)
+            shadowCacheOrder.removeAll(keepingCapacity: false)
+        }
+    }
     private var edgeKey: EdgeKey?
     private var shadowKey: ShadowKey?
 
@@ -165,8 +195,34 @@ public final class L3GlassPlatterView: UIView {
         // Include the 1pt outer rim, pixel rounding and two guard pixels.
         let cap = Int(ceil(max(cornerRadius * scale, 56) + scale)) + 3
         let tile = Tile(frame.size, scale: scale, cap: cap)
-        let images = Self.edgeImages(tile: tile, body: body, radius: cornerRadius, scale: scale, isDark: dark)
-        guard let shade = images.shade, let glow = images.glow else { return }
+        Self.installMemoryObserverIfNeeded()
+        let cacheKey = EdgeTileKey(
+            width: tile.width,
+            height: tile.height,
+            bodyW: tile.trimX == 0 ? Int((body.width * scale).rounded()) : -1,
+            bodyH: tile.trimY == 0 ? Int((body.height * scale).rounded()) : -1,
+            bodyX: Int((body.minX * scale).rounded()),
+            bodyY: Int((body.minY * scale).rounded()),
+            radiusQ: Int((min(max(cornerRadius, 0), min(body.width, body.height) / 2) * scale * 4).rounded()),
+            scaleQ: Int((scale * 10).rounded()),
+            dark: dark
+        )
+        let shade: CGImage
+        let glow: CGImage
+        if let cached = Self.edgeCache[cacheKey] {
+            shade = cached.shade
+            glow = cached.glow
+        } else {
+            let images = Self.edgeImages(tile: tile, body: body, radius: cornerRadius, scale: scale, isDark: dark)
+            guard let s = images.shade, let g = images.glow else { return }
+            shade = s; glow = g
+            if Self.edgeCacheOrder.count >= 4 {
+                let oldest = Self.edgeCacheOrder.removeFirst()
+                Self.edgeCache.removeValue(forKey: oldest)
+            }
+            Self.edgeCache[cacheKey] = (s, g)
+            Self.edgeCacheOrder.append(cacheKey)
+        }
         edgeKey = key
         edgeShadeLayer.frame = frame; edgeGlowLayer.frame = frame
         edgeShadeLayer.contentsCenter = tile.center; edgeGlowLayer.contentsCenter = tile.center
@@ -202,8 +258,28 @@ public final class L3GlassPlatterView: UIView {
         let tile = Tile(outer.size, scale: scale, cap: cap)
         let bar = CGSize(width: size.width - CGFloat(tile.trimX) / scale,
                          height: size.height - CGFloat(tile.trimY) / scale)
-        guard let image = Self.shadowImage(tile: tile, bar: bar, cornerRadius: corner, margin: margin, sigma: sigma,
-                                           offset: offset, opacity: 0.012, scale: scale) else { return }
+        Self.installMemoryObserverIfNeeded()
+        let sKey = ShadowTileKey(
+            width: tile.width,
+            height: tile.height,
+            barW: Int((bar.width * scale).rounded()),
+            barH: Int((bar.height * scale).rounded()),
+            radiusQ: Int((corner * scale * 4).rounded())
+        )
+        let image: CGImage
+        if let cached = Self.shadowCache[sKey] {
+            image = cached
+        } else {
+            guard let rendered = Self.shadowImage(tile: tile, bar: bar, cornerRadius: corner, margin: margin, sigma: sigma,
+                                                  offset: offset, opacity: 0.012, scale: scale) else { return }
+            image = rendered
+            if Self.shadowCacheOrder.count >= 4 {
+                let oldest = Self.shadowCacheOrder.removeFirst()
+                Self.shadowCache.removeValue(forKey: oldest)
+            }
+            Self.shadowCache[sKey] = rendered
+            Self.shadowCacheOrder.append(sKey)
+        }
         shadowKey = key
         shadowLayer.contentsScale = scale
         shadowLayer.contentsCenter = tile.center

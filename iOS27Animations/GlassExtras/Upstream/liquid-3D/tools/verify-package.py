@@ -101,7 +101,7 @@ def verify(deb, scheme):
     require(control.get('Architecture') == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), 'Wrong architecture')
     require(control.get('Name') == 'liquid 3D' and control.get('Package') == 'com.ning.liquid3d', 'Wrong package identity')
     require(control.get('Author') == 'Ning' and control.get('Maintainer') == 'Ning', 'Wrong authorship')
-    require(control.get('Version') == '0.1.7', 'Wrong version')
+    require(control.get('Version') == '0.1.11', 'Wrong version')
     depends = 'mobilesubstrate, firmware (>= 17.0), preferenceloader' + (', roothide (>= 0.0.1)' if scheme == 'roothide' else '')
     require(control.get('Depends') == depends and int(control.get('Installed-Size', '0')) > 0, 'Wrong dependencies or size')
     prefix = 'var/jb/' if scheme == 'rootless' else ''

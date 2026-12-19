@@ -9,8 +9,8 @@ make = (app/'Makefile').read_text()
 settings = app/'Prefs/Resources'
 root = plistlib.loads((settings/'Root.plist').read_bytes())['items']
 for repo, count, pin, src, dest, page in [
-    ('liquid-3D', 28, '81f5ec5c7dccfa658cd0e377f7913bb2656fb0e9', 'src','Liquid3D','Glass3D'),
-    ('LiquidAlert', 29, 'cbc2fc9787d3c9e45464ef0af1a05668824d53c7', 'Sources','LiquidAlert','PopupGlass')]:
+    ('liquid-3D', 28, '24eb950d77eec591f4eb7ecff143fa05d1b62987', 'src','Liquid3D','Glass3D'),
+    ('LiquidAlert', 29, 'aabd30c5353a5cc60fbac4360e6eafebfad44229', 'Sources','LiquidAlert','PopupGlass')]:
     rec = manifest[repo]
     original = g/'Upstream'/repo
     assert rec['commit']==pin and len(rec['files'])==count

@@ -332,22 +332,22 @@ static void LAPlayAlertEntrance(CALayer *layer, BOOL native) {
         CABasicAnimation *fade=[CABasicAnimation animationWithKeyPath:@"opacity"];
         fade.fromValue=@0; fade.toValue=@1; fade.duration=reduced ? .16 : .21;
         fade.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        fade.fillMode=kCAFillModeBackwards;
+        if (@available(iOS 15.0, *)) fade.preferredFrameRateRange=CAFrameRateRangeMake(80,120,120);
         [layer addAnimation:fade forKey:@"la.entry.fade"];
     }
     if (reduced) return;
-    CAKeyframeAnimation *motion=[CAKeyframeAnimation animationWithKeyPath:@"transform"];
-    const CGFloat progress[]={.90,1.025,.993,1.0};
-    NSMutableArray<NSValue *> *values=[NSMutableArray array];
-    for (NSUInteger i=0;i<sizeof(progress)/sizeof(progress[0]);i++) {
-        CGFloat k=progress[i];
-        [values addObject:[NSValue valueWithCATransform3D:CATransform3DMakeScale(k,k,1)]];
-    }
+    CASpringAnimation *motion=[CASpringAnimation animationWithKeyPath:@"transform.scale"];
     motion.additive=YES;
-    motion.values=values;
-    motion.duration=.40;
-    motion.keyTimes=@[@0,@.55,@.80,@1];
-    CAMediaTimingFunction *ease=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-    motion.timingFunctions=@[ease,ease,ease];
+    motion.fromValue=@(-0.10);
+    motion.toValue=@0.0;
+    motion.mass=1.0;
+    motion.stiffness=360.0;
+    motion.damping=20.0;
+    motion.initialVelocity=1.0;
+    motion.duration=motion.settlingDuration;
+    motion.fillMode=kCAFillModeBackwards;
+    if (@available(iOS 15.0, *)) motion.preferredFrameRateRange=CAFrameRateRangeMake(80,120,120);
     [layer addAnimation:motion forKey:@"la.entry.motion"];
 }
 
@@ -514,6 +514,7 @@ static void LAPlayAlertEntrance(CALayer *layer, BOOL native) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
+    if (self.closing) return;
     CGRect safe=UIEdgeInsetsInsetRect(self.bounds,self.safeAreaInsets);
     if (self.inputs.count && self.window) {
         CGRect keyboard=CGRectNull;
@@ -580,12 +581,15 @@ static void LAPlayAlertEntrance(CALayer *layer, BOOL native) {
     y+=14;
     CGFloat h=MIN(y,MAX(1,size.height-32));
     CGFloat top=CGRectGetMidY(safe)-h/2;
-    self.card.frame=CGRectMake(round(CGRectGetMidX(safe)-w/2),round(top),w,h);
-    self.glass.frame=self.card.bounds;
-    self.scroll.frame=self.card.bounds;
+    CGRect cardBounds=CGRectMake(0,0,w,h);
+    CGPoint cardCenter=CGPointMake(round(CGRectGetMidX(safe)-w/2)+w*0.5,round(top)+h*0.5);
+    if (!CGRectEqualToRect(self.card.bounds,cardBounds)) self.card.bounds=cardBounds;
+    if (!CGPointEqualToPoint(self.card.center,cardCenter)) self.card.center=cardCenter;
+    if (!CGRectEqualToRect(self.glass.frame,cardBounds)) self.glass.frame=cardBounds;
+    if (!CGRectEqualToRect(self.scroll.frame,cardBounds)) self.scroll.frame=cardBounds;
     self.scroll.contentSize=CGSizeMake(w,y);
     self.scroll.scrollEnabled=y>h;
-    self.scroll.layer.cornerRadius=self.config.cornerRadius;
+    if (self.scroll.layer.cornerRadius!=self.config.cornerRadius) self.scroll.layer.cornerRadius=self.config.cornerRadius;
     self.scroll.clipsToBounds=YES;
     if (self.inputs.count) {
         [self.fieldStack layoutIfNeeded];
@@ -608,9 +612,9 @@ static void LAPlayAlertEntrance(CALayer *layer, BOOL native) {
 
 - (void)setClosing:(BOOL)closing {
     _closing=closing;
+    self.userInteractionEnabled=!closing;
     for (LAButton *button in self.buttons) {
         button.acceptsUpdates=!closing;
-        [button syncEnabled:!closing && button.nativeAction.enabled];
     }
 }
 
@@ -1628,6 +1632,8 @@ static void LATraceRoute(LAPresentation *state, UIAlertController *alert, LAConf
 static void LAShowNative(UIAlertController *alert) {
     LAPane *pane=objc_getAssociatedObject(alert,&kPane);
     if (!pane) return;
+    [pane.card.layer removeAnimationForKey:@"la.entry.fade"];
+    [pane.card.layer removeAnimationForKey:@"la.entry.motion"];
     [pane restoreInputs];
     for (LAButton *button in pane.buttons) {
         LAActionState *state=LAStateForAction(button.nativeAction);
@@ -1824,7 +1830,7 @@ static void LADidLayout(UIAlertController *alert, SEL sel) {
     ((void(*)(id,SEL))gDidLayout)(alert,sel);
     if (!NSThread.isMainThread) return;
     LAPresentation *state=objc_getAssociatedObject(alert,&kPresentation);
-    if (state.active) LAApplyPresentation(alert,NO);
+    if (state.active && !state.closing) LAApplyPresentation(alert,NO);
 }
 
 static void LAWillDisappear(UIAlertController *alert, SEL sel, BOOL animated) {
@@ -1833,16 +1839,32 @@ static void LAWillDisappear(UIAlertController *alert, SEL sel, BOOL animated) {
     state.closing=YES;
     pane.closing=YES;
     if (pane && animated) {
-        [alert.transitionCoordinator animateAlongsideTransition:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+        [pane.card.layer removeAnimationForKey:@"la.entry.fade"];
+        [pane.card.layer removeAnimationForKey:@"la.entry.motion"];
+        LAConfig config=LAGetConfig();
+        BOOL reduced=UIAccessibilityIsReduceMotionEnabled();
+        BOOL scaleExit=config.springMotion && !pane.actionSheet && !reduced;
+        CGAffineTransform exitTransform=scaleExit ? CGAffineTransformMakeScale(.95,.95) : CGAffineTransformIdentity;
+        [UIView animateWithDuration:reduced ? .12 : .16 delay:0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseInOut
+                         animations:^{
+            [pane.glass fadeOutEffect];
             pane.alpha=0;
-        } completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
-            if (ctx.isCancelled && objc_getAssociatedObject(alert,&kPresentation)==state) {
-                state.closing=NO;
-                pane.closing=NO;
-                pane.alpha=1;
-                LAQueueRefresh(alert);
-            }
-        }];
+            if (scaleExit) pane.card.transform=exitTransform;
+        } completion:nil];
+        id<UIViewControllerTransitionCoordinator> coordinator=alert.transitionCoordinator;
+        if (coordinator) {
+            [coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+                if (ctx.isCancelled && objc_getAssociatedObject(alert,&kPresentation)==state) {
+                    state.closing=NO;
+                    pane.closing=NO;
+                    pane.alpha=1;
+                    pane.card.transform=CGAffineTransformIdentity;
+                    [pane.glass restoreEffect];
+                    LAQueueRefresh(alert);
+                }
+            }];
+        }
     }
     ((void(*)(id,SEL,BOOL))gWillDisappear)(alert,sel,animated);
 }
@@ -1894,7 +1916,7 @@ static void LASetActionEnabled(UIAlertAction *action, SEL sel, BOOL enabled) {
     ((void(*)(id,SEL,BOOL))gSetEnabled)(action,sel,enabled);
     if (!NSThread.isMainThread) return;
     LAButton *button=LAStateForAction(action).button;
-    if (button) [button syncEnabled:action.enabled && button.acceptsUpdates];
+    if (button && button.acceptsUpdates) [button syncEnabled:action.enabled];
 }
 
 typedef struct { Class cls; SEL sel; IMP imp; IMP *original; const char *types; } LAHook;

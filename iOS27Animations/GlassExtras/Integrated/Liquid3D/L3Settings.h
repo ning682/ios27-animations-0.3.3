@@ -48,7 +48,10 @@ static inline uint64_t L3Pack(L3Config c) {
 static inline L3Config L3Current(int token) {
     uint64_t word = 0;
     L3Config off = {NO,NO,NO,NO,20,25};
-    if (token < 0 || notify_get_state(token,&word) != NOTIFY_STATUS_OK || (word >> 48) != 0x4c37) return off;
+    if (token < 0 || notify_get_state(token,&word) != NOTIFY_STATUS_OK || (word >> 48) != 0x4c37) {
+        NSDictionary *vals = L3Preferences();
+        return vals ? L3ConfigFromValues(vals) : off;
+    }
     CGFloat radius = ((word >> 24) & 0xffffff) / 10000.0;
     CGFloat transparency = ((word >> 4) & 0xfffff) / 10000.0;
     if (radius > 44 || transparency > 100) return off;
