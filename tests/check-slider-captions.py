@@ -6,6 +6,8 @@ ROOT=Path(__file__).resolve().parents[1]
 RES=ROOT/'iOS27Animations/Prefs/Resources'
 # Reborn has no animation sliders; lock the remaining controls by key, not just count.
 expected = {
+    'Advanced': ['Intensity', 'FlyStrength', 'GlobalSlow'],
+    'AppAnimations': ['OpenSpeed', 'CloseSpeed', 'Intensity', 'FlyStrength', 'GlobalSlow'],
     'Glass3D': ['CornerRadius', 'Transparency'],
     'PopupGlass': ['CornerRadius','RimGlow','RimShade','CardShadow','GlassTransparency'],
     'BannerAnimation': ['BannerElasticity', 'BannerTransitionScale', 'BannerDwellScale'],
