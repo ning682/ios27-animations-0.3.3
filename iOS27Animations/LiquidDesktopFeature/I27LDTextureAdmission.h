@@ -44,4 +44,102 @@ std::size_t textureVictim(const Slots &slots, bool fullPod) {
     if (pod == end) return transient;
     return slots[pod].lastUsedFrame < slots[transient].lastUsedFrame ? pod : transient;
 }
+
+inline constexpr std::size_t kScratchBucketStep = 64;
+inline constexpr std::size_t kMaxFastPooledTextures = 12;
+
+struct BucketDims {
+    std::size_t width;
+    std::size_t height;
+};
+
+inline std::size_t alignBucket(std::size_t value, std::size_t step = kScratchBucketStep) {
+    if (value == 0) return step;
+    return ((value + step - 1) / step) * step;
+}
+
+// Quantize half-res blur dimensions so scrolling clipped pods share the exact
+// same backing textures as complete pods (zero allocations during scroll).
+inline BucketDims scratchBucketDims(std::size_t blurW, std::size_t blurH, bool isPodContext) {
+    std::size_t bw = alignBucket(blurW);
+    std::size_t bh = alignBucket(blurH);
+    // Clipped App Library pods keep full pod width (~160..280px half-res) while
+    // height shrinks frame by frame; snap height up to square pod bucket so the
+    // very first clipped pod on screen shares the exact 256x256 working set.
+    if (isPodContext && bw >= 128 && bw <= 320 && bh < bw) {
+        bh = bw;
+    }
+    return {bw, bh};
+}
+
+// Reuse the smallest idle pooled texture that covers (minW, minH) without
+// grossly oversizing (prevents small 64pt icons from holding an expanded folder,
+// while always allowing clipped App Library pods to reuse their full pod bucket).
+template<class Slots, class Format>
+std::size_t findReusableScratch(const Slots &slots, std::size_t minW, std::size_t minH, Format format,
+                                bool isPodContext = false) {
+    const BucketDims target = scratchBucketDims(minW, minH, isPodContext);
+    const std::size_t rawMaxW = minW * 2 + kScratchBucketStep;
+    const std::size_t rawMaxH = minH * 2 + kScratchBucketStep;
+    const std::size_t maxW = rawMaxW > target.width ? rawMaxW : target.width;
+    const std::size_t maxH = rawMaxH > target.height ? rawMaxH : target.height;
+    std::size_t best = slots.size();
+    std::size_t bestArea = 0;
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        const auto &s = slots[i];
+        if (s.inUse || s.format != format) continue;
+        if (s.width < minW || s.height < minH) continue;
+        if (s.width > maxW || s.height > maxH) continue;
+        const std::size_t area = static_cast<std::size_t>(s.width) * static_cast<std::size_t>(s.height);
+        if (best == slots.size() || area < bestArea ||
+            (area == bestArea && s.lastUsedFrame > slots[best].lastUsedFrame)) {
+            best = i;
+            bestArea = area;
+        }
+    }
+    return best;
+}
+
+// Reuse any already-checked-out scratch triple in the same MTLCommandBuffer
+// whose backing dimensions cover (minW, minH). Because passes execute serially
+// inside a single command buffer, all 10-14 App Library pods (full + clipped)
+// share a single 3-texture set per frame with 1 completion handler.
+template<class Entries, class Format>
+std::size_t findActiveCmdScratch(const Entries &entries, std::uintptr_t cmdKey,
+                                 std::size_t minW, std::size_t minH, Format format,
+                                 Format fallbackFormat) {
+    std::size_t best = entries.size();
+    std::size_t bestArea = 0;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto &e = entries[i];
+        if (e.cmdKey != cmdKey) continue;
+        if (e.format != format && e.format != fallbackFormat) continue;
+        if (e.width < minW || e.height < minH) continue;
+        const std::size_t area = static_cast<std::size_t>(e.width) * static_cast<std::size_t>(e.height);
+        if (best == entries.size() || area < bestArea) {
+            best = i;
+            bestArea = area;
+        }
+    }
+    return best;
+}
+
+// Release idle textures when entering idle state (keepMax == 0 -> zero resident VRAM).
+template<class Slots>
+std::size_t trimIdleTextures(Slots &slots, std::size_t keepMax = 0) {
+    std::size_t removed = 0;
+    while (slots.size() > keepMax) {
+        std::size_t oldest = slots.size();
+        for (std::size_t i = 0; i < slots.size(); ++i) {
+            if (!slots[i].inUse &&
+                (oldest == slots.size() || slots[i].lastUsedFrame < slots[oldest].lastUsedFrame)) {
+                oldest = i;
+            }
+        }
+        if (oldest == slots.size()) break;
+        slots.erase(slots.begin() + oldest);
+        ++removed;
+    }
+    return removed;
+}
 }
