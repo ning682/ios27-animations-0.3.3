@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     prefs_info = plistlib.loads((prefs / "Info.plist").read_bytes())
     assert prefs_info["CFBundleShortVersionString"] == prefs_info["CFBundleVersion"] == fields["Version"]
     entry = plistlib.loads((dest / "var/jb/Library/PreferenceLoader/Preferences/iOS2627AnimsPrefs.plist").read_bytes())["entry"]
-    assert entry["label"] == "iOS 27 动画" and entry["icon"] == "icon.png" and entry["isController"] is True
+    assert entry["label"] == "iOS27features" and entry["icon"] == "icon.png" and entry["isController"] is True
     rows = plistlib.loads((prefs / "Root.plist").read_bytes())["items"]
     from glass_edit_menu_layout import verify_menu_payload
     verify_menu_payload(dest/'var/jb', rows, main)

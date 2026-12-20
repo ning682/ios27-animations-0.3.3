@@ -392,7 +392,7 @@ static void gsSyncBarBgVevPlatterGS(UIVisualEffectView *vev,GSUNavMaterial *m){
         glass.userInteractionEnabled=NO;
         objc_setAssociatedObject(target,&gsPlatterKey,glass,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    glass=GSPlatterApply(target,b,0.0,68.0,28.0,18.0,12.0);
+    glass=GSPlatterApply(target,b,0.0,22.0,75.0,58.0,45.0);
     if(glass){
         glass.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
         if(glass.alpha<0.99)[UIView performWithoutAnimation:^{glass.alpha=1.0;}];

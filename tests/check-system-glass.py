@@ -30,7 +30,7 @@ assert prefs_mk.count('SystemGlassPage.m') == 1
 swift_platter = (SG / 'I27GSGlassPlatterView.swift').read_text()
 assert '@objc(I27GSGlassPlatterView)' in swift_platter
 assert 'public final class I27GSGlassPlatterView: UIView' in swift_platter
-assert 'var useScrubbedBlur: Bool = false' in swift_platter
+assert 'var useScrubbedBlur: Bool = true' in swift_platter
 swift_mat = (SG / 'I27GSMaterial.swift').read_text()
 for sym in ('I27GSCreatePlatter', 'I27GSCreateNavBarPlatter', 'I27GSConfigurePlatter', 'I27GSConfigurePlatterIfNeeded'):
     assert f'@_cdecl("{sym}")' in swift_mat, sym
