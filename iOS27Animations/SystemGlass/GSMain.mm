@@ -742,14 +742,35 @@ static BOOL gsInstallHooksIfNeeded(void){
         hookLabelColorLockGS();
         afterLayoutGS(UINavigationBar.class,@selector(didMoveToWindow),^(id v){navGS(v);});
         afterLayoutGS(UINavigationBar.class,@selector(layoutSubviews),^(id v){navGS(v);});
-        afterIdGS(UINavigationBar.class,@selector(didAddSubview:),^(id v,id s){if(s && !gsIsPlatterViewGS(s) && ![s isKindOfClass:GSUNavPillsHost.class])navTransitionKickIfActiveGS(v);});
+        afterIdGS(UINavigationBar.class,@selector(layoutSublayersOfLayer:),^(id v,__unused id layer){if(gGSNavOn)gsEnforceNavPillsHostOrderGS((UINavigationBar *)v);});
+        Class navVpCls=NSClassFromString(@"_UINavigationBarVisualProviderModernIOS");
+        if(navVpCls){
+            afterLayoutGS(navVpCls,NSSelectorFromString(@"_enforceLayoutOrdering"),^(id vp){
+                if(!gGSNavOn)return;
+                if([vp respondsToSelector:@selector(navigationBar)]){
+                    UINavigationBar *bar=((UINavigationBar *(*)(id,SEL))objc_msgSend)(vp,@selector(navigationBar));
+                    if([bar isKindOfClass:UINavigationBar.class])gsEnforceNavPillsHostOrderGS(bar);
+                }
+            });
+            afterFloatGS(navVpCls,NSSelectorFromString(@"setTitleAlpha:"),^(id vp){
+                if(!gGSNavOn)return;
+                if([vp respondsToSelector:@selector(navigationBar)]){
+                    UINavigationBar *bar=((UINavigationBar *(*)(id,SEL))objc_msgSend)(vp,@selector(navigationBar));
+                    if([bar isKindOfClass:UINavigationBar.class])navTitleAlphaChangedGS(bar);
+                }
+            });
+        }
+        afterIdGS(UINavigationBar.class,@selector(didAddSubview:),^(id v,id s){if(s && !gsIsPlatterViewGS(s) && ![s isKindOfClass:GSUNavPillsHost.class]){if(gGSNavOn)gsEnforceNavPillsHostOrderGS((UINavigationBar *)v);navTransitionKickIfActiveGS(v);}});
         afterIdGS(UINavigationBar.class,@selector(willRemoveSubview:),^(id v,id s){if(s && !gsIsPlatterViewGS(s) && ![s isKindOfClass:GSUNavPillsHost.class])navTransitionKickIfActiveGS(v);});
         afterIdBoolGS(UINavigationBar.class,@selector(pushNavigationItem:animated:),^(id v){navTransitionKickGS(v);});
         afterIdBoolGS(UINavigationBar.class,@selector(setItems:animated:),^(id v){navTransitionKickGS(v);});
         afterLayoutGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(layoutSubviews),^(id v){navGS(v);});
+        afterFloatGS(NSClassFromString(@"_UINavigationBarContentView"),NSSelectorFromString(@"setInlineTitleViewAlpha:"),^(id v){navTitleAlphaChangedGS(v);});
         afterLayoutGS(NSClassFromString(@"_UINavigationBarTitleControl"),@selector(layoutSubviews),^(id v){navGS(v);});
-        afterFloatGS(NSClassFromString(@"_UINavigationBarTitleControl"),@selector(setAlpha:),^(id v){navGS(v);});
-        afterFloatGS(NSClassFromString(@"_UINavigationBarTitleControl"),@selector(setContentAlpha:),^(id v){navGS(v);});
+        afterFloatGS(NSClassFromString(@"_UINavigationBarTitleControl"),@selector(setAlpha:),^(id v){navTitleAlphaChangedGS(v);});
+        afterFloatGS(NSClassFromString(@"_UINavigationBarTitleControl"),@selector(setContentAlpha:),^(id v){navTitleAlphaChangedGS(v);});
+        afterLayoutGS(NSClassFromString(@"_UINavigationBarTitleControl"),NSSelectorFromString(@"_updateContentAlpha"),^(id v){navTitleAlphaChangedGS(v);});
+        afterBoolGS(NSClassFromString(@"_UINavigationBarTitleControl"),@selector(setHidden:),^(id v){navTitleAlphaChangedGS(v);});
         afterLayoutGS(UISegmentedControl.class,@selector(layoutSubviews),^(id v){if(gGSNavOn && ancestorGS(v,UINavigationBar.class))navGS(v);});
         afterLayoutGS(UISegmentedControl.class,@selector(didMoveToWindow),^(id v){if(gGSNavOn && ancestorGS(v,UINavigationBar.class))navGS(v);});
         afterLayoutGS(UISegmentedControl.class,NSSelectorFromString(@"_updateSelectionIndicator"),^(id v){if(gGSNavOn && ancestorGS(v,UINavigationBar.class))navGS(v);});

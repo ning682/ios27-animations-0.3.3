@@ -15,6 +15,8 @@
 @class GSUNavState;
 static void navGS(UIView *view);
 static void toolbarGS(UIView *view);
+static void gsEnforceNavPillsHostOrderGS(UINavigationBar *bar);
+static void navTitleAlphaChangedGS(UIView *view);
 static void navTransitionKickGS(UIView *view);
 static void navTransitionKickIfActiveGS(UIView *view);
 static void navButtonWillMoveGS(UIView *btn,UIView *newSuperview);
@@ -118,6 +120,7 @@ static void syncNavTransitionFrameGS(GSUNavState *state);
 static char navStateKey,navMaterialKey,navBreakerKey;
 static BOOL gNavRestoringColor=NO;
 static BOOL gNavBypassVevHook=NO;
+static BOOL gNavEnforcingHostOrder=NO;
 static NSHashTable<UIView *> *navManagedGS(void){
     static NSHashTable<UIView *> *owners;static dispatch_once_t once;
     dispatch_once(&once,^{owners=[NSHashTable weakObjectsHashTable];});
@@ -153,6 +156,9 @@ static BOOL navBarInTransitionGS(UINavigationBar *bar){
                 if(sub.layer.animationKeys.count>0)return YES;
                 for(UIView *c in sub.subviews){
                     if(c.layer.animationKeys.count>0)return YES;
+                    for(UIView *gc in c.subviews){
+                        if(gc.layer.animationKeys.count>0)return YES;
+                    }
                 }
             }
         }
@@ -287,7 +293,40 @@ static void startNavDisplayLinkGS(UINavigationBar *bar,GSUNavState *state,CFTime
         state.displayLink=dl;
     }
 }
-// Ensure GSUNavPillsHost lives in UINavigationBar strictly behind _UINavigationBarContentView
+// Strictly keep GSUNavPillsHost below EVERY foreground subview of UINavigationBar
+// (_UINavigationBarContentView, _UINavigationBarLargeTitleView, clipping wrappers, etc.)
+// and above _UIBarBackground so button/title glass can NEVER cover labels or icons.
+static void gsEnforceNavPillsHostOrderGS(UINavigationBar *bar){
+    if(!bar || gNavEnforcingHostOrder || !gGSNavOn)return;
+    GSUNavState *state=objc_getAssociatedObject(bar,&navStateKey);
+    GSUNavPillsHost *host=state.pillsHost;
+    if(!host || host.superview!=bar)return;
+    NSArray<UIView *> *subs=bar.subviews;
+    Class bgCls=gsClsUIBarBackgroundGS();
+    NSUInteger hIdx=NSNotFound,bgIdx=NSNotFound,firstFgIdx=NSNotFound;
+    UIView *barBg=nil,*firstFg=nil;
+    for(NSUInteger idx=0;idx<subs.count;idx++){
+        UIView *s=subs[idx];
+        if(s==host){
+            hIdx=idx;
+        }else if(bgCls && [s isKindOfClass:bgCls]){
+            if(!barBg){barBg=s;bgIdx=idx;}
+        }else if(!firstFg){
+            firstFg=s;firstFgIdx=idx;
+        }
+    }
+    if(hIdx==NSNotFound)return;
+    BOOL needBelowFg=(firstFg && hIdx>firstFgIdx);
+    BOOL needAboveBg=(!needBelowFg && barBg && hIdx<bgIdx && (firstFgIdx==NSNotFound || bgIdx<firstFgIdx));
+    if(!needBelowFg && !needAboveBg)return;
+    gNavEnforcingHostOrder=YES;
+    [UIView performWithoutAnimation:^{
+        if(needBelowFg)[bar insertSubview:host belowSubview:firstFg];
+        else if(needAboveBg)[bar insertSubview:host aboveSubview:barBg];
+    }];
+    gNavEnforcingHostOrder=NO;
+}
+// Ensure GSUNavPillsHost lives in UINavigationBar strictly behind all foreground content
 // and above _UIBarBackground so button glass NEVER obscures labels or icons.
 static GSUNavPillsHost *ensureNavPillsHostGS(UINavigationBar *bar,GSUNavState *state){
     if(!bar || !state)return nil;
@@ -300,37 +339,25 @@ static GSUNavPillsHost *ensureNavPillsHostGS(UINavigationBar *bar,GSUNavState *s
         host.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
         state.pillsHost=host;
     }
-    UIView *barBg=nil,*firstContentView=nil;
+    Class bgCls=gsClsUIBarBackgroundGS();
+    UIView *barBg=nil,*firstFg=nil;
     for(UIView *sub in bar.subviews){
-        if(!barBg && [sub isKindOfClass:gsClsUIBarBackgroundGS()])barBg=sub;
-        if(!firstContentView && [sub isKindOfClass:gsClsNavBarContentGS()])firstContentView=sub;
+        if(sub==host)continue;
+        if(!barBg && bgCls && [sub isKindOfClass:bgCls])barBg=sub;
+        else if(!firstFg)firstFg=sub;
     }
+    gNavEnforcingHostOrder=YES;
     [UIView performWithoutAnimation:^{
         if(!CGRectEqualToRect(host.frame,bar.bounds))host.frame=bar.bounds;
         if(host.superview!=bar){
             [host removeFromSuperview];
-            if(firstContentView)[bar insertSubview:host belowSubview:firstContentView];
+            if(firstFg)[bar insertSubview:host belowSubview:firstFg];
             else if(barBg)[bar insertSubview:host aboveSubview:barBg];
             else [bar insertSubview:host atIndex:0];
-        }else{
-            NSUInteger hIdx=[bar.subviews indexOfObjectIdenticalTo:host];
-            NSUInteger bgIdx=barBg?[bar.subviews indexOfObjectIdenticalTo:barBg]:NSNotFound;
-            NSUInteger minCvIdx=NSNotFound;
-            UIView *minCv=nil;
-            NSArray<UIView *> *subs=bar.subviews;
-            for(NSUInteger idx=0;idx<subs.count;idx++){
-                UIView *s=subs[idx];
-                if([s isKindOfClass:gsClsNavBarContentGS()]){
-                    minCvIdx=idx;minCv=s;break;
-                }
-            }
-            if(minCv && hIdx>minCvIdx){
-                [bar insertSubview:host belowSubview:minCv];
-            }else if(bgIdx!=NSNotFound && hIdx<bgIdx){
-                [bar insertSubview:host aboveSubview:barBg];
-            }
         }
     }];
+    gNavEnforcingHostOrder=NO;
+    gsEnforceNavPillsHostOrderGS(bar);
     return host;
 }
 static UINavigationBar *navBarForBgVevGS(UIView *vev){
@@ -867,6 +894,13 @@ static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar
     }else{
         gsNavContentInHostGS(btn,bar,pillsHost,6,usePresentation,&boxInHost,&labelBox,&imageBox,&hasLabel,&hasNativeBg,&maxContentAlpha,&maxLabelAlpha,&maxImageAlpha,&anyAnim);
         effAlpha=MIN(btnChainAlpha,maxContentAlpha);
+        if(!usePresentation && [btn isKindOfClass:gsClsNavTitleControlGS()]){
+            SEL caSel=NSSelectorFromString(@"contentAlpha");
+            if([btn respondsToSelector:caSel]){
+                CGFloat ca=((double(*)(id,SEL))objc_msgSend)(btn,caSel);
+                if(ca<effAlpha)effAlpha=ca;
+            }
+        }
         // During interactive swipe-back, UIKit pins '<' on the left while sliding the back title right.
         // Never stretch a hollow ghost capsule across top-left when chevron & title split apart.
         if(!CGRectIsEmpty(labelBox) && !CGRectIsEmpty(imageBox)){
@@ -1142,12 +1176,54 @@ static void renderPhotoNavGS(UIView *button){
         ensureNavButtonEntryGS(host,state,NO,NO);
     }
 }
+static void navTitleAlphaChangedGS(UIView *view){
+    if(!view || !gGSNavOn)return;
+    UINavigationBar *bar=[view isKindOfClass:UINavigationBar.class]?(UINavigationBar *)view:(UINavigationBar *)ancestorGS(view,UINavigationBar.class);
+    if(!bar || !bar.window)return;
+    gsEnforceNavPillsHostOrderGS(bar);
+    GSUNavState *state=objc_getAssociatedObject(bar,&navStateKey);
+    if(!state || !state.pillsHost){
+        navGS(bar);
+        return;
+    }
+    Class tcCls=gsClsNavTitleControlGS();
+    Class tvCls=gsClsNavTitleViewGS();
+    BOOL inTrans=navBarInTransitionGS(bar);
+    BOOL anyAnim=inTrans;
+    BOOL matchedTitle=NO;
+    for(GSUNavButtonPlatter *b in state.buttons){
+        if(!b.inBarHost || !b.button)continue;
+        UIView *btn=b.button;
+        if((tcCls && [btn isKindOfClass:tcCls]) || (tvCls && [btn isKindOfClass:tvCls]) || btn==view){
+            matchedTitle=YES;
+            if(updateNavButtonPillLiveGS(b,bar,state.pillsHost,state,inTrans))anyAnim=YES;
+        }
+    }
+    if(!matchedTitle){
+        Class cvCls=gsClsNavBarContentGS();
+        for(UIView *branch in bar.subviews){
+            if(cvCls && [branch isKindOfClass:cvCls]){
+                scanNavButtonsGS(branch,bar,state,6,YES);
+            }
+        }
+        inTrans=navBarInTransitionGS(bar);
+        for(GSUNavButtonPlatter *b in state.buttons){
+            if(!b.inBarHost || !b.button)continue;
+            UIView *btn=b.button;
+            if((tcCls && [btn isKindOfClass:tcCls]) || (tvCls && [btn isKindOfClass:tvCls]) || btn==view){
+                if(updateNavButtonPillLiveGS(b,bar,state.pillsHost,state,inTrans))anyAnim=YES;
+            }
+        }
+    }
+    if(anyAnim)startNavDisplayLinkGS(bar,state,0.35);
+}
 static void renderNavGS(UINavigationBar *bar,UIView *trigger){
     if(!bar)return;
     if(!GSOn(@"Navigation")){restoreNavGS(bar);return;}
     if(!bar.window)return;
-    // Never tear down on circuit-break; only pause redundant writes briefly.
-    if(!gsCircuitCheckGS(bar,&navBreakerKey,240,1.0,@"nav"))return;
+    gsEnforceNavPillsHostOrderGS(bar);
+    // High ceiling for 120Hz scrolling across multiple subview layout callbacks while still guarding infinite loops.
+    if(!gsCircuitCheckGS(bar,&navBreakerKey,2400,1.0,@"nav"))return;
     GSUNavState *state=ensureNavStateGS(bar);
     // Plan 1: Lock bar tintColor so UIKit never flashes system blue on buttons.
     if(!bar.tintColor || ![bar.tintColor isEqual:UIColor.labelColor])bar.tintColor=UIColor.labelColor;
