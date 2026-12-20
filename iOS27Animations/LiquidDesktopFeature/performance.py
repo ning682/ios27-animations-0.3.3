@@ -179,6 +179,41 @@ static void GFSetWeakBinding(id object,const void *key,GFFolderBinding *binding)
         binding.lastDark = dark;
     } else GFDefer(view,lifecycle);''')
 
+    # Synchronize Folder / App Library external shadow with enhanced Dock shadow
+    # (shadowRadius=8.0, shadowOffset=(0, 6), opacity=0.25 dark / 0.18 light).
+    folder = replace_once(folder, '''    if (state.shadowHost==host &&
+        CGRectEqualToRect(state.shadowRect,rect) &&
+        fabs(state.shadowCorner-radius)<0.0001 &&
+        host.shadowOpacity==0.0156f &&
+        fabs(host.shadowRadius-2.8)<=0.0001 &&
+        fabs(host.shadowOffset.width)<=0.0001 &&
+        fabs(host.shadowOffset.height-8.03)<=0.0001 &&
+        host.shadowColor && (host.shadowColor==black || CGColorEqualToColor(host.shadowColor,black)) &&
+        host.shadowPath!=NULL) {
+        return;
+    }''', '''    BOOL isDarkShadow = (view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    float targetOpacity = isDarkShadow ? 0.25f : 0.18f;
+    if (state.shadowHost==host &&
+        CGRectEqualToRect(state.shadowRect,rect) &&
+        fabs(state.shadowCorner-radius)<0.0001 &&
+        fabsf(host.shadowOpacity-targetOpacity)<=1e-4f &&
+        fabs(host.shadowRadius-8.0)<=0.0001 &&
+        fabs(host.shadowOffset.width)<=0.0001 &&
+        fabs(host.shadowOffset.height-6.0)<=0.0001 &&
+        host.shadowColor && (host.shadowColor==black || CGColorEqualToColor(host.shadowColor,black)) &&
+        host.shadowPath!=NULL) {
+        return;
+    }''')
+    folder = replace_once(folder, '''    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    if (host.shadowOpacity!=0.0156f) host.shadowOpacity=0.0156f;
+    if (fabs(host.shadowRadius-2.8)>0.0001) host.shadowRadius=2.8;
+    if (fabs(host.shadowOffset.width)>0.0001 || fabs(host.shadowOffset.height-8.03)>0.0001)
+        host.shadowOffset=CGSizeMake(0,8.03);''', '''    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    if (fabsf(host.shadowOpacity-targetOpacity)>1e-4f) host.shadowOpacity=targetOpacity;
+    if (fabs(host.shadowRadius-8.0)>0.0001) host.shadowRadius=8.0;
+    if (fabs(host.shadowOffset.width)>0.0001 || fabs(host.shadowOffset.height-6.0)>0.0001)
+        host.shadowOffset=CGSizeMake(0,6.0);''')
+
     return folder
 
 
@@ -767,6 +802,18 @@ static id<MTLTexture> EnsureClearTextureLocked(id<MTLDevice> device) {''')
     gQuadBuffer = nil;
     gZeroMergeBuffer = nil;''')
 
+    # Synchronize Folder / App Library edge highlight, inner ring shadow, and side dark rim
+    # with the enhanced Dock Clear uniforms (exact 1:1 parity).
+    renderer = replace_once(renderer,
+        '    outParams->lens26Items = simd_make_float4(11.2f * scale, 0.0f, 0.0f, 0.0f);\n}',
+        '    outParams->lens26Items = simd_make_float4(11.2f * scale, 0.0f, 0.0f, 0.0f);\n'
+        '    outParams->glassHighlight.x *= 1.6f;\n'
+        '    outParams->glassHighlight.y *= 1.6f;\n'
+        '    outParams->glassHighlight.z *= 1.6f;\n'
+        '    outParams->glassShadow.x = 0.115f;\n'
+        '    outParams->glassRim.w = -0.38f;\n'
+        '}')
+
     return renderer
 
 
@@ -989,6 +1036,21 @@ def sources(upstream, profile=False, runtime=None):
         '        GFFolderBinding *existing=ownerOfLayer;')
     dock = replace_once(dock, '    CGFloat w = CGRectGetWidth(background.bounds);\n    CGFloat h = CGRectGetHeight(background.bounds);',
         '    const CGRect layoutBounds = background.bounds;\n    CGFloat w = CGRectGetWidth(layoutBounds);\n    CGFloat h = CGRectGetHeight(layoutBounds);')
+    # Enhance Dock external shadow slightly and match Folder / App Library 1:1.
+    dock = replace_once(
+        dock,
+        '    return (float)((isDark ? 0.14 : 0.10) * 1.8 * 0.8 * clamped);',
+        '    return (float)((isDark ? 0.25 : 0.18) * clamped);',
+    )
+    ng_renderer = (upstream / 'Upstream/Dock/backboard/NGTheseusClearRenderer.mm').read_text()
+    ng_renderer = replace_once(
+        ng_renderer,
+        '    outParams->glassShadow.x = 0.06f * 1.8f * 0.8f;\n'
+        '    // 0.1.33: restore the upstream Clear side-band colour bias.\n'
+        '    outParams->glassRim.w = -0.3f;',
+        '    outParams->glassShadow.x = 0.115f;\n'
+        '    outParams->glassRim.w = -0.38f;',
+    )
     folder = _optimize_folder_frontend(folder)
     router = _optimize_folder_backboard_ipc(router)
     renderer = _optimize_folder_renderer(renderer)
@@ -998,7 +1060,8 @@ def sources(upstream, profile=False, runtime=None):
         (upstream / 'Upstream/Dock/backboard/NGBackboardRender.mm').read_text(),
         'NG', profile, replace_once)
     extras = {'GFBackboardRender.h': gf_header, 'NGBackboardRender.h': ng_header,
-              'NGBackboardRender.mm': ng_router, 'I27LD_Backboard.mm': runtime.dispatcher(upstream)}
+              'NGBackboardRender.mm': ng_router, 'NGTheseusClearRenderer.mm': ng_renderer,
+              'I27LD_Backboard.mm': runtime.dispatcher(upstream)}
     if not profile:
         folder = runtime.strip_frontend_diagnostics(folder, replace_once)
         return {'I27LD_GFFolder.mm': folder, 'I27LD_NGDock.mm': dock,

@@ -230,7 +230,7 @@ RIM_COMP_SIG_NEW = '''static half4 glassRimComposite(float3 body, half4 tintColo
         float ringD = glassFrameDistance(p - float2(0.0, GLASS_RING_OFFSET_PT * px), center, halfSize, params, mergeShapes, mergeCount, mergeK);
         float sigma = GLASS_RING_SIGMA_PT * px;
         float ring = GLASS_RING_AMOUNT * (glassNormalCDF(-ringD / sigma) - glassNormalCDF((-GLASS_RING_WIDTH_PT * px - ringD) / sigma));
-        inside *= 1.0 - gfFolderEdgeAmplitude(params.glassShadow.x) * clamp(ring, 0.0, 1.0);
+        inside *= 1.0 - params.glassShadow.x * clamp(ring, 0.0, 1.0);
     }
 
     bool generation26 = !GF_FAST_CLEAR && (params.glassRim.x > 1.5);
@@ -279,8 +279,8 @@ RIM_COMP_SIG_NEW = '''static half4 glassRimComposite(float3 body, half4 tintColo
                 + glassLight(s, fw, glowHeight, GLASS_GLOW_COS, GLASS_GLOW_REMAP, -1.0, -up));
         if (light > 0.0) {
             float3 baseClamped = clamp(color, 0.0, 1.0);
-            float3 glowed = clamp(color + gfFolderEdgeAmplitude(light) * (glassVibrancy(color, params.glassHighlight) - color), 0.0, 1.0);
-            color = mix(baseClamped, glowed, 0.8);
+            float3 glowed = clamp(color + light * (glassVibrancy(color, params.glassHighlight) - color), 0.0, 1.0);
+            color = mix(baseClamped, glowed, 0.65f);
         }
     }
     return half4(half3(clamp(color, 0.0, 1.0)), 1.0h);
@@ -377,8 +377,15 @@ FRAG_ENTRY_NEW = '''    constexpr sampler textureSampler(
         }
 
         float3 body = glassFace(tap, params);
-        // Deep interior fast return: skip gradient, unwarped source sample, and rim lighting.
+        // Deep interior fast return: preserve inner ring shadow down to its full 34pt support,
+        // while skipping shapeGradient, unwarped source sample, and 4x rim lighting.
         if (!needRimData) {
+            if (params.glassShadow.x > 0.0 && (-rimD) < 34.0f * px) {
+                float ringD = glassFrameDistance(pixelPos - float2(0.0, GLASS_RING_OFFSET_PT * px), center, halfSize, params, mergeShapes, 0, 1.0);
+                float sigma = GLASS_RING_SIGMA_PT * px;
+                float ring = GLASS_RING_AMOUNT * (glassNormalCDF(-ringD / sigma) - glassNormalCDF((-GLASS_RING_WIDTH_PT * px - ringD) / sigma));
+                body *= 1.0 - params.glassShadow.x * clamp(ring, 0.0, 1.0);
+            }
             return half4(half3(clamp(body, 0.0, 1.0)), 1.0h);
         }
 
@@ -403,4 +410,14 @@ def optimize(gf_shader_bytes: bytes) -> bytes:
     source = _replace_once(source, FRAME_DIST_OLD, FRAME_DIST_NEW)
     source = _replace_once(source, RIM_COMP_SIG_OLD, RIM_COMP_SIG_NEW)
     source = _replace_once(source, FRAG_ENTRY_OLD, FRAG_ENTRY_NEW)
+    return source.encode('utf-8')
+
+
+def optimize_dock(ng_shader_bytes: bytes) -> bytes:
+    source = ng_shader_bytes.decode('utf-8')
+    source = _replace_once(
+        source,
+        'color = mix(baseClamped, glowed, 0.48f);',
+        'color = mix(baseClamped, glowed, 0.65f);',
+    )
     return source.encode('utf-8')
