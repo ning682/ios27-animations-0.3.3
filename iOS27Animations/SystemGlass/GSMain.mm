@@ -364,12 +364,24 @@ static void afterIntegerGS(Class c,SEL sel,void (^action)(id)){
     IMP next=imp_implementationWithBlock(^(id view,NSInteger val){((void(*)(id,SEL,NSInteger))orig)(view,sel,val);action(view);});
     class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
 }
+static BOOL gsQuickRejectNonNavGS(UIView *v){
+    UIView *sup=v.superview;
+    if(!sup)return NO;
+    if([sup isKindOfClass:UITableViewCell.class] || [sup isKindOfClass:UICollectionViewCell.class] ||
+       [sup isKindOfClass:UIScrollView.class])return YES;
+    UIView *grand=sup.superview;
+    if(grand && ([grand isKindOfClass:UITableViewCell.class] || [grand isKindOfClass:UICollectionViewCell.class]))return YES;
+    return NO;
+}
 static void hookTintLockGS(Class c){
     SEL sel=@selector(setTintColor:);
     if(!claimHookGS(c,sel,3))return;
     Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
     IMP next=imp_implementationWithBlock(^(UIView *selfV,UIColor *color){
-        if(!gGSNavOn || gNavRestoringColor){((void(*)(id,SEL,UIColor *))orig)(selfV,sel,color);return;}
+        if(!gGSNavOn || gNavRestoringColor || gsQuickRejectNonNavGS(selfV) ||
+           (!selfV.superview && ![selfV isKindOfClass:UINavigationBar.class] && ![selfV isKindOfClass:UIToolbar.class])){
+            ((void(*)(id,SEL,UIColor *))orig)(selfV,sel,color);return;
+        }
         UIColor *out=gsIsNavButtonScopeGS(selfV)?UIColor.labelColor:color;
         ((void(*)(id,SEL,UIColor *))orig)(selfV,sel,out);
     });
@@ -380,7 +392,7 @@ static void hookButtonTitleColorLockGS(Class c){
     if(!claimHookGS(c,sel,4))return;
     Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
     IMP next=imp_implementationWithBlock(^(UIButton *selfB,UIColor *color,UIControlState state){
-        if(!gGSNavOn || gNavRestoringColor || state==UIControlStateDisabled || !selfB.superview){
+        if(!gGSNavOn || gNavRestoringColor || state==UIControlStateDisabled || !selfB.superview || gsQuickRejectNonNavGS(selfB)){
             ((void(*)(id,SEL,UIColor *,UIControlState))orig)(selfB,sel,color,state);return;
         }
         UIColor *out=gsIsNavButtonScopeGS(selfB)?UIColor.labelColor:color;
@@ -394,7 +406,7 @@ static void hookLabelColorLockGS(void){
     if(!claimHookGS(c,sel,3))return;
     Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
     IMP next=imp_implementationWithBlock(^(UILabel *selfL,UIColor *color){
-        if(!gGSNavOn || gNavRestoringColor || !selfL.superview){
+        if(!gGSNavOn || gNavRestoringColor || !selfL.superview || gsQuickRejectNonNavGS(selfL)){
             ((void(*)(id,SEL,UIColor *))orig)(selfL,sel,color);return;
         }
         UIColor *out=gsIsNavButtonScopeGS(selfL)?UIColor.labelColor:color;
@@ -408,7 +420,7 @@ static void hookNavBgVevReplaceGS(void){
     if(claimHookGS(c,bgSel,3)){
         Method m=class_getInstanceMethod(c,bgSel);IMP orig=method_getImplementation(m);
         IMP next=imp_implementationWithBlock(^(UIVisualEffectView *selfV,NSArray<UIVisualEffect *> *effects){
-            if(!gGSNavOn || gNavBypassVevHook || !selfV.superview){
+            if(!gGSNavOn || gNavBypassVevHook || !selfV.superview || gsIsPlatterViewGS(selfV.superview) || gsQuickRejectNonNavGS(selfV)){
                 ((void(*)(id,SEL,NSArray<UIVisualEffect *> *))orig)(selfV,bgSel,effects);return;
             }
             NSArray<UIVisualEffect *> *out=gsInterceptNavBgEffectsGS(selfV,effects)?@[]:effects;
@@ -420,7 +432,7 @@ static void hookNavBgVevReplaceGS(void){
     if(claimHookGS(c,efSel,3)){
         Method m=class_getInstanceMethod(c,efSel);IMP orig=method_getImplementation(m);
         IMP next=imp_implementationWithBlock(^(UIVisualEffectView *selfV,UIVisualEffect *effect){
-            if(!gGSNavOn || gNavBypassVevHook || !selfV.superview){
+            if(!gGSNavOn || gNavBypassVevHook || !selfV.superview || gsIsPlatterViewGS(selfV.superview) || gsQuickRejectNonNavGS(selfV)){
                 ((void(*)(id,SEL,UIVisualEffect *))orig)(selfV,efSel,effect);return;
             }
             UIVisualEffect *out=gsInterceptNavEffectGS(selfV,effect)?nil:effect;

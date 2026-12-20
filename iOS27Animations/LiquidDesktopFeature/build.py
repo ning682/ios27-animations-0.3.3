@@ -55,6 +55,9 @@ def check():
     performance_sources()
     raw, variants = upstream.shader_inputs()
     require(set(variants) == {'NG', 'GF'}, 'Missing original shader variant')
+    gf_opt = load('i27ld_gf_shader', HERE / 'folder_fast_shader.py')
+    variants = dict(variants)
+    variants['GF'] = gf_opt.optimize(variants['GF'])
     print(f'Liquid Desktop: {len(expect)} original files verified ({PIN})', flush=True)
     return upstream, {'default': raw, **variants}
 

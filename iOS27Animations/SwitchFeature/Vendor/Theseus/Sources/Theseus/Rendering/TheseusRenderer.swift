@@ -547,11 +547,24 @@ final class TheseusRenderer: NSObject {
             ?? configuration.effectiveBlurRadius(for: currentQuality, pixelsPerPoint: pixelsPerPoint)
         let effectiveSigma = Float(min(detailSigma ?? configuration.effectiveSigma * pixelsPerPoint, CGFloat(effectiveRadius) * 0.5))
 
-        guard let weightsBuffer = blurKernelCalculator.weightsBuffer(
-            radius: effectiveRadius,
-            sigma: effectiveSigma
-        ) else {
-            return false
+        let usesQuarterBlur = glassRim.map { rim in
+            let frost = rim.frost(tintAmount: tintAmount)
+            return frost.blend > 0 || frost.cover > 0 || rim.coarseSigma(tintAmount: tintAmount) * pixelsPerPoint >= Self.quarterBlurPixels
+        } ?? false
+        let averagesInterior = configuration.refraction.interiorAverage > 0 && glassRim == nil
+        let bypassIdentityBlur = effectiveRadius <= 0 && !usesQuarterBlur && !averagesInterior
+
+        let weightsBuffer: MTLBuffer?
+        if bypassIdentityBlur {
+            weightsBuffer = nil
+        } else {
+            guard let builtWeights = blurKernelCalculator.weightsBuffer(
+                radius: effectiveRadius,
+                sigma: effectiveSigma
+            ) else {
+                return false
+            }
+            weightsBuffer = builtWeights
         }
 
         guard let commandBuffer = context.commandQueue.makeCommandBuffer() else {
@@ -561,60 +574,68 @@ final class TheseusRenderer: NSObject {
         let textureWidth = sourceTexture.width
         let textureHeight = sourceTexture.height
 
-        let usesQuarterBlur = glassRim.map { rim in
-            let frost = rim.frost(tintAmount: tintAmount)
-            return frost.blend > 0 || frost.cover > 0 || rim.coarseSigma(tintAmount: tintAmount) * pixelsPerPoint >= Self.quarterBlurPixels
-        } ?? false
-        let averagesInterior = configuration.refraction.interiorAverage > 0 && glassRim == nil
-        guard let intermediateTexture1 = texturePool.checkout(width: textureWidth, height: textureHeight) else {
-            return false
+        let intermediateTexture1: MTLTexture?
+        let intermediateTexture2: MTLTexture?
+        let blurredOutputTexture: MTLTexture
+
+        if bypassIdentityBlur {
+            intermediateTexture1 = nil
+            intermediateTexture2 = nil
+            blurredOutputTexture = sourceTexture
+        } else {
+            guard let t1 = texturePool.checkout(width: textureWidth, height: textureHeight) else {
+                return false
+            }
+            guard let t2 = texturePool.checkout(width: textureWidth, height: textureHeight, mipmapped: usesQuarterBlur || averagesInterior) else {
+                texturePool.checkin(t1, generation: poolGeneration)
+                return false
+            }
+            intermediateTexture1 = t1
+            intermediateTexture2 = t2
+            blurredOutputTexture = t2
+
+            var blurUniforms = GaussianBlurParams(
+                texelSize: SIMD2<Float>(1.0 / Float(textureWidth), 1.0 / Float(textureHeight)),
+                blurRadius: Int32(effectiveRadius),
+                encodedAverage: glassRim == nil ? 0 : 1
+            )
+
+            encodeBlurPass(
+                commandBuffer: commandBuffer,
+                sourceTexture: sourceTexture,
+                destinationTexture: t1,
+                uniforms: &blurUniforms,
+                weightsBuffer: weightsBuffer!,
+                isHorizontal: false
+            )
+
+            encodeBlurPass(
+                commandBuffer: commandBuffer,
+                sourceTexture: t1,
+                destinationTexture: t2,
+                uniforms: &blurUniforms,
+                weightsBuffer: weightsBuffer!,
+                isHorizontal: true
+            )
         }
-        guard let intermediateTexture2 = texturePool.checkout(width: textureWidth, height: textureHeight, mipmapped: usesQuarterBlur || averagesInterior) else {
-            texturePool.checkin(intermediateTexture1, generation: poolGeneration)
-            return false
-        }
-
-        var blurUniforms = GaussianBlurParams(
-            texelSize: SIMD2<Float>(1.0 / Float(textureWidth), 1.0 / Float(textureHeight)),
-            blurRadius: Int32(effectiveRadius),
-            encodedAverage: glassRim == nil ? 0 : 1
-        )
-
-        encodeBlurPass(
-            commandBuffer: commandBuffer,
-            sourceTexture: sourceTexture,
-            destinationTexture: intermediateTexture1,
-            uniforms: &blurUniforms,
-            weightsBuffer: weightsBuffer,
-            isHorizontal: false
-        )
-
-        encodeBlurPass(
-            commandBuffer: commandBuffer,
-            sourceTexture: intermediateTexture1,
-            destinationTexture: intermediateTexture2,
-            uniforms: &blurUniforms,
-            weightsBuffer: weightsBuffer,
-            isHorizontal: true
-        )
 
         let frostTextures = glassRim.map { rim in
-            encodeFrostBlurs(commandBuffer: commandBuffer, from: intermediateTexture2, rim: rim, tintAmount: tintAmount, pixelsPerPoint: pixelsPerPoint)
+            encodeFrostBlurs(commandBuffer: commandBuffer, from: blurredOutputTexture, rim: rim, tintAmount: tintAmount, pixelsPerPoint: pixelsPerPoint)
         }
 
         let outputSize = SIMD2<Float>(Float(drawable.texture.width), Float(drawable.texture.height))
-        if averagesInterior, intermediateTexture2.mipmapLevelCount > 1,
+        if averagesInterior, blurredOutputTexture.mipmapLevelCount > 1,
            let blit = commandBuffer.makeBlitCommandEncoder() {
-            let linearView = intermediateTexture2.pixelFormat == .bgra8Unorm
-                ? intermediateTexture2.makeTextureView(pixelFormat: .bgra8Unorm_srgb)
+            let linearView = blurredOutputTexture.pixelFormat == .bgra8Unorm
+                ? blurredOutputTexture.makeTextureView(pixelFormat: .bgra8Unorm_srgb)
                 : nil
-            blit.generateMipmaps(for: linearView ?? intermediateTexture2)
+            blit.generateMipmaps(for: linearView ?? blurredOutputTexture)
             blit.endEncoding()
         }
 
         let compositeEncoded = encodeRefractionCompositePass(
             commandBuffer: commandBuffer,
-            blurredTexture: intermediateTexture2,
+            blurredTexture: blurredOutputTexture,
             originalSourceTexture: sourceTexture,
             itemTexture: itemTexture,
             frostTextures: frostTextures,
@@ -651,8 +672,12 @@ final class TheseusRenderer: NSObject {
 
             self.lastCompletedFrame = value
 
-            self.texturePool.checkin(intermediateTexture1, generation: poolGeneration)
-            self.texturePool.checkin(intermediateTexture2, generation: poolGeneration)
+            if let t1 = intermediateTexture1 {
+                self.texturePool.checkin(t1, generation: poolGeneration)
+            }
+            if let t2 = intermediateTexture2 {
+                self.texturePool.checkin(t2, generation: poolGeneration)
+            }
             for texture in frostTextures?.pooled ?? [] {
                 self.texturePool.checkin(texture, generation: poolGeneration)
             }

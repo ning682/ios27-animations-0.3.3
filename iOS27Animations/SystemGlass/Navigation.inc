@@ -363,11 +363,13 @@ static GSUNavPillsHost *ensureNavPillsHostGS(UINavigationBar *bar,GSUNavState *s
     return host;
 }
 static UINavigationBar *navBarForBgVevGS(UIView *vev){
-    if(!vev || gNavBypassVevHook || !GSOn(@"Navigation"))return nil;
+    if(!vev || gNavBypassVevHook || !gGSNavOn)return nil;
     BOOL foundBg=NO;
     UIView *p=vev;
     for(NSInteger i=0;i<6 && p;i++,p=p.superview){
         if(gsIsPlatterViewGS(p) || [p isKindOfClass:GSUNavPillsHost.class])return nil;
+        if([p isKindOfClass:UITableViewCell.class] || [p isKindOfClass:UICollectionViewCell.class] ||
+           [p isKindOfClass:UIScrollView.class])return nil;
         if([p isKindOfClass:gsClsUIBarBackgroundGS()])foundBg=YES;
         if(foundBg && [p isKindOfClass:UINavigationBar.class]){
             return (UINavigationBar *)p;

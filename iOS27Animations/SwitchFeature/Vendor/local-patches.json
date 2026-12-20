@@ -1,13 +1,13 @@
 {
   "Vendor/Theseus/Sources/Theseus/Components/TheseusSwitch.swift": {
     "upstream_sha256": "5349ffd26f8dd122e70d4158f5bd432d07190564a7c5998323d0db1217d48e65",
-    "patched_sha256": "0356d00525ab53bbd7549639d22e7affe2ef90ddc9c0d7ce55ca8dbe4cd39be7",
+    "patched_sha256": "690b22ca879e84cc21ed268730909f4d61054ded039a8a983ff561aa91c96c27",
     "reason": "Retain Clock/QQ contracts; enable global row-scoped capture with non-cell container fallback and opaque backing color resolution; pause hidden glass before insertion; reset pending press/flight state on re-press; warm-prefetch drawable during pressDelay. Shaders and motion constants unchanged."
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/TheseusRenderer.swift": {
     "upstream_sha256": "cba7c8ff8ef15c2db1b2230980f0bd07a7e9eda45cf482765cd7eb23a7a505fa",
     "reason": "Register Metal drain completion before commit; support global nonblocking off-main drawable prefetch with immediate ready-render callback and backingColor forwarding. Shaders, resolution and spring curves unchanged.",
-    "patched_sha256": "57f49ea4f8b9ef61af6aad7c2058afaf6562af878491198560759a25cd154a13"
+    "patched_sha256": "82c19d32312d4d550de7cc4ff703a34a226038778b21d28dbc6c297180199965"
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/BackgroundCaptureDraw.swift": {
     "upstream_sha256": "adc48d72a6dd63fca5285e19b6d575a540254c3a756e1d9735b885b8f3614465",

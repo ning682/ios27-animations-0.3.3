@@ -11,7 +11,7 @@ public final class I27GSGlassPlatterView: UIView {
     private static let sRGBSpace: CGColorSpace? = CGColorSpace(name: CGColorSpace.sRGB)
     private static let darkBlurEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
     private static let lightBlurEffect = UIBlurEffect(style: .systemUltraThinMaterialLight)
-    private static let maxCacheEntries = 16
+    private static let maxCacheEntries = 48
 
     private struct EdgeCacheKey: Hashable {
         let tw, th, trimX, trimY: Int
@@ -558,20 +558,34 @@ public final class I27GSGlassPlatterView: UIView {
 
                     if qy <= 0 {
                         // Straight vertical side + interior band: no corner pixels on this row.
-                        for x in 0..<width {
-                            let qx = qxBase[x]
-                            if qx > qy {
+                        if hShade32 == 0 && hGlow32 == 0 {
+                            for x in 0..<width where qxBase[x] > qy {
                                 let sb = vShadeBase[x]
                                 if sb != 0 {
                                     shade32[rowPixel + x] = UInt32(sb) << 24
                                 }
-                            } else {
-                                if hShade32 != 0 { shade32[rowPixel + x] = hShade32 }
-                                if hGlow32 != 0 { glow32[rowPixel + x] = hGlow32 }
+                            }
+                        } else {
+                            for x in 0..<width {
+                                let qx = qxBase[x]
+                                if qx > qy {
+                                    let sb = vShadeBase[x]
+                                    if sb != 0 {
+                                        shade32[rowPixel + x] = UInt32(sb) << 24
+                                    }
+                                } else {
+                                    if hShade32 != 0 { shade32[rowPixel + x] = hShade32 }
+                                    if hGlow32 != 0 { glow32[rowPixel + x] = hGlow32 }
+                                }
                             }
                         }
                     } else {
                         // Top/bottom band containing horizontal straight edge and rounded corners.
+                        let minRad = max(radius - 56, 0)
+                        let minDistSq = minRad * minRad
+                        let maxRad = radius + 3
+                        let maxDistSq = maxRad * maxRad
+                        let qySq = qy * qy
                         for x in 0..<width {
                             let qx = qxBase[x]
                             if qx <= 0 {
@@ -579,14 +593,16 @@ public final class I27GSGlassPlatterView: UIView {
                                 if hGlow32 != 0 { glow32[rowPixel + x] = hGlow32 }
                                 continue
                             }
-                            let length = (qx * qx + qy * qy).squareRoot()
+                            let lenSq = qx * qx + qySq
+                            if lenSq < minDistSq || lenSq > maxDistSq { continue }
+                            let length = lenSq.squareRoot()
                             let distance = length - radius
                             if distance < -56 || distance > 3 { continue }
-                            let normalX = qx / length
-                            let normalY = sy * qy / length
+                            let invLen = 1 / length
+                            let normalX = qx * invLen
+                            let normalY = sy * qy * invLen
                             let nx2 = normalX * normalX
                             let side = nx2 * nx2 * nx2
-                            let vertical = pow(normalY * normalY, 0.8)
                             let inside = ngRimCoverage(distance, normalX: normalX, normalY: normalY)
                             let near = ngRimCoverage(distance - 1, normalX: normalX, normalY: normalY)
                             let far = ngRimCoverage(distance - 2, normalX: normalX, normalY: normalY)
@@ -595,18 +611,27 @@ public final class I27GSGlassPlatterView: UIView {
                             var glowLevel: CGFloat = 0
                             if inside > 0 {
                                 let depth = max(-distance, 0)
-                                glowLevel = profile(glowProfile, at: depth) * vertical * inside
+                                let prof = profile(glowProfile, at: depth)
+                                if prof > 0 {
+                                    glowLevel = prof * pow(normalY * normalY, 0.8) * inside
+                                }
                                 if normalY < 0 {
                                     let t = (depth - 33) / 18
-                                    shadeAlpha += 0.016 * exp(-(t * t)) * normalY * normalY * inside
+                                    if abs(t) < 5.0 {
+                                        shadeAlpha += 0.016 * exp(-(t * t)) * normalY * normalY * inside
+                                    }
                                 }
                                 let u = depth / 35
-                                shadeAlpha += 0.021 * exp(-(u * u)) * nx2 * inside
+                                if u < 5.0 {
+                                    shadeAlpha += 0.021 * exp(-(u * u)) * nx2 * inside
+                                }
                             }
                             let sb = UInt32(UInt8(min(max(shadeAlpha, 0), 1) * 255))
                             if sb != 0 { shade32[rowPixel + x] = sb << 24 }
-                            let gb = UInt32(UInt8(min(max(glowLevel, 0), 255)))
-                            if gb != 0 { glow32[rowPixel + x] = gb | (gb << 8) | (gb << 16) | (gb << 24) }
+                            if glowLevel > 0 {
+                                let gb = UInt32(UInt8(min(max(glowLevel, 0), 255)))
+                                if gb != 0 { glow32[rowPixel + x] = gb | (gb << 8) | (gb << 16) | (gb << 24) }
+                            }
                         }
                     }
                 }
@@ -624,6 +649,7 @@ public final class I27GSGlassPlatterView: UIView {
         let rows = max(Int((bar.height * scale).rounded()), 1)
         guard width > 0, height > 0, let space = sRGBSpace else { return nil }
         let spread = max(sigma * scale, 0.5) * 2.0.squareRoot()
+        let invSpread = 1.0 / spread
         let radius = min(max(cornerRadius, 0), min(bar.width, bar.height) / 2) * scale
         let left = margin * scale
         // The vertical kernel depends only on pixel - row, not on the image
@@ -652,8 +678,11 @@ public final class I27GSGlassPlatterView: UIView {
                 let src = base.advanced(by: (pixel % slots) * width)
                 let start = pixel * width * 4 + 3
                 for i in 0..<width {
-                    bytesPtr[start + i * 4] = UInt8(min(max(CGFloat(src[i]) * opacity, 0), 1) * 255 + 0.5)
-                    src[i] = 0
+                    let v = src[i]
+                    if v > 0 {
+                        bytesPtr[start + i * 4] = UInt8(min(max(CGFloat(v) * opacity, 0), 1) * 255 + 0.5)
+                        src[i] = 0
+                    }
                 }
             }
             for row in 0..<rows {
@@ -664,12 +693,23 @@ public final class I27GSGlassPlatterView: UIView {
                     let start = left + radius - half, end = right - radius + half
                     for column in 0..<width {
                         let x = CGFloat(column) + 0.5
-                        line[column] = Float(0.5 * (erfc((x - end) / spread) - erfc((x - start) / spread)))
+                        let uStart = (x - start) * invSpread
+                        let uEnd = (x - end) * invSpread
+                        if uStart <= -6.0 || uEnd >= 6.0 {
+                            line[column] = 0
+                        } else if uStart >= 6.0 && uEnd <= -6.0 {
+                            line[column] = 1
+                        } else {
+                            let eEnd: Double = uEnd <= -6.0 ? 2.0 : erfc(Double(uEnd))
+                            let eStart: Double = uStart >= 6.0 ? 0.0 : erfc(Double(uStart))
+                            line[column] = Float(0.5 * (eEnd - eStart))
+                        }
                     }
                 }
                 let lo = max(0, row + first), hi = min(height, row + last + 1)
                 for pixel in lo..<hi {
                     var weight = weights[pixel - row - first]
+                    if weight == 0 { continue }
                     let dest = base.advanced(by: (pixel % slots) * width)
                     vDSP_vsma(line, 1, &weight, dest, 1, dest, 1, vDSP_Length(width))
                 }

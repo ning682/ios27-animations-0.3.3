@@ -446,8 +446,9 @@ __attribute__((constructor)) static void NGInstall(void) {
                         }
                     }
                 }
-                if(!NGPrefsLoaded || [note.name isEqual:UIApplicationDidBecomeActiveNotification])NGReadPrefs();
-                NGInstallBackdropHook();NGInstallCandidateHooks();NGDiscoverHosts();NGRefreshHosts();
+                if(!NGPrefsLoaded)NGReadPrefs();
+                NGInstallBackdropHook();NGInstallCandidateHooks();NGDiscoverHosts();
+                if(NGHosts.count>0)NGRefreshHosts();
                 if([note.name isEqual:UIKeyboardDidShowNotification]){
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.12*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
                         if(!NGKeyboardHiding){NGDiscoverHosts();NGRefreshHosts();}

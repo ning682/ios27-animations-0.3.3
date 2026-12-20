@@ -628,7 +628,7 @@ public class I27TBTheseusTabBar: UIView {
             applyAdaptationStep()
             return
         }
-        guard abs(luminance - adaptLevelTarget) > 0.002 || dark != adaptDarkTarget else { return }
+        guard abs(luminance - adaptLevelTarget) > 0.01 || dark != adaptDarkTarget else { return }
         adaptPending?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -997,6 +997,13 @@ public class I27TBTheseusTabBar: UIView {
             object: nil
         )
 
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(i27tbHandleDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+
         let pressGesture = I27TBTouchTimestampingPressGestureRecognizer(target: self, action: #selector(handlePress(_:)))
         pressGesture.minimumPressDuration = ngUseHostPosition ? 0.15 : 0
         ngPressGesture = pressGesture
@@ -1012,6 +1019,17 @@ public class I27TBTheseusTabBar: UIView {
         ngTap.require(toFail: pressGesture)
         ngTap.require(toFail: panGesture)
         addGestureRecognizer(ngTap)
+    }
+
+    @objc private func i27tbHandleDidEnterBackground() {
+        adaptPending?.cancel()
+        adaptPending = nil
+        adaptLink?.invalidate()
+        adaptLink = nil
+        lensActivityLink?.isPaused = true
+        backgroundGlassView.continuousUpdate = false
+        selectionView.continuousUpdate = false
+        theseusView?.continuousUpdate = false
     }
 
     deinit {

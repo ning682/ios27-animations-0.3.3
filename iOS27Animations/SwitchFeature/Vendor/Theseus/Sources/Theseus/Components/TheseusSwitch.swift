@@ -140,6 +140,7 @@ public class TheseusSwitch: UIControl {
     private var flightStart: CFTimeInterval?
     private var pendingThumbX: CGFloat?
     private var pressTargetX: CGFloat = 0
+    private var lastGlassVisualStamp: (frame: CGRect, fill: CGFloat, lens: CGFloat, stretch: CGFloat, shift: CGFloat, trackOpacity: Float)?
 
     private static let glassPadding = CGPoint(x: 12.0, y: 12.0)
 
@@ -412,6 +413,11 @@ public class TheseusSwitch: UIControl {
             CATransaction.setDisableActions(true)
             self.fillLayer.opacity = from + (to - from) * eased
             CATransaction.commit()
+            if self.isLensVisible {
+                self.lastGlassVisualStamp = nil
+                self.theseusView?.invalidateBackground()
+                self.theseusView?.renderNow()
+            }
             if progress >= 1.0 {
                 self.trackColorLink?.invalidate()
                 self.trackColorLink = nil
@@ -761,7 +767,8 @@ public class TheseusSwitch: UIControl {
             glass.sourceView = sourceView
         }
         glass.resumeRendering()
-        glass.continuousUpdate = true
+        glass.continuousUpdate = false
+        lastGlassVisualStamp = nil
         glass.invalidateBackground()
         glass.shape.cornerRadius = -layout.glassCornerRadius
         glassMotion.omega = KnobGlassMotion.followOmega
@@ -925,6 +932,29 @@ public class TheseusSwitch: UIControl {
         }
         CATransaction.commit()
         setLensState(fill: fill, lens: lens)
+        let trackOpacity = fillLayer.opacity
+        let needsRedraw: Bool
+        if !glassRevealed {
+            needsRedraw = true
+        } else if let prev = lastGlassVisualStamp {
+            needsRedraw =
+                abs(prev.frame.origin.x - frame.origin.x) > 1e-4 ||
+                abs(prev.frame.origin.y - frame.origin.y) > 1e-4 ||
+                abs(prev.frame.size.width - frame.size.width) > 1e-4 ||
+                abs(prev.frame.size.height - frame.size.height) > 1e-4 ||
+                abs(prev.fill - fill) > 1e-4 ||
+                abs(prev.lens - lens) > 1e-4 ||
+                abs(prev.stretch - stretch) > 1e-4 ||
+                abs(prev.shift - shift) > 1e-4 ||
+                abs(prev.trackOpacity - trackOpacity) > 1e-4
+        } else {
+            needsRedraw = true
+        }
+        if needsRedraw {
+            lastGlassVisualStamp = (frame, fill, lens, stretch, shift, trackOpacity)
+            glass.invalidateBackground()
+            glass.renderNow()
+        }
     }
 
     private func flightSwing(at time: CFTimeInterval) -> CGFloat {
@@ -970,6 +1000,7 @@ public class TheseusSwitch: UIControl {
         }
         CATransaction.commit()
         glassRevealTime = nil
+        lastGlassVisualStamp = nil
         setLensState(fill: 0, lens: 1)
     }
 

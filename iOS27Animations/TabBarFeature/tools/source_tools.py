@@ -286,6 +286,47 @@ def original_stage():
         result = {p.name: p.read_text() for p in sorted(Path(tmp).glob('*.swift'))}
     if len(result) != 33:
         raise ValueError('Original stage must produce exactly 33 Swift files')
+    tb = result['TheseusTabBar.swift']
+    old_thresh = 'guard abs(luminance - adaptLevelTarget) > 0.002 || dark != adaptDarkTarget else { return }'
+    new_thresh = 'guard abs(luminance - adaptLevelTarget) > 0.01 || dark != adaptDarkTarget else { return }'
+    if tb.count(old_thresh) != 1:
+        raise ValueError('TheseusTabBar luminance debounce anchor changed')
+    tb = tb.replace(old_thresh, new_thresh, 1)
+    old_obs = '''        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(theseusSettingsDidChange),
+            name: TheseusSettings.settingsDidChangeNotification,
+            object: nil
+        )'''
+    new_obs = old_obs + '''
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(i27tbHandleDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )'''
+    if tb.count(old_obs) != 1:
+        raise ValueError('TheseusTabBar notification observer anchor changed')
+    tb = tb.replace(old_obs, new_obs, 1)
+    old_deinit = '''    deinit {
+        selectionAnimator?.cancel()'''
+    new_deinit = '''    @objc private func i27tbHandleDidEnterBackground() {
+        adaptPending?.cancel()
+        adaptPending = nil
+        adaptLink?.invalidate()
+        adaptLink = nil
+        lensActivityLink?.isPaused = true
+        backgroundGlassView.continuousUpdate = false
+        selectionView.continuousUpdate = false
+        theseusView?.continuousUpdate = false
+    }
+
+''' + old_deinit
+    if tb.count(old_deinit) != 1:
+        raise ValueError('TheseusTabBar deinit anchor changed')
+    tb = tb.replace(old_deinit, new_deinit, 1)
+    result['TheseusTabBar.swift'] = tb
     return result
 
 

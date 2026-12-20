@@ -77,5 +77,43 @@ int main() {
     assert(I27LD::textureVictim(busy, true) == 0);
     busy[16] = {0, true, false, 100};
     assert(I27LD::textureVictim(busy, false) == 0);
-    std::printf("Synthetic scrolling trace: %u -> %u complete-card allocation misses; 48-slot cap and in-flight protection verified\n", lruPodMiss, guardedPodMiss);
+
+    // Verify 48-slot cap strictly exceeds 16 reserved slots (no victim deadlock),
+    // bucketed App Library scrolling has zero post-warmup allocations, and
+    // memory-pressure trim releases all idle textures cleanly.
+    static_assert(I27LD::kMaxPooledTexturesCap == 48, "48-slot pool cap required");
+    static_assert(I27LD::kMaxPooledTexturesCap > I27LD::kReservedPodTextures, "pool cap must exceed reservation");
+    struct BSlot { std::size_t width, height; int format; bool inUse; std::uint64_t lastUsedFrame; bool fullPod; };
+    struct ActiveTriple { std::uintptr_t cmdKey; std::size_t width, height; int format; };
+    std::vector<BSlot> bpool;
+    std::uint64_t bseq = 0;
+    unsigned totalAllocs = 0;
+    for (int frame = 0; frame < 120; ++frame) {
+        std::vector<ActiveTriple> active;
+        const std::uintptr_t cmd = static_cast<std::uintptr_t>(frame + 1);
+        const std::size_t heights[12] = { 246, 246, 246, 246, 246, 246, 246, 246, 180, 120, 72, 48 };
+        for (int pod = 0; pod < 12; ++pod) {
+            const std::size_t bw = 246, bh = heights[pod];
+            const bool full = (bh == 246);
+            if (I27LD::findActiveCmdScratch(active, cmd, bw, bh, 80, 80) != active.size()) continue;
+            auto hit = I27LD::findReusableScratch(bpool, bw, bh, 80, full);
+            if (hit != bpool.size()) {
+                bpool[hit].inUse = true;
+                bpool[hit].lastUsedFrame = ++bseq;
+                active.push_back({cmd, bpool[hit].width, bpool[hit].height, 80});
+                continue;
+            }
+            auto dims = I27LD::scratchBucketDims(bw, bh, full);
+            for (int t = 0; t < 3; ++t) {
+                ++totalAllocs;
+                bpool.push_back({dims.width, dims.height, 80, true, ++bseq, full});
+            }
+            active.push_back({cmd, dims.width, dims.height, 80});
+        }
+        assert(active.size() == 1);
+        for (auto &s : bpool) s.inUse = false;
+    }
+    assert(totalAllocs == 3 && bpool.size() == 3);
+    assert(I27LD::trimIdleTextures(bpool, 0) == 3 && bpool.empty());
+    std::printf("Synthetic scrolling trace: %u -> %u complete-card allocation misses; 48-slot cap, bucket reuse (3 allocs/120 frames), and memory-pressure trim verified\n", lruPodMiss, guardedPodMiss);
 }
