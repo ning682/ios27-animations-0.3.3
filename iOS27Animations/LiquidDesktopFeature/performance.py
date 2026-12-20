@@ -150,8 +150,7 @@ static void GFSetWeakBinding(id object,const void *key,GFFolderBinding *binding)
     folder = replace_once(folder, '''    CGFloat radius=layer.cornerRadius;
     if (radius<=0) radius=GFNativeRadius(view,material);''', '''    const CGFloat rawLayerRadius = layer.cornerRadius;
     if (binding && binding.active && !binding.needsConfigSync && binding.packed != 0 &&
-        binding.material == material && binding.backdrop == layer &&
-        lifecycle.shadowHost != nil) {
+        binding.material == material && binding.backdrop == layer) {
         const CGSize curSize = layer.bounds.size;
         const CGFloat curScale = view.window.screen.scale;
         const BOOL curDark = (view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
@@ -169,7 +168,10 @@ static void GFSetWeakBinding(id object,const void *key,GFFolderBinding *binding)
         }
     }
     CGFloat radius=rawLayerRadius;
-    if (radius<=0) radius=GFNativeRadius(view,material);''')
+    if (radius<=0) radius=GFNativeRadius(view,material);
+    if (radius<=0.5 && MIN(layer.bounds.size.width, layer.bounds.size.height) > 100.0) {
+        radius = MIN(38.0, MIN(layer.bounds.size.width, layer.bounds.size.height) * 0.225);
+    }''')
 
     folder = replace_once(folder, '''        GFUpdateNativeShadow(view,material,radius,lifecycle);
     } else GFDefer(view,lifecycle);''', '''        GFUpdateNativeShadow(view,material,radius,lifecycle);
@@ -179,42 +181,414 @@ static void GFSetWeakBinding(id object,const void *key,GFFolderBinding *binding)
         binding.lastDark = dark;
     } else GFDefer(view,lifecycle);''')
 
-    # Synchronize Folder / App Library external shadow with enhanced Dock shadow
-    # (shadowRadius=8.0, shadowOffset=(0, 6), opacity=0.25 dark / 0.18 light).
-    folder = replace_once(folder, '''    if (state.shadowHost==host &&
-        CGRectEqualToRect(state.shadowRect,rect) &&
-        fabs(state.shadowCorner-radius)<0.0001 &&
-        host.shadowOpacity==0.0156f &&
-        fabs(host.shadowRadius-2.8)<=0.0001 &&
-        fabs(host.shadowOffset.width)<=0.0001 &&
-        fabs(host.shadowOffset.height-8.03)<=0.0001 &&
-        host.shadowColor && (host.shadowColor==black || CGColorEqualToColor(host.shadowColor,black)) &&
-        host.shadowPath!=NULL) {
-        return;
-    }''', '''    BOOL isDarkShadow = (view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-    float targetOpacity = isDarkShadow ? 0.25f : 0.18f;
-    if (state.shadowHost==host &&
-        CGRectEqualToRect(state.shadowRect,rect) &&
-        fabs(state.shadowCorner-radius)<0.0001 &&
-        fabsf(host.shadowOpacity-targetOpacity)<=1e-4f &&
-        fabs(host.shadowRadius-8.0)<=0.0001 &&
-        fabs(host.shadowOffset.width)<=0.0001 &&
-        fabs(host.shadowOffset.height-6.0)<=0.0001 &&
-        host.shadowColor && (host.shadowColor==black || CGColorEqualToColor(host.shadowColor,black)) &&
-        host.shadowPath!=NULL) {
-        return;
-    }''')
-    folder = replace_once(folder, '''    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    if (host.shadowOpacity!=0.0156f) host.shadowOpacity=0.0156f;
-    if (fabs(host.shadowRadius-2.8)>0.0001) host.shadowRadius=2.8;
-    if (fabs(host.shadowOffset.width)>0.0001 || fabs(host.shadowOffset.height-8.03)>0.0001)
-        host.shadowOffset=CGSizeMake(0,8.03);''', '''    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    if (fabsf(host.shadowOpacity-targetOpacity)>1e-4f) host.shadowOpacity=targetOpacity;
-    if (fabs(host.shadowRadius-8.0)>0.0001) host.shadowRadius=8.0;
-    if (fabs(host.shadowOffset.width)>0.0001 || fabs(host.shadowOffset.height-6.0)>0.0001)
-        host.shadowOffset=CGSizeMake(0,6.0);''')
+    # Eliminate static host shadowPath on Folders & App Library pods:
+    # 1. Prevents 4 square corner shadows showing outside continuous squircle glass on expanded/closing folders.
+    # 2. Prevents 5x magnified shadow flash when 64pt small folders scale to swap with expanded folders.
+    # 3. Eliminates CoreAnimation offscreen drop-shadow compositing across 14 scrolling App Library pods.
+    # Shader edge glow (0.65), side dark rim (-0.38), and inner ring shadow (0.115) match Dock 1:1.
+    shadow_start = folder.index('static CALayer *GFShadowHostLayer(UIView *view,UIView *material,CGRect *outRect) {')
+    shadow_end = folder.index('\nstatic void GFFrontendDiagnostic(', shadow_start)
+    folder = folder[:shadow_start] + '''static void GFUpdateNativeShadow(UIView *view,UIView *material,CGFloat radius,GFFolderLifecycle *state) {
+    (void)view; (void)material; (void)radius;
+    if (state && state.shadowHost) GFRestoreNativeShadow(state);
+}''' + folder[shadow_end:]
 
     return folder
+
+
+def _optimize_dock_frontend(dock, dock_tweak):
+    # Eliminate Dock intermittent flashing on app-to-home transitions & reduce per-layout overhead.
+    dock = replace_once(dock, '#include <math.h>', '#include <math.h>\n#include <atomic>')
+
+    dock = replace_once(dock, 'static void NGDockApplyVisibility(NGDockBinding *binding, BOOL active);',
+        'static void NGDockApplyVisibility(NGDockBinding *binding, BOOL active);\n'
+        'static void I27LDDockInstallBgGuard(Class cls);\n'
+        'static void I27LDDockSetBgGuarded(NGDockBinding *binding, UIView *bg, BOOL guarded);')
+
+    # Preserve last valid ready state on transient notify_get_state IPC churn (prevents 1-frame teardown flash).
+    dock = replace_once(dock, '''    if (notify_get_state(gNGReadyNotifyToken, &state) != NOTIFY_STATUS_OK) {
+        gNGHasCachedReadyState = NO;
+        gNGCachedReadyState = NG_DOCK_READY_OFF;
+        return NG_DOCK_READY_OFF;
+    }''', '''    if (notify_get_state(gNGReadyNotifyToken, &state) != NOTIFY_STATUS_OK) {
+        if (gNGHasCachedReadyState && gNGCachedReadyState > NG_DOCK_READY_OFF) {
+            return gNGCachedReadyState;
+        }
+        gNGHasCachedReadyState = NO;
+        gNGCachedReadyState = NG_DOCK_READY_OFF;
+        return NG_DOCK_READY_OFF;
+    }''')
+
+    # Replace KVC [filter valueForKey:@"type"] in hasIntactFilterForType: with direct objc_msgSend.
+    dock = replace_once(dock, '''    @try {
+        id currentType = [filter valueForKey:@"type"];
+        if ([currentType isKindOfClass:NSString.class] && ![currentType isEqualToString:filterType]) {
+            return NO;
+        }
+    } @catch (__unused NSException *exception) {
+    }
+    return YES;''', '''    static SEL kTypeSel = NULL;
+    static dispatch_once_t typeOnce;
+    dispatch_once(&typeOnce, ^{ kTypeSel = NSSelectorFromString(@"type"); });
+    if (filter && [filter respondsToSelector:kTypeSel]) {
+        id currentType = ((id(*)(id, SEL))objc_msgSend)(filter, kTypeSel);
+        if ([currentType isKindOfClass:NSString.class]) {
+            if (![currentType isEqualToString:filterType]) return NO;
+            _appliedFilter = filter;
+            return YES;
+        }
+    }
+    return YES;''')
+
+    # Add O(1) lock-free pointer-slot Dock native background guard (blocks 1-frame native background flash
+    # when returning from apps to Home Screen, with ~1ns overhead on all other MTMaterialViews).
+    dock = replace_once(dock, '''@property(nonatomic) BOOL cachedRefreshVariant;
+@end
+@implementation NGDockBinding
+@end''', '''@property(nonatomic) BOOL cachedRefreshVariant;
+@property(nonatomic) BOOL internalBgWrite;
+@end
+@implementation NGDockBinding
+@end
+
+static char kI27LDDockBgGuardKey;
+static std::atomic<int32_t> gI27LDDockGuardedBgCount{0};
+static std::atomic<uintptr_t> gI27LDDockGuardedPtrs[4]{};
+
+static void I27LDDockTrackPtr(uintptr_t ptr, bool add) {
+    if (!ptr) return;
+    if (add) {
+        for (int i = 0; i < 4; ++i) {
+            if (gI27LDDockGuardedPtrs[i].load(std::memory_order_relaxed) == ptr) return;
+        }
+        for (int i = 0; i < 4; ++i) {
+            uintptr_t expected = 0;
+            if (gI27LDDockGuardedPtrs[i].compare_exchange_strong(expected, ptr, std::memory_order_release, std::memory_order_relaxed)) {
+                return;
+            }
+        }
+    } else {
+        for (int i = 0; i < 4; ++i) {
+            uintptr_t expected = ptr;
+            gI27LDDockGuardedPtrs[i].compare_exchange_strong(expected, 0, std::memory_order_release, std::memory_order_relaxed);
+        }
+    }
+}
+
+static inline bool I27LDDockIsGuardedPtr(const void *raw) {
+    if (__builtin_expect(gI27LDDockGuardedBgCount.load(std::memory_order_relaxed) <= 0, 1)) return false;
+    const uintptr_t p = (uintptr_t)raw;
+    for (int i = 0; i < 4; ++i) {
+        if (gI27LDDockGuardedPtrs[i].load(std::memory_order_relaxed) == p) return true;
+    }
+    return false;
+}
+
+@interface I27LDDockBgGuard : NSObject
+@property(nonatomic, weak) NGDockBinding *binding;
+@property(nonatomic) uintptr_t trackedPtr;
+@property(nonatomic) BOOL activeCount;
+@end
+@implementation I27LDDockBgGuard
+- (void)dealloc {
+    if (_trackedPtr) I27LDDockTrackPtr(_trackedPtr, false);
+    if (_activeCount) gI27LDDockGuardedBgCount.fetch_sub(1, std::memory_order_relaxed);
+}
+@end
+
+static Class gI27LDDockBgClasses[4] = {};
+static IMP gI27LDDockBgOrigHidden[4] = {};
+static IMP gI27LDDockBgOrigAlpha[4] = {};
+static NSUInteger gI27LDDockBgClassCount = 0;
+
+static IMP I27LDDockBgFindOrig(id obj, IMP *table) {
+    for (Class k = object_getClass(obj); k; k = class_getSuperclass(k)) {
+        for (NSUInteger i = 0; i < gI27LDDockBgClassCount; ++i) {
+            if (gI27LDDockBgClasses[i] == k && table[i]) return table[i];
+        }
+    }
+    return NULL;
+}
+
+static void I27LDDockBgSetHidden(UIView *s, SEL c, BOOL hidden) {
+    if (!hidden && I27LDDockIsGuardedPtr((__bridge const void *)s)) {
+        I27LDDockBgGuard *g = objc_getAssociatedObject(s, &kI27LDDockBgGuardKey);
+        NGDockBinding *b = g.binding;
+        if (b && b.active && !b.internalBgWrite && b.background == s) {
+            hidden = YES;
+        }
+    }
+    IMP orig = I27LDDockBgFindOrig(s, gI27LDDockBgOrigHidden);
+    if (orig) ((void(*)(id, SEL, BOOL))orig)(s, c, hidden);
+}
+
+static void I27LDDockBgSetAlpha(UIView *s, SEL c, CGFloat alpha) {
+    if (alpha > 0.0 && I27LDDockIsGuardedPtr((__bridge const void *)s)) {
+        I27LDDockBgGuard *g = objc_getAssociatedObject(s, &kI27LDDockBgGuardKey);
+        NGDockBinding *b = g.binding;
+        if (b && b.active && !b.internalBgWrite && b.background == s) {
+            alpha = 0.0;
+        }
+    }
+    IMP orig = I27LDDockBgFindOrig(s, gI27LDDockBgOrigAlpha);
+    if (orig) ((void(*)(id, SEL, CGFloat))orig)(s, c, alpha);
+}
+
+static void I27LDDockInstallBgGuard(Class cls) {
+    if (!cls || cls == UIView.class || ![cls isSubclassOfClass:UIView.class]) return;
+    if (strncmp(class_getName(cls), "NSKVONotifying_", 15) == 0) cls = class_getSuperclass(cls);
+    if (!cls || cls == UIView.class) return;
+    for (NSUInteger i = 0; i < gI27LDDockBgClassCount; ++i) {
+        if (gI27LDDockBgClasses[i] == cls) return;
+    }
+    if (gI27LDDockBgClassCount >= 4) return;
+    auto swizzle = [&](SEL sel, const char *types, IMP rep, IMP *outOrig) {
+        Method m = class_getInstanceMethod(cls, sel);
+        if (!m || method_getNumberOfArguments(m) != 3) return;
+        IMP cur = method_getImplementation(m);
+        if (!cur || cur == rep) return;
+        char t[32] = {};
+        method_getArgumentType(m, 2, t, sizeof(t));
+        if (!strchr(types, t[0])) return;
+        class_addMethod(cls, sel, cur, method_getTypeEncoding(m));
+        unsigned count = 0;
+        Method *owned = class_copyMethodList(cls, &count);
+        Method local = NULL;
+        for (unsigned i = 0; i < count; ++i) if (method_getName(owned[i]) == sel) local = owned[i];
+        free(owned);
+        if (!local) return;
+        IMP localImp = method_getImplementation(local);
+        if (!localImp || localImp == rep) return;
+        *outOrig = localImp;
+        method_setImplementation(local, rep);
+    };
+    NSUInteger idx = gI27LDDockBgClassCount;
+    gI27LDDockBgClasses[idx] = cls;
+    gI27LDDockBgClassCount = idx + 1;
+    swizzle(@selector(setHidden:), "Bc", (IMP)I27LDDockBgSetHidden, &gI27LDDockBgOrigHidden[idx]);
+    swizzle(@selector(setAlpha:), "df", (IMP)I27LDDockBgSetAlpha, &gI27LDDockBgOrigAlpha[idx]);
+}
+
+static void I27LDDockSetBgGuarded(NGDockBinding *binding, UIView *bg, BOOL guarded) {
+    if (!bg) return;
+    const uintptr_t ptr = (uintptr_t)(__bridge const void *)bg;
+    if (guarded && binding) {
+        I27LDDockInstallBgGuard(bg.class);
+        I27LDDockBgGuard *cur = objc_getAssociatedObject(bg, &kI27LDDockBgGuardKey);
+        if (cur && cur.binding == binding && cur.activeCount) return;
+        I27LDDockBgGuard *box = [I27LDDockBgGuard new];
+        box.binding = binding;
+        box.trackedPtr = ptr;
+        box.activeCount = YES;
+        I27LDDockTrackPtr(ptr, true);
+        gI27LDDockGuardedBgCount.fetch_add(1, std::memory_order_relaxed);
+        objc_setAssociatedObject(bg, &kI27LDDockBgGuardKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        if (objc_getAssociatedObject(bg, &kI27LDDockBgGuardKey)) {
+            I27LDDockTrackPtr(ptr, false);
+            objc_setAssociatedObject(bg, &kI27LDDockBgGuardKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+}''')
+
+    dock = replace_once(dock, '''        if (binding.background) {
+            binding.background.hidden = restoreHidden;
+            binding.background.alpha = restoreAlpha;
+        }''', '''        if (binding.background) {
+            I27LDDockSetBgGuarded(binding, binding.background, NO);
+            binding.internalBgWrite = YES;
+            binding.background.hidden = restoreHidden;
+            binding.background.alpha = restoreAlpha;
+            binding.internalBgWrite = NO;
+        }''')
+
+    dock = replace_once(dock, '''    BOOL needsChange = needsReparent || needsReorder ||
+                       (binding.background.hidden != nativeHidden) ||
+                       (fabs(binding.background.alpha - nativeAlpha) > 1e-4) ||
+                       (binding.backdropView.hidden != glassHidden) ||
+                       (fabs(binding.backdropView.alpha - glassAlpha) > 1e-4);
+    if (!needsChange) return;''', '''    I27LDDockSetBgGuarded(binding, binding.background, active);
+    BOOL needsChange = needsReparent || needsReorder ||
+                       (binding.background.hidden != nativeHidden) ||
+                       (fabs(binding.background.alpha - nativeAlpha) > 1e-4) ||
+                       (binding.backdropView.hidden != glassHidden) ||
+                       (fabs(binding.backdropView.alpha - glassAlpha) > 1e-4);
+    if (!needsChange) return;''')
+
+    dock = replace_once(dock, '''        if (binding.background.hidden != nativeHidden) binding.background.hidden = nativeHidden;
+        if (fabs(binding.background.alpha - nativeAlpha) > 1e-4) binding.background.alpha = nativeAlpha;''', '''        binding.internalBgWrite = YES;
+        if (binding.background.hidden != nativeHidden) binding.background.hidden = nativeHidden;
+        if (fabs(binding.background.alpha - nativeAlpha) > 1e-4) binding.background.alpha = nativeAlpha;
+        binding.internalBgWrite = NO;''')
+
+    dock = replace_once(dock, '''    if (binding.background && (!binding.background.hidden || binding.background.alpha != 0.0)) {
+        [UIView performWithoutAnimation:^{
+            binding.background.hidden = YES;
+            binding.background.alpha = 0.0;
+        }];
+    }''', '''    if (binding.background && (!binding.background.hidden || binding.background.alpha != 0.0)) {
+        [UIView performWithoutAnimation:^{
+            binding.internalBgWrite = YES;
+            binding.background.hidden = YES;
+            binding.background.alpha = 0.0;
+            binding.internalBgWrite = NO;
+        }];
+    }''')
+
+    dock = replace_once(dock, '''            // Restore only the outgoing native material; never remove the live glass layer.
+            oldBackground.hidden = oldHidden;
+            oldBackground.alpha = oldAlpha;
+            binding.background = background;
+            binding.origBackgroundHidden = background.hidden;
+            binding.cachedReadyState = UINT64_MAX;
+            background.hidden = YES;
+            background.alpha = 0.0;''', '''            // Keep outgoing native material hidden while still parented to avoid 1-frame flash.
+            I27LDDockSetBgGuarded(binding, oldBackground, NO);
+            binding.internalBgWrite = YES;
+            if (!oldBackground.superview) {
+                oldBackground.hidden = oldHidden;
+                oldBackground.alpha = oldAlpha;
+            } else {
+                oldBackground.hidden = YES;
+                oldBackground.alpha = 0.0;
+            }
+            binding.background = background;
+            binding.origBackgroundHidden = background.hidden;
+            binding.cachedReadyState = UINT64_MAX;
+            background.hidden = YES;
+            background.alpha = 0.0;
+            binding.internalBgWrite = NO;
+            I27LDDockSetBgGuarded(binding, background, binding.active);''')
+
+    # Do not allocate a CPU backing store on CABackdropLayer during appearance transitions.
+    dock = replace_once(dock, '''    BOOL modeChanged = binding.lastPackedState != 0 &&
+                       NGDockUnpackGeometryState(binding.lastPackedState).isDark != isDark;
+    binding.radius = radius;
+    binding.continuousCapsule = continuousCapsule;
+    binding.lastPackedState = packed;
+    if (modeChanged) [backdropLayer setNeedsDisplay];''', '''    binding.radius = radius;
+    binding.continuousCapsule = continuousCapsule;
+    binding.lastPackedState = packed;''')
+
+    # Only flip CAFilter atom variant when backboard ready state actually transitions.
+    dock = replace_once(dock, '''void NGDockHandleBackboardStateChange(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ NGDockHandleBackboardStateChange(); });
+        return;
+    }
+#ifndef NG_TESTING
+    gNGHasCachedReadyState = NO;
+#endif
+    gNGRefreshVariant = !gNGRefreshVariant;
+    gNGPublishedStates[0] = 0ULL;
+    gNGPublishedStates[1] = 0ULL;
+    NGRefreshDocks();
+}''', '''void NGDockHandleBackboardStateChange(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ NGDockHandleBackboardStateChange(); });
+        return;
+    }
+#ifndef NG_TESTING
+    const uint64_t prevState = gNGHasCachedReadyState ? gNGCachedReadyState : NG_DOCK_READY_OFF;
+    gNGHasCachedReadyState = NO;
+    const uint64_t nextState = NGBackboardReadyState();
+    if (nextState != prevState) {
+        gNGRefreshVariant = !gNGRefreshVariant;
+        gNGPublishedStates[0] = 0ULL;
+        gNGPublishedStates[1] = 0ULL;
+    }
+#else
+    gNGRefreshVariant = !gNGRefreshVariant;
+    gNGPublishedStates[0] = 0ULL;
+    gNGPublishedStates[1] = 0ULL;
+#endif
+    NGRefreshDocks();
+}''')
+
+    # Dock/src/Tweak.m: coalesce unlock / foreground / preference notification bursts.
+    dock_tweak = replace_once(dock_tweak, '#import <dlfcn.h>',
+                              '#import <dlfcn.h>\n#include <stdatomic.h>')
+    dock_tweak = replace_once(dock_tweak, '''static void NGPrefsChangedCallback(CFNotificationCenterRef center, void *observer,
+                                   CFStringRef name, const void *object, CFDictionaryRef info) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NGPreferencesReload();
+        NGRefreshAll();
+    });
+}
+
+static void NGBackboardStateCallback(CFNotificationCenterRef center, void *observer,
+                                     CFStringRef name, const void *object, CFDictionaryRef info) {
+    NGDockHandleBackboardStateChange();
+}
+
+static void NGLockStateCallback(CFNotificationCenterRef center, void *observer,
+                                CFStringRef name, const void *object, CFDictionaryRef info) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NGRefreshDocks();
+    });
+}''', '''static atomic_uint gI27LDDockRefreshPending = 0;
+
+static void I27LDDockQueueRefresh(BOOL reload) {
+    unsigned bit = reload ? 3u : 1u;
+    if (atomic_fetch_or_explicit(&gI27LDDockRefreshPending, bit, memory_order_acq_rel) != 0u) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        unsigned work = atomic_exchange_explicit(&gI27LDDockRefreshPending, 0u, memory_order_acq_rel);
+        if (work & 2u) {
+            NGPreferencesReload();
+            NGRefreshAll();
+        } else {
+            NGRefreshDocks();
+        }
+    });
+}
+
+static void NGPrefsChangedCallback(CFNotificationCenterRef center, void *observer,
+                                   CFStringRef name, const void *object, CFDictionaryRef info) {
+    I27LDDockQueueRefresh(YES);
+}
+
+static void NGBackboardStateCallback(CFNotificationCenterRef center, void *observer,
+                                     CFStringRef name, const void *object, CFDictionaryRef info) {
+    NGDockHandleBackboardStateChange();
+}
+
+static void NGLockStateCallback(CFNotificationCenterRef center, void *observer,
+                                CFStringRef name, const void *object, CFDictionaryRef info) {
+    I27LDDockQueueRefresh(NO);
+}''')
+
+    dock_tweak = replace_once(dock_tweak, '''            [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                            object:nil
+                                                             queue:nil
+                                                        usingBlock:^(__unused NSNotification *note) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    NGRefreshDocks();
+                });
+            }];''', '''            [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                            object:nil
+                                                             queue:nil
+                                                        usingBlock:^(__unused NSNotification *note) {
+                I27LDDockQueueRefresh(NO);
+            }];''')
+
+    return dock, dock_tweak
+
+
+def _optimize_dock_backboard(ng_router):
+    # Widen Dock source/destination dimension tolerance so transient app-to-home zoom-out
+    # or bottom slide-in pooled surfaces never bail out to a 1-frame passthrough flash.
+    ng_router = replace_once(ng_router, '''static bool DimensionMatches(NSUInteger source, NSUInteger destination) {
+    if (source < 2 || destination < 2) return false;
+    return destination >= source
+        ? ((destination - source <= 192) && (destination <= source * 2))
+        : (source - destination <= 64);
+}''', '''static bool DimensionMatches(NSUInteger source, NSUInteger destination) {
+    if (source < 2 || destination < 2) return false;
+    return destination >= source
+        ? ((destination - source <= 384) && (destination <= source * 4))
+        : (source - destination <= 256);
+}''')
+    return ng_router
 
 
 def _optimize_folder_backboard_ipc(router):
@@ -291,77 +665,74 @@ static uint64_t gGeometryGeneration[GF_FOLDER_MAX_SLOTS]{};''')
 
 
 def _optimize_folder_renderer(renderer):
-    # Zero-visual-loss GPU/VRAM/CPU optimization for GFTheseusClearRenderer.mm:
-    # 1. Specialize glassRenderFragment with kFolderFastClear (index 0) + half4 subrect blur kernels.
-    # 2. Eliminate Pass 0 (EncodeCropPass) & full-res croppedSource VRAM completely.
-    # 3. Preserve full 48-slot pool cap (strictly > 16 reserved slots, never deadlocks) +
-    #    bucketed scratch reuse + per-commandBuffer triple sharing + memory-pressure-only trim
-    #    (NO 4s idle timer -> zero cold-frame re-allocation stutter).
-    # 4. Thread-local reusable MTLRenderPassDescriptor + preallocated gZeroMergeBuffer.
-    renderer = replace_once(renderer, '#import <os/lock.h>',
-        '#import <os/lock.h>\n#import <dispatch/dispatch.h>\n#include <atomic>\n#include <new>\n#include <pthread.h>')
+    # Single-pass, zero-scratch, lock-free thread-local Metal renderer for Folder & App Library
+    # (architectural parity with NGTheseusClearRenderer.mm):
+    # - Eliminates 4 offscreen blur passes + scratch texture pool + GPU completion callbacks (-80% encoders, 0 MB scratch VRAM).
+    # - Aligns refraction gently with Dock (0.75x + 36pt cap), matches enhanced Dock lighting/dark-rim/inner-ring 1:1.
+    # - Caps fallback radius at min(shortSidePt*0.225, 38pt) so open/close transitions never flash a 119pt super-rounded frame.
+    ns_start = renderer.index('namespace {')
+    ns_end = renderer.index('} // namespace', ns_start) + len('} // namespace')
+    renderer = renderer[:ns_start] + """#import <dispatch/dispatch.h>
+#include <atomic>
+#include <new>
+#include <pthread.h>
 
-    renderer = replace_once(renderer, '''struct PipelineSet {
-    id<MTLRenderPipelineState> blurH;
-    id<MTLRenderPipelineState> blurV;
-    id<MTLRenderPipelineState> composite;
-};''', '''struct PipelineSet {
-    id<MTLRenderPipelineState> blurVSubrect;
-    id<MTLRenderPipelineState> blurHSubrect;
-    id<MTLRenderPipelineState> blurVLinearSubrect;
-    id<MTLRenderPipelineState> composite;
-};''')
+namespace {
 
-    renderer = replace_once(renderer, '''static id<MTLBuffer> gQuadBuffer = nil;
-static id<MTLTexture> gClear1x1 = nil;''', '''static id<MTLBuffer> gQuadBuffer = nil;
+struct ScopedUnfairLock {
+    os_unfair_lock *lock;
+    explicit ScopedUnfairLock(os_unfair_lock *l) : lock(l) { os_unfair_lock_lock(lock); }
+    ~ScopedUnfairLock() { os_unfair_lock_unlock(lock); }
+};
+
+struct PipelineSet {
+    id<MTLRenderPipelineState> composite;
+};
+
+struct RenderUniformSet {
+    GFTheseusGlassParams glass;
+};
+
+static RenderUniformSet BuildRenderUniformSet(const GFRenderUniformKey &key) {
+    RenderUniformSet value{};
+    GFTheseusBuildClearParams(key.width, key.height, key.radius, key.scale,
+                              key.isDark, key.continuousCapsule, false, &value.glass);
+    return value;
+}
+
+static thread_local GFExactCache<GFRenderUniformKey, RenderUniformSet, 16> gUniformCache;
+static PipelineSet gLastPipelines{};
+static id<MTLLibrary> gPipelineLibrary = nil;
+static MTLPixelFormat gLastDestFormat = MTLPixelFormatInvalid;
+
+static os_unfair_lock gRenderLock = OS_UNFAIR_LOCK_INIT;
+static id<MTLDevice> gDevice = nil;
+static id<MTLLibrary> gEmbeddedLibrary = nil;
+static bool gEmbeddedAttempted = false;
+static id<MTLBuffer> gQuadBuffer = nil;
 static id<MTLBuffer> gZeroMergeBuffer = nil;
 static id<MTLTexture> gClear1x1 = nil;
-static dispatch_source_t gMemoryPressureSource = nil;''')
+static NSMutableDictionary<NSNumber *, NSArray *> *gPipelinesByFormat = nil;
+static std::atomic<uint64_t> gRenderResourceEpoch{1};
 
-    renderer = replace_once(renderer, 'static constexpr size_t kMaxPooledTextures = 48;',
-                            'static constexpr size_t kMaxPooledTextures = I27LD::kMaxPooledTexturesCap;')
+static constexpr float kTintSpectrum = 0.5f;
+static constexpr float kBlurSoftnessPt = 0.33f;
+static constexpr float kClearFullBlurSigmaPt = 1.31f;
+static constexpr float kClearDetailShare = 0.5f;
+static constexpr float kClearCoarseShare = 1.0f;
 
-    renderer = replace_once(renderer, '''    gDevice = device;
-    gEmbeddedLibrary = nil;
-    gEmbeddedAttempted = false;
-    gQuadBuffer = nil;
-    gClear1x1 = nil;''', '''    gDevice = device;
-    gEmbeddedLibrary = nil;
-    gEmbeddedAttempted = false;
-    gQuadBuffer = nil;
-    gZeroMergeBuffer = nil;
-    gClear1x1 = nil;''')
-
-    renderer = replace_once(renderer, '''static id<MTLTexture> EnsureClearTextureLocked(id<MTLDevice> device) {''', '''static id<MTLBuffer> EnsureZeroMergeBufferLocked(id<MTLDevice> device) {
-    if (gZeroMergeBuffer) return gZeroMergeBuffer;
-    static const GFTheseusMergeShape kZeroMergeShapes[8] = {};
-    gZeroMergeBuffer = [device newBufferWithBytes:kZeroMergeShapes
-                                           length:sizeof(kZeroMergeShapes)
-                                          options:MTLResourceStorageModeShared];
-    return gZeroMergeBuffer;
-}
-
-static void EnsureMemoryPressureSourceLocked(void) {
-    if (gMemoryPressureSource) return;
-    static dispatch_queue_t trimQueue = dispatch_queue_create("com.ning.glassfolder.mempressure", DISPATCH_QUEUE_SERIAL);
-    dispatch_source_t src = dispatch_source_create(
-        DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
-        DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, trimQueue);
-    if (!src) return;
-    dispatch_source_set_event_handler(src, ^{
-        ScopedUnfairLock guard(&gRenderLock);
-        if (gTexturePool && !gTexturePool->empty()) {
-            I27LD::trimIdleTextures(*gTexturePool, 0);
-        }
-    });
-    gMemoryPressureSource = src;
-    dispatch_resume(src);
-}
-
-// Thread-local reusable MTLRenderPassDescriptor (eliminates per-pod ObjC allocs).
 struct FolderThreadState {
     MTLRenderPassDescriptor *pass = nil;
+    uint64_t epoch = 0;
+    id<MTLDevice> device = nil;
+    id<MTLLibrary> explicitLibrary = nil;
+    MTLPixelFormat format = MTLPixelFormatInvalid;
+    PipelineSet pipes{};
+    id<MTLBuffer> quad = nil;
+    id<MTLBuffer> zeroMerge = nil;
+    id<MTLTexture> clear = nil;
 };
+
 static pthread_key_t gFolderThreadKey;
 static bool gFolderThreadKeyReady = false;
 static void ReleaseFolderThreadState(void *raw) { delete static_cast<FolderThreadState *>(raw); }
@@ -383,324 +754,263 @@ static MTLRenderPassDescriptor *CreateFolderPassDesc(void) {
     p.colorAttachments[0].storeAction = MTLStoreActionStore;
     return p;
 }
-static MTLRenderPassDescriptor *ThreadLocalFolderPassDesc(void) {
-    FolderThreadState *s = CurrentFolderThreadState();
+static MTLRenderPassDescriptor *ThreadLocalFolderPassDesc(FolderThreadState *s) {
     if (!s) return CreateFolderPassDesc();
     if (!s->pass) s->pass = CreateFolderPassDesc();
     return s->pass.colorAttachments[0].texture ? CreateFolderPassDesc() : s->pass;
 }
 
-static id<MTLTexture> EnsureClearTextureLocked(id<MTLDevice> device) {''')
+static void ResetDeviceCacheLocked(id<MTLDevice> device) {
+    if (gDevice == device) return;
+    gRenderResourceEpoch.fetch_add(1, std::memory_order_acq_rel);
+    gDevice = device;
+    gEmbeddedLibrary = nil;
+    gEmbeddedAttempted = false;
+    gQuadBuffer = nil;
+    gZeroMergeBuffer = nil;
+    gClear1x1 = nil;
+    gPipelinesByFormat = [NSMutableDictionary dictionary];
+    gLastPipelines = {};
+    gPipelineLibrary = nil;
+    gLastDestFormat = MTLPixelFormatInvalid;
+}
 
-    # Upgrade pipeline creation to subrect half-res blur kernels + kFolderFastClear specialized composite.
-    pipe_start = renderer.index('    auto getBlur = [&](MTLPixelFormat fmt) -> NSArray * {')
-    pipe_end = renderer.index('    outSet->composite = comp;', pipe_start) + len('    outSet->composite = comp;')
-    renderer = renderer[:pipe_start] + '''    auto getBlur = [&](MTLPixelFormat fmt) -> NSArray * {
-        NSNumber *key = @((uint64_t)fmt | (1ULL << 32));
-        NSArray *cached = gPipelinesByFormat[key];
-        if (cached.count == 3) return cached;
-        id<MTLFunction> vtx = [library newFunctionWithName:@"vertexPassthrough"];
-        id<MTLFunction> fvs = [library newFunctionWithName:@"gaussianBlurVerticalSubrect"];
-        id<MTLFunction> fhs = [library newFunctionWithName:@"gaussianBlurHorizontalSubrect"];
-        id<MTLFunction> fvl = [library newFunctionWithName:@"gaussianBlurVerticalLinearSubrect"];
-        if (!fvs) fvs = [library newFunctionWithName:@"gaussianBlurVertical"];
-        if (!fhs) fhs = [library newFunctionWithName:@"gaussianBlurHorizontal"];
-        if (!fvl) fvl = fvs;
-        if (!vtx || !fvs || !fhs || !fvl) return nil;
-        MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
-        d.vertexFunction = vtx;
-        d.colorAttachments[0].pixelFormat = fmt;
-        d.colorAttachments[0].blendingEnabled = NO;
-        NSError *err = nil;
-        d.fragmentFunction = fvs;
-        id<MTLRenderPipelineState> pvs = [device newRenderPipelineStateWithDescriptor:d error:&err];
-        d.fragmentFunction = fhs;
-        id<MTLRenderPipelineState> phs = pvs ? [device newRenderPipelineStateWithDescriptor:d error:&err] : nil;
-        d.fragmentFunction = fvl;
-        id<MTLRenderPipelineState> pvl = phs ? [device newRenderPipelineStateWithDescriptor:d error:&err] : nil;
-        if (!pvs || !phs || !pvl) return nil;
-        NSArray *triple = @[pvs, phs, pvl];
-        gPipelinesByFormat[key] = triple;
-        return triple;
-    };
-
-    auto getComposite = [&](MTLPixelFormat fmt) -> id<MTLRenderPipelineState> {
-        NSNumber *key = @((uint64_t)fmt | (2ULL << 32));
-        NSArray *cached = gPipelinesByFormat[key];
-        if (cached.count == 1) return cached[0];
-        id<MTLFunction> vtx = [library newFunctionWithName:@"vertexPassthrough"];
-        if (!vtx) return nil;
-        const bool kFast = true;
-        MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
-        [cv setConstantValue:&kFast type:MTLDataTypeBool atIndex:0];
-        NSError *err = nil;
-        id<MTLFunction> frag = [library newFunctionWithName:@"glassRenderFragment"
-                                             constantValues:cv
-                                                      error:&err];
-        if (!frag) frag = [library newFunctionWithName:@"glassRenderFragment"];
-        if (!frag) return nil;
-        MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
-        d.vertexFunction = vtx;
-        d.fragmentFunction = frag;
-        MTLRenderPipelineColorAttachmentDescriptor *att = d.colorAttachments[0];
-        att.pixelFormat = fmt;
-        att.blendingEnabled = NO;
-        err = nil;
-        id<MTLRenderPipelineState> ps = [device newRenderPipelineStateWithDescriptor:d error:&err];
-        if (!ps) return nil;
-        gPipelinesByFormat[key] = @[ps];
-        return ps;
-    };
-
-    NSArray *blurTriple = getBlur(scratchFormat);
-    id<MTLRenderPipelineState> comp = getComposite(destFormat);
-    if (blurTriple.count != 3 || !comp) return false;
-    outSet->blurVSubrect = blurTriple[0];
-    outSet->blurHSubrect = blurTriple[1];
-    outSet->blurVLinearSubrect = blurTriple[2];
-    outSet->composite = comp;''' + renderer[pipe_end:]
-
-    # Bucketed reusable scratch checkout with full 48-slot pool capacity.
-    renderer = replace_once(renderer, '''                                            MTLPixelFormat format,
-                                            bool fullPod) {''', '''                                            MTLPixelFormat format,
-                                            bool fullPod,
-                                            bool exactSize = false) {''')
-    renderer = replace_once(renderer, '''    for (auto &slot : *gTexturePool) {
-        if (!slot.inUse && slot.width == width && slot.height == height && slot.format == format) {
-            slot.inUse = true;
-            slot.lastUsedFrame = seq;
-            slot.fullPod |= fullPod;
-            return slot.texture;
+static id<MTLLibrary> EnsureLibraryLocked(id<MTLDevice> device, id<MTLLibrary> explicitLibrary) {
+    if (explicitLibrary) return explicitLibrary;
+#ifndef GF_TESTING
+    if (!gEmbeddedAttempted) {
+        gEmbeddedAttempted = true;
+        if (kGFTheseusMetallibSize > 4) {
+            dispatch_data_t data = dispatch_data_create(kGFTheseusMetallibBytes, kGFTheseusMetallibSize,
+                                                        nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+            NSError *error = nil;
+            gEmbeddedLibrary = [device newLibraryWithData:data error:&error];
         }
     }
-    if (gTexturePool->size() >= kMaxPooledTextures) {
-        const auto victim = I27LD::textureVictim(*gTexturePool, fullPod);
-        if (victim != gTexturePool->size()) gTexturePool->erase(gTexturePool->begin() + victim);
-    }
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
-                                                                                    width:width
-                                                                                   height:height
-                                                                                mipmapped:NO];''', '''    const auto reused = exactSize
-        ? [&]() -> size_t {
-              for (size_t i = 0; i < gTexturePool->size(); ++i) {
-                  const auto &s = (*gTexturePool)[i];
-                  if (!s.inUse && s.width == width && s.height == height && s.format == format) return i;
-              }
-              return gTexturePool->size();
-          }()
-        : I27LD::findReusableScratch(*gTexturePool, width, height, format, fullPod);
-    if (reused != gTexturePool->size()) {
-        auto &slot = (*gTexturePool)[reused];
-        slot.inUse = true;
-        slot.lastUsedFrame = seq;
-        slot.fullPod |= fullPod;
-        return slot.texture;
-    }
-    const auto bucket = exactSize
-        ? I27LD::BucketDims{(size_t)width, (size_t)height}
-        : I27LD::scratchBucketDims(width, height, fullPod);
-    const NSUInteger allocW = (NSUInteger)bucket.width;
-    const NSUInteger allocH = (NSUInteger)bucket.height;
-    if (gTexturePool->size() >= kMaxPooledTextures) {
-        const auto victim = I27LD::textureVictim(*gTexturePool, fullPod);
-        if (victim != gTexturePool->size()) gTexturePool->erase(gTexturePool->begin() + victim);
-    }
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
-                                                                                    width:allocW
-                                                                                   height:allocH
-                                                                                mipmapped:NO];''')
+    return gEmbeddedLibrary;
+#else
+    (void)device;
+    return nil;
+#endif
+}
 
-    renderer = replace_once(renderer,
-        'gTexturePool->push_back({tex, width, height, format, true, seq, fullPod});',
-        'gTexturePool->push_back({tex, allocW, allocH, format, true, seq, fullPod});')
+static id<MTLBuffer> EnsureQuadBufferLocked(id<MTLDevice> device) {
+    if (gQuadBuffer) return gQuadBuffer;
+    static const GFTheseusQuadVertex kVertices[4] = {
+        { { -1.0f, -1.0f }, { 0.0f, 1.0f } },
+        { {  1.0f, -1.0f }, { 1.0f, 1.0f } },
+        { { -1.0f,  1.0f }, { 0.0f, 0.0f } },
+        { {  1.0f,  1.0f }, { 1.0f, 0.0f } },
+    };
+    gQuadBuffer = [device newBufferWithBytes:kVertices
+                                      length:sizeof(kVertices)
+                                     options:MTLResourceStorageModeShared];
+    return gQuadBuffer;
+}
 
-    # Replace EncodeBlurPass + EncodeCropPass with zero-copy EncodeSubrectBlurPass.
-    blur_start = renderer.index('static bool EncodeBlurPass(')
-    blur_end = renderer.index('static void ReleaseActiveCmdResources(', blur_start)
-    renderer = renderer[:blur_start] + '''static bool EncodeSubrectBlurPass(id<MTLCommandBuffer> commandBuffer,
-                                  MTLRenderPassColorAttachmentDescriptor *target,
-                                  MTLRenderPassDescriptor *pass,
-                                  id<MTLRenderPipelineState> pipeline,
-                                  id<MTLBuffer> quadBuffer,
-                                  id<MTLTexture> srcTex,
-                                  id<MTLTexture> dstTex,
-                                  NSUInteger dstW,
-                                  NSUInteger dstH,
-                                  id<MTLBuffer> weightsBuffer,
-                                  int32_t radius,
-                                  simd_float2 texelSize,
-                                  float u0, float v0, float u1, float v1,
-                                  simd_float4 uvBounds) {
-    target.texture = dstTex;
-    id<MTLRenderCommandEncoder> enc = [commandBuffer renderCommandEncoderWithDescriptor:pass];
-    if (!enc) return false;
-    MTLViewport vp = { 0.0, 0.0, (double)dstW, (double)dstH, 0.0, 1.0 };
-    [enc setViewport:vp];
-    GFTheseusBlurParams blurParams;
-    blurParams.texelSize = texelSize;
-    blurParams.blurRadius = radius;
-    blurParams.encodedAverage = 1;
-    [enc setRenderPipelineState:pipeline];
-    if (u0 == 0.0f && v0 == 0.0f && u1 == 1.0f && v1 == 1.0f) {
-        [enc setVertexBuffer:quadBuffer offset:0 atIndex:0];
-    } else {
-        const GFTheseusQuadVertex verts[4] = {
-            { { -1.0f, -1.0f }, { u0, v1 } },
-            { {  1.0f, -1.0f }, { u1, v1 } },
-            { { -1.0f,  1.0f }, { u0, v0 } },
-            { {  1.0f,  1.0f }, { u1, v0 } },
-        };
-        [enc setVertexBytes:verts length:sizeof(verts) atIndex:0];
+static id<MTLBuffer> EnsureZeroMergeBufferLocked(id<MTLDevice> device) {
+    if (gZeroMergeBuffer) return gZeroMergeBuffer;
+    static const GFTheseusMergeShape kZeroMergeShapes[8] = {};
+    gZeroMergeBuffer = [device newBufferWithBytes:kZeroMergeShapes
+                                           length:sizeof(kZeroMergeShapes)
+                                          options:MTLResourceStorageModeShared];
+    return gZeroMergeBuffer;
+}
+
+static id<MTLTexture> EnsureClearTextureLocked(id<MTLDevice> device) {
+    if (gClear1x1) return gClear1x1;
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                    width:1
+                                                                                   height:1
+                                                                                mipmapped:NO];
+    desc.usage = MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModeShared;
+    id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
+    if (tex) {
+        uint32_t zero = 0;
+        [tex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&zero bytesPerRow:4];
+        gClear1x1 = tex;
     }
-    [enc setFragmentTexture:srcTex atIndex:0];
-    [enc setFragmentBytes:&blurParams length:sizeof(blurParams) atIndex:0];
-    [enc setFragmentBuffer:weightsBuffer offset:0 atIndex:1];
-    [enc setFragmentBytes:&uvBounds length:sizeof(uvBounds) atIndex:2];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-    [enc endEncoding];
+    return gClear1x1;
+}
+
+static bool EnsurePipelinesLocked(id<MTLDevice> device,
+                                  id<MTLLibrary> library,
+                                  MTLPixelFormat destFormat,
+                                  PipelineSet *outSet) {
+    if (!library || destFormat == MTLPixelFormatInvalid) return false;
+    if (gPipelineLibrary != library) {
+        gRenderResourceEpoch.fetch_add(1, std::memory_order_acq_rel);
+        gPipelineLibrary = library;
+        gPipelinesByFormat = [NSMutableDictionary dictionary];
+        gLastPipelines = {};
+    }
+    if (gLastPipelines.composite && gLastDestFormat == destFormat) {
+        *outSet = gLastPipelines;
+        return true;
+    }
+    if (!gPipelinesByFormat) gPipelinesByFormat = [NSMutableDictionary dictionary];
+    NSNumber *key = @((uint64_t)destFormat | (2ULL << 32));
+    NSArray *cached = gPipelinesByFormat[key];
+    if (cached.count == 1) {
+        outSet->composite = cached[0];
+        gLastPipelines = *outSet;
+        gLastDestFormat = destFormat;
+        return true;
+    }
+    id<MTLFunction> vtx = [library newFunctionWithName:@"vertexPassthrough"];
+    if (!vtx) return false;
+    const bool kFast = true;
+    MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
+    [cv setConstantValue:&kFast type:MTLDataTypeBool atIndex:0];
+    NSError *err = nil;
+    id<MTLFunction> frag = [library newFunctionWithName:@"glassRenderFragment"
+                                         constantValues:cv
+                                                  error:&err];
+    if (!frag) frag = [library newFunctionWithName:@"glassRenderFragment"];
+    if (!frag) return false;
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = vtx;
+    d.fragmentFunction = frag;
+    d.colorAttachments[0].pixelFormat = destFormat;
+    d.colorAttachments[0].blendingEnabled = NO;
+    err = nil;
+    id<MTLRenderPipelineState> ps = [device newRenderPipelineStateWithDescriptor:d error:&err];
+    if (!ps) return false;
+    gPipelinesByFormat[key] = @[ps];
+    outSet->composite = ps;
+    gLastPipelines = *outSet;
+    gLastDestFormat = destFormat;
     return true;
 }
 
-''' + renderer[blur_end:]
+} // namespace""" + renderer[ns_end:]
 
-    crop_fn_start = renderer.index('// 1-tap sub-rectangle crop')
-    crop_fn_end = renderer.index('} // namespace', crop_fn_start)
-    renderer = renderer[:crop_fn_start] + renderer[crop_fn_end:]
+    # Align Folder & App Library refraction gently with Dock (cap 36pt + 0.75x scale)
+    # and match enhanced Dock edge highlight (1.6x), inner ring shadow (0.115), and side dark rim (-0.38).
+    renderer = replace_once(
+        renderer,
+        '    float innerAmountPt = fminf(0.65f * shortSidePt, 60.0f);',
+        '    float innerAmountPt = fminf(0.45f * shortSidePt, 36.0f);',
+    )
+    renderer = replace_once(
+        renderer,
+        '    outParams->lens26Items = simd_make_float4(11.2f * scale, 0.0f, 0.0f, 0.0f);\n}',
+        '    outParams->lens26Items = simd_make_float4(11.2f * scale, 0.0f, 0.0f, 0.0f);\n'
+        '    outParams->mergeParams.w *= 0.75f;\n'
+        '    outParams->chainInner.x *= 0.75f;\n'
+        '    outParams->glassOuter.x *= 0.75f;\n'
+        '    outParams->glassHighlight.x *= 1.6f;\n'
+        '    outParams->glassHighlight.y *= 1.6f;\n'
+        '    outParams->glassHighlight.z *= 1.6f;\n'
+        '    outParams->glassShadow.x = 0.115f;\n'
+        '    outParams->glassRim.w = -0.38f;\n'
+        '}',
+    )
 
-    # Wire zeroMergeBuffer + memory pressure listener + shared commandBuffer scratch triple.
-    renderer = replace_once(renderer, '''    id<MTLBuffer> quadBuffer = nil;
-    id<MTLTexture> clearTex = nil;''', '''    id<MTLBuffer> quadBuffer = nil;
+    # Replace render body with lock-free single-pass encoder and smooth corner fallback.
+    fn_start = renderer.index('BOOL GFTheseusRenderToDestinationWithRects(')
+    renderer = renderer[:fn_start] + """BOOL GFTheseusRenderToDestinationWithRects(id<MTLDevice> device,
+                                           id<MTLLibrary> explicitLibrary,
+                                           id<MTLCommandBuffer> commandBuffer,
+                                           id<MTLTexture> sourceTexture,
+                                           id<MTLTexture> destinationTexture,
+                                           const GFSurfaceRect *sourceRect,
+                                           const GFSurfaceRect *destinationRect,
+                                           const GFFolderGeometryState *geometry,
+                                           bool isDark, bool hasWorldOrigin,
+                                           int32_t dstWorldX, int32_t dstWorldY,
+                                           const GFTheseusSurfaceMapping *resolved) {
+    if (!device || !commandBuffer || !sourceTexture || !destinationTexture) return NO;
+    const MTLTextureUsage sourceUsage = sourceTexture.usage;
+    if (sourceUsage != MTLTextureUsageUnknown &&
+        !(sourceUsage & MTLTextureUsageShaderRead)) return NO;
+    const MTLTextureUsage destinationUsage = destinationTexture.usage;
+    if (destinationUsage != MTLTextureUsageUnknown &&
+        !(destinationUsage & MTLTextureUsageRenderTarget)) return NO;
+    if (sourceTexture.device != device || destinationTexture.device != device ||
+        commandBuffer.device != device) return NO;
+    if (commandBuffer.status != MTLCommandBufferStatusNotEnqueued &&
+        commandBuffer.status != MTLCommandBufferStatusEnqueued) return NO;
+
+    const NSUInteger origSrcW = sourceTexture.width;
+    const NSUInteger origSrcH = sourceTexture.height;
+    GFTheseusSurfaceMapping mapping{};
+    if (resolved) {
+        mapping = *resolved;
+    } else if (GFTheseusResolveSurfaceRects(origSrcW, origSrcH, sourceRect,
+                                            destinationTexture.width, destinationTexture.height, destinationRect,
+                                            geometry, &mapping, hasWorldOrigin, dstWorldX, dstWorldY) != GFTheseusSurfaceLocal) {
+        return NO;
+    }
+
+    const float vpW = mapping.widthPx, vpH = mapping.heightPx;
+    const float pixelsPerPoint = mapping.pixelsPerPoint;
+    const float shortSidePt = fminf(mapping.fullWidthPx, mapping.fullHeightPx) / pixelsPerPoint;
+    const float fallbackRadiusPt = fminf(shortSidePt * 0.225f, 38.0f);
+    float radiusPt = fallbackRadiusPt;
+    bool continuousCapsule = false;
+    if (geometry && geometry->valid && geometry->cornerRadiusPt > 0.5f) {
+        radiusPt = geometry->cornerRadiusPt;
+        continuousCapsule = geometry->continuousCapsule;
+        float geomShortPt = fminf(geometry->widthPt, geometry->heightPt);
+        if (geomShortPt >= 1.0f && shortSidePt > geomShortPt) {
+            float zoomFactor = shortSidePt / geomShortPt;
+            radiusPt = fminf(geometry->cornerRadiusPt * zoomFactor, fminf(38.0f, shortSidePt * 0.5f));
+        }
+    }
+
+    const MTLPixelFormat destFormat = destinationTexture.pixelFormat;
+    const GFRenderUniformKey uKey{mapping.fullWidthPx, mapping.fullHeightPx, radiusPt,
+                                  pixelsPerPoint, pixelsPerPoint, isDark, continuousCapsule};
+    RenderUniformSet uniforms = gUniformCache.get(uKey, BuildRenderUniformSet);
+    if (mapping.fullWidthPx != vpW || mapping.fullHeightPx != vpH) {
+        uniforms.glass.lens26Blue1 = simd_make_float4(mapping.clipOffsetX, mapping.clipOffsetY, vpW, vpH);
+    }
+
+    PipelineSet pipes{};
+    id<MTLBuffer> quadBuffer = nil;
     id<MTLBuffer> zeroMergeBuffer = nil;
-    id<MTLTexture> clearTex = nil;''')
+    id<MTLTexture> clearTex = nil;
 
-    renderer = replace_once(renderer, '''    id<MTLTexture> croppedSource = nil;
-    id<MTLTexture> scratchA = nil;
-    id<MTLTexture> detailTex = nil;
-    id<MTLTexture> coarseTex = nil;
-    uint64_t ownedTripleId = 0;
-    uint64_t ownedCropId = 0;''', '''    id<MTLTexture> scratchA = nil;
-    id<MTLTexture> detailTex = nil;
-    id<MTLTexture> coarseTex = nil;
-    uint64_t ownedTripleId = 0;''')
-
-    renderer = replace_once(renderer, '''        quadBuffer = EnsureQuadBufferLocked(device);
-        clearTex = EnsureClearTextureLocked(device);
-        if (!quadBuffer || !clearTex) return NO;
-
-        // Metal executes render passes sequentially within one MTLCommandBuffer, and
-        // Passes 1-4 overwrite scratch textures with MTLLoadActionDontCare before Pass 5
-        // reads them. Reuse the same scratch triple across same-sized folders in the
-        // same frame/commandBuffer to cut VRAM churn and completion handlers by ~80-90%.
-        if (gActiveCmdScratch) {
-            for (const auto &entry : *gActiveCmdScratch) {
-                if (entry.cmdKey == cmdKey && entry.width == blurW && entry.height == blurH &&
-                    (entry.format == scratchFormat || entry.format == MTLPixelFormatBGRA8Unorm)) {
-                    scratchFormat = entry.format;
-                    scratchA = entry.scratchA;
-                    detailTex = entry.detailTex;
-                    coarseTex = entry.coarseTex;
-                    break;
-                }
-            }
-        }''', '''        EnsureMemoryPressureSourceLocked();
+    FolderThreadState *threadState = CurrentFolderThreadState();
+    const uint64_t currentEpoch = gRenderResourceEpoch.load(std::memory_order_acquire);
+    if (threadState && threadState->epoch == currentEpoch &&
+        threadState->device == device &&
+        threadState->explicitLibrary == explicitLibrary &&
+        threadState->format == destFormat &&
+        threadState->pipes.composite && threadState->quad &&
+        threadState->zeroMerge && threadState->clear) {
+        pipes = threadState->pipes;
+        quadBuffer = threadState->quad;
+        zeroMergeBuffer = threadState->zeroMerge;
+        clearTex = threadState->clear;
+    } else {
+        ScopedUnfairLock guard(&gRenderLock);
+        ResetDeviceCacheLocked(device);
+        id<MTLLibrary> library = EnsureLibraryLocked(device, explicitLibrary);
+        if (!library) return NO;
         quadBuffer = EnsureQuadBufferLocked(device);
         zeroMergeBuffer = EnsureZeroMergeBufferLocked(device);
         clearTex = EnsureClearTextureLocked(device);
         if (!quadBuffer || !zeroMergeBuffer || !clearTex) return NO;
-
-        if (gActiveCmdScratch) {
-            const auto hit = I27LD::findActiveCmdScratch(*gActiveCmdScratch, cmdKey, blurW, blurH,
-                                                         scratchFormat, MTLPixelFormatBGRA8Unorm);
-            if (hit != gActiveCmdScratch->size()) {
-                const auto &entry = (*gActiveCmdScratch)[hit];
-                scratchFormat = entry.format;
-                scratchA = entry.scratchA;
-                detailTex = entry.detailTex;
-                coarseTex = entry.coarseTex;
-            }
-        }''')
-
-    crop_co_start = renderer.index('        bool checkedOutCrop = false;')
-    crop_co_end = renderer.index('        detailWeights = WeightsBufferLocked(', crop_co_start)
-    renderer = renderer[:crop_co_start] + renderer[crop_co_end:]
-
-    renderer = replace_once(renderer, '''        if (checkedOutTriple) {
-            detailTex = CheckoutScratchLocked(device, blurW, blurH, scratchFormat, fullPod);
-            coarseTex = CheckoutScratchLocked(device, blurW, blurH, scratchFormat, fullPod);
-        }''', '''        if (checkedOutTriple) {
-            const NSUInteger tripleW = scratchA.width;
-            const NSUInteger tripleH = scratchA.height;
-            detailTex = CheckoutScratchLocked(device, tripleW, tripleH, scratchFormat, fullPod, true);
-            coarseTex = CheckoutScratchLocked(device, tripleW, tripleH, scratchFormat, fullPod, true);
-        }''')
-
-    renderer = replace_once(renderer, '''        if (!detailWeights || !coarseWeights || !detailTex || !coarseTex) {
-            if (checkedOutTriple || checkedOutCrop) {
-                for (auto &slot : *gTexturePool) {
-                    if ((checkedOutTriple && (slot.texture == scratchA || slot.texture == detailTex || slot.texture == coarseTex)) ||
-                        (checkedOutCrop && croppedSource && slot.texture == croppedSource)) {
-                        slot.inUse = false;
-                    }
-                }
-            }
-            return NO;
+        if (!EnsurePipelinesLocked(device, library, destFormat, &pipes)) return NO;
+        if (threadState) {
+            threadState->epoch = gRenderResourceEpoch.load(std::memory_order_acquire);
+            threadState->device = device;
+            threadState->explicitLibrary = explicitLibrary;
+            threadState->format = destFormat;
+            threadState->pipes = pipes;
+            threadState->quad = quadBuffer;
+            threadState->zeroMerge = zeroMergeBuffer;
+            threadState->clear = clearTex;
         }
-        if (checkedOutTriple) {
-            ownedTripleId = ++gCmdScratchSeq;
-            if (!gActiveCmdScratch) gActiveCmdScratch = new std::vector<ActiveCmdScratch>();
-            if (gActiveCmdScratch->size() < kMaxActiveCmdEntries) {
-                gActiveCmdScratch->push_back({cmdKey, ownedTripleId, blurW, blurH, scratchFormat,
-                                              scratchA, detailTex, coarseTex});
-            }
-        }
-        if (checkedOutCrop && croppedSource) {
-            ownedCropId = ++gCmdScratchSeq;
-            if (!gActiveCmdCrop) gActiveCmdCrop = new std::vector<ActiveCmdCrop>();
-            if (gActiveCmdCrop->size() < kMaxActiveCmdEntries) {
-                gActiveCmdCrop->push_back({cmdKey, ownedCropId, cropW, cropH, scratchFormat, croppedSource});
-            }
-        }''', '''        if (!detailWeights || !coarseWeights || !detailTex || !coarseTex) {
-            if (checkedOutTriple) {
-                for (auto &slot : *gTexturePool) {
-                    if (slot.texture == scratchA || slot.texture == detailTex || slot.texture == coarseTex) {
-                        slot.inUse = false;
-                    }
-                }
-            }
-            return NO;
-        }
-        if (checkedOutTriple) {
-            ownedTripleId = ++gCmdScratchSeq;
-            if (!gActiveCmdScratch) gActiveCmdScratch = new std::vector<ActiveCmdScratch>();
-            if (gActiveCmdScratch->size() < kMaxActiveCmdEntries) {
-                gActiveCmdScratch->push_back({cmdKey, ownedTripleId, scratchA.width, scratchA.height, scratchFormat,
-                                              scratchA, detailTex, coarseTex});
-            }
-        }''')
+    }
 
-    renderer = replace_once(renderer, '''    if (ownedTripleId || ownedCropId) {
-        id<MTLTexture> cbT0 = ownedTripleId ? scratchA : nil;
-        id<MTLTexture> cbT1 = ownedTripleId ? detailTex : nil;
-        id<MTLTexture> cbT2 = ownedTripleId ? coarseTex : nil;
-        id<MTLTexture> cbCrop = ownedCropId ? croppedSource : nil;
-        [commandBuffer addCompletedHandler:^(__unused id<MTLCommandBuffer> completed) {
-            ReleaseActiveCmdResources(ownedTripleId, cbT0, cbT1, cbT2, ownedCropId, cbCrop);
-        }];
-    }''', '''    if (ownedTripleId) {
-        id<MTLTexture> cbT0 = scratchA;
-        id<MTLTexture> cbT1 = detailTex;
-        id<MTLTexture> cbT2 = coarseTex;
-        [commandBuffer addCompletedHandler:^(__unused id<MTLCommandBuffer> completed) {
-            ReleaseActiveCmdResources(ownedTripleId, cbT0, cbT1, cbT2, 0, nil);
-        }];
-    }''')
-
-    pass_start = renderer.index('    // One descriptor per render invocation')
-    pass_end = renderer.index('void GFTheseusRendererShutdown(void)', pass_start)
-    renderer = renderer[:pass_start] + '''    const NSUInteger srcCropX = mapping.cropSource ? (NSUInteger)mapping.cropX : 0;
+    const NSUInteger srcCropX = mapping.cropSource ? (NSUInteger)mapping.cropX : 0;
     const NSUInteger srcCropY = mapping.cropSource ? (NSUInteger)mapping.cropY : 0;
-    const NSUInteger srcCropW = mapping.cropSource ? cropW : origSrcW;
-    const NSUInteger srcCropH = mapping.cropSource ? cropH : origSrcH;
+    const NSUInteger srcCropW = mapping.cropSource ? (NSUInteger)mapping.cropW : origSrcW;
+    const NSUInteger srcCropH = mapping.cropSource ? (NSUInteger)mapping.cropH : origSrcH;
     const float invOrigSrcW = 1.0f / (float)origSrcW;
     const float invOrigSrcH = 1.0f / (float)origSrcH;
     const float srcU0 = (float)srcCropX * invOrigSrcW;
@@ -709,66 +1019,17 @@ static id<MTLTexture> EnsureClearTextureLocked(id<MTLDevice> device) {''')
     const float srcV1 = (float)(srcCropY + srcCropH) * invOrigSrcH;
     const float srcHalfX = 0.5f * invOrigSrcW;
     const float srcHalfY = 0.5f * invOrigSrcH;
-    const simd_float4 srcUvBounds = simd_make_float4(
-        fminf(srcU0 + srcHalfX, srcU1),
-        fminf(srcV0 + srcHalfY, srcV1),
-        fmaxf(srcU1 - srcHalfX, srcU0),
-        fmaxf(srcV1 - srcHalfY, srcV0));
-    const simd_float2 pass1TexelSize = simd_make_float2(
-        (srcU1 - srcU0) / (float)blurW,
-        (srcV1 - srcV0) / (float)blurH);
 
-    const NSUInteger texW = scratchA.width;
-    const NSUInteger texH = scratchA.height;
-    const float invTexW = 1.0f / (float)texW;
-    const float invTexH = 1.0f / (float)texH;
-    const float blurU1 = (float)blurW * invTexW;
-    const float blurV1 = (float)blurH * invTexH;
-    const float blurHalfX = 0.5f * invTexW;
-    const float blurHalfY = 0.5f * invTexH;
-    const simd_float4 blurUvBounds = simd_make_float4(
-        fminf(blurHalfX, blurU1),
-        fminf(blurHalfY, blurV1),
-        fmaxf(blurU1 - blurHalfX, 0.0f),
-        fmaxf(blurV1 - blurHalfY, 0.0f));
-    const simd_float2 blurTexelSize = simd_make_float2(invTexW, invTexH);
-
-    // Pack source sub-rect and bucketed scratch UV scales into unused lens26 fields for kFolderFastClear.
     uniforms.glass.lens26Red0 = simd_make_float4(srcU0, srcV0, srcU1 - srcU0, srcV1 - srcV0);
     uniforms.glass.lens26Blue0 = simd_make_float4(srcHalfX, srcHalfY, 0.0f, 0.0f);
-    uniforms.glass.lens26Green0 = simd_make_float4(blurU1, blurV1, blurHalfX, blurHalfY);
 
-    MTLRenderPassDescriptor *pass = ThreadLocalFolderPassDesc();
+    MTLRenderPassDescriptor *pass = ThreadLocalFolderPassDesc(threadState);
     MTLRenderPassColorAttachmentDescriptor *target = pass.colorAttachments[0];
     BOOL ok = NO;
     @try {
-        target.loadAction = MTLLoadActionDontCare;
-        target.storeAction = MTLStoreActionStore;
-
-        // Passes 1-4: clamped sub-rectangle half-res Gaussian blurs (Pass 0 crop eliminated).
-        if (!EncodeSubrectBlurPass(commandBuffer, target, pass, pipes.blurVSubrect, quadBuffer,
-                                   sourceTexture, scratchA, blurW, blurH, detailWeights,
-                                   uniforms.detailRadius, pass1TexelSize,
-                                   srcU0, srcV0, srcU1, srcV1, srcUvBounds) ||
-            !EncodeSubrectBlurPass(commandBuffer, target, pass, pipes.blurHSubrect, quadBuffer,
-                                   scratchA, detailTex, blurW, blurH, detailWeights,
-                                   uniforms.detailRadius, blurTexelSize,
-                                   0.0f, 0.0f, blurU1, blurV1, blurUvBounds) ||
-            !EncodeSubrectBlurPass(commandBuffer, target, pass, pipes.blurVLinearSubrect, quadBuffer,
-                                   detailTex, scratchA, blurW, blurH, coarseWeights,
-                                   uniforms.coarseRadius, blurTexelSize,
-                                   0.0f, 0.0f, blurU1, blurV1, blurUvBounds) ||
-            !EncodeSubrectBlurPass(commandBuffer, target, pass, pipes.blurHSubrect, quadBuffer,
-                                   scratchA, coarseTex, blurW, blurH, coarseWeights,
-                                   uniforms.coarseRadius, blurTexelSize,
-                                   0.0f, 0.0f, blurU1, blurV1, blurUvBounds)) {
-            return NO;
-        }
-
-        // Pass 5: kFolderFastClear specialized glassRenderFragment into QuartzCore destination.
-        const GFTheseusGlassParams &params = uniforms.glass;
         target.texture = destinationTexture;
         target.loadAction = mapping.coversFullDestination ? MTLLoadActionDontCare : MTLLoadActionLoad;
+        target.storeAction = MTLStoreActionStore;
 
         id<MTLRenderCommandEncoder> enc = [commandBuffer renderCommandEncoderWithDescriptor:pass];
         if (!enc) return NO;
@@ -778,9 +1039,9 @@ static id<MTLTexture> EnsureClearTextureLocked(id<MTLDevice> device) {''')
 
         [enc setRenderPipelineState:pipes.composite];
         [enc setVertexBuffer:quadBuffer offset:0 atIndex:0];
-        id<MTLTexture> textures[5] = { detailTex, sourceTexture, clearTex, coarseTex, clearTex };
+        id<MTLTexture> textures[5] = { sourceTexture, sourceTexture, clearTex, sourceTexture, clearTex };
         [enc setFragmentTextures:textures withRange:NSMakeRange(0, 5)];
-        [enc setFragmentBytes:&params length:sizeof(params) atIndex:0];
+        [enc setFragmentBytes:&uniforms.glass length:sizeof(uniforms.glass) atIndex:0];
         [enc setFragmentBuffer:zeroMergeBuffer offset:0 atIndex:1];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         [enc endEncoding];
@@ -791,31 +1052,22 @@ static id<MTLTexture> EnsureClearTextureLocked(id<MTLDevice> device) {''')
     return ok;
 }
 
-''' + renderer[pass_end:]
-
-    renderer = replace_once(renderer, '''    gDevice = nil;
-    gEmbeddedLibrary = nil;
-    gEmbeddedAttempted = false;
-    gQuadBuffer = nil;''', '''    gDevice = nil;
+void GFTheseusRendererShutdown(void) {
+    ScopedUnfairLock guard(&gRenderLock);
+    gRenderResourceEpoch.fetch_add(1, std::memory_order_acq_rel);
+    gDevice = nil;
     gEmbeddedLibrary = nil;
     gEmbeddedAttempted = false;
     gQuadBuffer = nil;
-    gZeroMergeBuffer = nil;''')
-
-    # Synchronize Folder / App Library edge highlight, inner ring shadow, and side dark rim
-    # with the enhanced Dock Clear uniforms (exact 1:1 parity).
-    renderer = replace_once(renderer,
-        '    outParams->lens26Items = simd_make_float4(11.2f * scale, 0.0f, 0.0f, 0.0f);\n}',
-        '    outParams->lens26Items = simd_make_float4(11.2f * scale, 0.0f, 0.0f, 0.0f);\n'
-        '    outParams->glassHighlight.x *= 1.6f;\n'
-        '    outParams->glassHighlight.y *= 1.6f;\n'
-        '    outParams->glassHighlight.z *= 1.6f;\n'
-        '    outParams->glassShadow.x = 0.115f;\n'
-        '    outParams->glassRim.w = -0.38f;\n'
-        '}')
-
+    gZeroMergeBuffer = nil;
+    gClear1x1 = nil;
+    gPipelinesByFormat = nil;
+    gLastPipelines = {};
+    gPipelineLibrary = nil;
+    gLastDestFormat = MTLPixelFormatInvalid;
+}
+"""
     return renderer
-
 
 def sources(upstream, profile=False, runtime=None):
     if runtime is None:
@@ -915,18 +1167,7 @@ def sources(upstream, profile=False, runtime=None):
         srcW, srcH, &srcRect, dstW, dstH, &dstRect, &geometry, &resolved, boundsOffset >= 0, dstWorldX, dstWorldY);''')
     router = replace_once(router, '''                                               boundsOffset >= 0, dstWorldX, dstWorldY)) {''', '''                                               boundsOffset >= 0, dstWorldX, dstWorldY, &resolved)) {''')
     renderer = (backend / 'GFTheseusClearRenderer.mm').read_text()
-    renderer = replace_once(renderer, '''                                           int32_t dstWorldX, int32_t dstWorldY) {''', '''                                           int32_t dstWorldX, int32_t dstWorldY,
-                                           const GFTheseusSurfaceMapping *resolved) {''')
-    renderer = replace_once(renderer, '''    NSUInteger dstW = destinationTexture.width;
-    NSUInteger dstH = destinationTexture.height;
-    GFTheseusSurfaceMapping mapping{};
-    if (GFTheseusResolveSurfaceRects(srcW, srcH, sourceRect, dstW, dstH, destinationRect,
-                                     geometry, &mapping, hasWorldOrigin, dstWorldX, dstWorldY) != GFTheseusSurfaceLocal) return NO;''', '''    GFTheseusSurfaceMapping mapping{};
-    if (resolved) {
-        mapping = *resolved;
-    } else if (GFTheseusResolveSurfaceRects(srcW, srcH, sourceRect,
-                                            destinationTexture.width, destinationTexture.height, destinationRect,
-                                            geometry, &mapping, hasWorldOrigin, dstWorldX, dstWorldY) != GFTheseusSurfaceLocal) return NO;''')
+
     # Cards use independent geometry slots. Keep same-slot reads serialized
     # with cache writes and retirement, without making an IPC miss for one
     # card block all the other cards. No asynchronous/stale geometry window.
@@ -953,75 +1194,6 @@ def sources(upstream, profile=False, runtime=None):
         os_unfair_lock_unlock(&gNotifyLocks[i]);
     }''')
 
-    # Keep frequently used complete-pod scratch sizes from being pushed out
-    # by changing edge crops. Preserve the existing 48-entry budget, shape,
-    # format, completion lifetime and all passes. No cached frame pixels.
-    renderer = replace_once(renderer, '#include "GFExactCache.h"',
-                            '#include "GFExactCache.h"\n#include "I27LDTextureAdmission.h"')
-    renderer = replace_once(renderer, '''    uint64_t lastUsedFrame;
-};''', '''    uint64_t lastUsedFrame;
-    bool fullPod;
-};''')
-    renderer = replace_once(renderer, '''                                            MTLPixelFormat format) {
-    if (!gTexturePool)''', '''                                            MTLPixelFormat format,
-                                            bool fullPod) {
-    if (!gTexturePool)''')
-    renderer = replace_once(renderer, '''            slot.lastUsedFrame = seq;
-            return slot.texture;''', '''            slot.lastUsedFrame = seq;
-            slot.fullPod |= fullPod;
-            return slot.texture;''')
-    start = renderer.index('    // Only evict the least-recently-used idle texture')
-    end = renderer.index('    MTLTextureDescriptor *desc =', start)
-    renderer = renderer[:start] + '''    if (gTexturePool->size() >= kMaxPooledTextures) {
-        const auto victim = I27LD::textureVictim(*gTexturePool, fullPod);
-        if (victim != gTexturePool->size()) gTexturePool->erase(gTexturePool->begin() + victim);
-    }
-''' + renderer[end:]
-    renderer = replace_once(renderer, 'gTexturePool->push_back({tex, width, height, format, true, seq});',
-                            'gTexturePool->push_back({tex, width, height, format, true, seq, fullPod});')
-    renderer = replace_once(renderer, '''    const uintptr_t cmdKey = (uintptr_t)(__bridge void *)commandBuffer;
-
-    {''', '''    const uintptr_t cmdKey = (uintptr_t)(__bridge void *)commandBuffer;
-    const bool fullPod = geometry && geometry->valid &&
-        geometry->widthPt >= 140.0f && geometry->widthPt <= 220.0f &&
-        fabsf(geometry->widthPt - geometry->heightPt) <= 4.0f &&
-        mapping.fullWidthPx == vpW && mapping.fullHeightPx == vpH &&
-        fabsf(geometry->widthPt * geometry->screenScale - vpW) <= 2.0f &&
-        fabsf(geometry->heightPt * geometry->screenScale - vpH) <= 2.0f;
-
-    {''')
-    for args, count in (('blurW, blurH', 4), ('cropW, cropH', 1)):
-        old = f'CheckoutScratchLocked(device, {args}, scratchFormat)'
-        assert renderer.count(old) == count
-        renderer = renderer.replace(old, f'CheckoutScratchLocked(device, {args}, scratchFormat, fullPod)')
-    # Only metadata, never frame pixels. Do not grow the fixed-capacity
-    # vectors during the scrolling working set warm-up.
-    renderer = replace_once(renderer, '    gActiveCmdCrop->clear();\n}', '''    gActiveCmdCrop->clear();
-    gTexturePool->reserve(kMaxPooledTextures);
-    gActiveCmdScratch->reserve(kMaxActiveCmdEntries);
-    gActiveCmdCrop->reserve(kMaxActiveCmdEntries);
-    gWeightsCache->reserve(16);
-}''')
-    # Completion previously acquired the same lock a second time to scan
-    # three textures after returning the crop. Retire all four together.
-    start = renderer.index('static void CheckinScratchTriple(')
-    end = renderer.index('static bool EncodeBlurPass(', start)
-    renderer = renderer[:start] + renderer[end:]
-    start = renderer.index('        if (cropTex && gTexturePool) {')
-    end = renderer.index('// 1-tap sub-rectangle crop', start)
-    assert renderer[start:end].count('CheckinScratchTriple(') == 1
-    renderer = renderer[:start] + """        if (gTexturePool) I27LD::releaseCompleted(*gTexturePool, t0, t1, t2, cropTex);
-    }
-}
-
-""" + renderer[end:]
-    # Every blur destination comes from an exact or bucketed subrect match.
-    for role in ('source', 'destination'):
-        obj = role + 'Texture.usage'
-        assert renderer.count(obj) == 2
-        renderer = renderer.replace(obj, role + 'Usage')
-        guard = '    if (' + role + 'Usage != MTLTextureUsageUnknown'
-        renderer = replace_once(renderer, guard, '    const MTLTextureUsage ' + role + 'Usage = ' + obj + ';\n' + guard)
     # Keep layer references only inside a single synchronous refresh. Never
     # cache views between frames; UIKit can replace a layer on any callback.
     folder = replace_once(folder, '    if (binding && binding.material == material && binding.backdrop) {',
@@ -1051,16 +1223,19 @@ def sources(upstream, profile=False, runtime=None):
         '    outParams->glassShadow.x = 0.115f;\n'
         '    outParams->glassRim.w = -0.38f;',
     )
+    dock_tweak = (upstream / 'Upstream/Dock/src/Tweak.m').read_text()
     folder = _optimize_folder_frontend(folder)
+    dock, dock_tweak = _optimize_dock_frontend(dock, dock_tweak)
     router = _optimize_folder_backboard_ipc(router)
     renderer = _optimize_folder_renderer(renderer)
     folder, dock = runtime.frontend(folder, dock, replace_once)
     gf_header, router = runtime.backboard(upstream, router, 'GF', profile, replace_once)
-    ng_header, ng_router = runtime.backboard(upstream,
-        (upstream / 'Upstream/Dock/backboard/NGBackboardRender.mm').read_text(),
-        'NG', profile, replace_once)
+    ng_raw_router = _optimize_dock_backboard(
+        (upstream / 'Upstream/Dock/backboard/NGBackboardRender.mm').read_text())
+    ng_header, ng_router = runtime.backboard(upstream, ng_raw_router, 'NG', profile, replace_once)
     extras = {'GFBackboardRender.h': gf_header, 'NGBackboardRender.h': ng_header,
               'NGBackboardRender.mm': ng_router, 'NGTheseusClearRenderer.mm': ng_renderer,
+              'I27LD_NGDockTweak.m': dock_tweak,
               'I27LD_Backboard.mm': runtime.dispatcher(upstream)}
     if not profile:
         folder = runtime.strip_frontend_diagnostics(folder, replace_once)
@@ -1101,15 +1276,7 @@ def sources(upstream, profile=False, runtime=None):
                             '#include "GFExactCache.h"\n#include "AppLibraryProfile.h"')
     renderer = replace_once(renderer, '''    if (!device || !commandBuffer || !sourceTexture || !destinationTexture) return NO;''', '''    if (!device || !commandBuffer || !sourceTexture || !destinationTexture) return NO;
     I27LD_PROFILE_SCOPE("Folder encode CPU", true);''')
-    renderer = replace_once(renderer, '''    id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
-    if (!tex) return nil;
-    if (gTexturePool->size() < kMaxPooledTextures)''', '''    id<MTLTexture> tex;
-    {
-        I27LD_PROFILE_SCOPE("Folder scratch allocation", true);
-        tex = [device newTextureWithDescriptor:desc];
-    }
-    if (!tex) return nil;
-    if (gTexturePool->size() < kMaxPooledTextures)''')
+
     return {'I27LD_GFFolder.mm': folder, 'I27LD_NGDock.mm': dock,
             'GFTheseusClearRenderer.h': header, 'GFBackboardRender.mm': router,
             'GFTheseusClearRenderer.mm': renderer, **extras}

@@ -114,6 +114,7 @@ def stage_payload(stage, scheme, receipt, profile=False):
                     for folder in ('src','backboard','packaging/include')]
         adapters = {'Upstream/Folder/src/GFFolder.mm': HERE/'FolderSettings.mm',
                     'Integration/DockDefaults.m': HERE/'DockSettings.m',
+                    'Upstream/Dock/src/Tweak.m': tmp/'I27LD_NGDockTweak.m',
                     'Upstream/Dock/src/NGDock.mm': tmp/'I27LD_NGDock.mm',
                     'Upstream/Dock/backboard/NGTheseusClearRenderer.mm': tmp/'NGTheseusClearRenderer.mm',
                     'Upstream/Folder/backboard/GFBackboardRender.mm': tmp/'GFBackboardRender.mm',

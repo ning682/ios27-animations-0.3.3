@@ -20,9 +20,12 @@ for name, text in release.items():
 assert 'gf-frontend-state.json' in profile['I27LD_GFFolder.mm']
 assert 'GFRenderDiagnostic(' in profile['GFBackboardRender.mm']
 assert 'addCompletedHandler:' not in release['GFBackboardRender.mm']
-assert 'addCompletedHandler:' in release['GFTheseusClearRenderer.mm'], 'scratch pool still needs GPU completion'
+assert 'addCompletedHandler:' not in release['GFTheseusClearRenderer.mm'], 'single-pass zero-scratch renderer needs zero GPU completion callbacks'
+assert 'struct FolderThreadState' in release['GFTheseusClearRenderer.mm']
+assert 'I27LDDockIsGuardedPtr' in release['I27LD_NGDock.mm']
+assert 'I27LDDockQueueRefresh' in release['I27LD_NGDockTweak.m']
 
-for name, count in [('I27LD_GFFolder.mm', 2), ('GFBackboardRender.mm', 4), ('GFTheseusClearRenderer.mm', 2)]:
+for name, count in [('I27LD_GFFolder.mm', 2), ('GFBackboardRender.mm', 4), ('GFTheseusClearRenderer.mm', 1)]:
     assert profile[name].count('I27LD_PROFILE_SCOPE(') == count
 stock = release['I27LD_Backboard.mm']
 for prefix, name, fields in [('NG', 'dock', 'isFloating'), ('GF', 'folder', 'slot')]:

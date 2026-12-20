@@ -313,21 +313,17 @@ FRAG_ENTRY_NEW = '''    constexpr sampler textureSampler(
             ? glassSupercircleDistance(pixelPos, center, halfSize, min(halfSize.x, halfSize.y))
             : shapeDistance(pixelPos, center, halfSize, params.cornerRadius);
 
-        // Source sub-rectangle UV mapping (eliminates Pass 0 EncodeCropPass).
+        // Source sub-rectangle UV mapping (single-pass zero-scratch architecture).
         float4 srcRect = (params.lens26Red0.z > 0.0) ? params.lens26Red0 : float4(0.0, 0.0, 1.0, 1.0);
         float2 srcPad = params.lens26Blue0.xy;
-        float2 srcUV = clamp(srcRect.xy + in.texCoord * srcRect.zw,
-                             srcRect.xy + srcPad,
-                             srcRect.xy + srcRect.zw - srcPad);
+        float2 srcMin = srcRect.xy + srcPad;
+        float2 srcMax = max(srcRect.xy + srcRect.zw - srcPad, srcMin);
+        float2 srcUV = clamp(srcRect.xy + in.texCoord * srcRect.zw, srcMin, srcMax);
 
         // Opaque live backdrop outside the circular SDF (zero black corners).
         if (dist >= 0.0) {
             return half4(sourceTexture.sample(textureSampler, srcUV).rgb, 1.0h);
         }
-
-        // Bucketed scratch UV scaling (allows oversized pooled blur textures).
-        float4 blurRect = (params.lens26Green0.x > 0.0) ? params.lens26Green0 : float4(1.0, 1.0, 0.0, 0.0);
-        float2 blurMax = max(blurRect.xy - blurRect.zw, blurRect.zw);
 
         float px = max(params.glassScale.x, 0.5);
         float rimD = dist + params.chainWarp.z;
@@ -355,26 +351,17 @@ FRAG_ENTRY_NEW = '''    constexpr sampler textureSampler(
             }
         }
 
-        // Exact glassFrostTap coarseShare with single-tap fast paths at extremes (0.0 / 1.0).
-        float2 blurUV = clamp(zuv * blurRect.xy, blurRect.zw, blurMax);
-        float zDepth = max(dq + innerOff, 0.0);
-        float radiusShare = (zDepth < px)
-            ? mix(params.glassBlurOpacity.z, params.glassBlurOpacity.y, zDepth / px)
-            : mix(params.glassBlurOpacity.y, params.glassBlurOpacity.x,
-                  clamp((zDepth - px) / max(params.glassBlurOpacity.w - px, 1.0), 0.0, 1.0));
-        float blurPx = length(float2(params.glassBlurSigma.x * radiusShare, params.glassBlurSigma.y));
-        float coarseShare = clamp((blurPx - params.glassBlurSigma.z) / max(params.glassBlurSigma.w - params.glassBlurSigma.z, 1e-3), 0.0, 1.0);
-
-        float3 tap;
-        if (coarseShare >= 0.999f) {
-            tap = float3(wideBlur.sample(textureSampler, blurUV).rgb);
-        } else if (coarseShare <= 0.001f) {
-            tap = float3(blurredTexture.sample(textureSampler, blurUV).rgb);
-        } else {
-            float3 det = float3(blurredTexture.sample(textureSampler, blurUV).rgb);
-            float3 crs = float3(wideBlur.sample(textureSampler, blurUV).rgb);
-            tap = mix(det, crs, coarseShare);
-        }
+        // Single-pass 5-tap hardware-bilinear soft frost directly on sourceTexture:
+        // eliminates 4 offscreen blur passes + scratch VRAM + GPU completion lock contention.
+        float2 zSrcUV = clamp(srcRect.xy + zuv * srcRect.zw, srcMin, srcMax);
+        float2 srcTexel = max(srcPad * 2.0f, float2(1.0f / 4096.0f));
+        float2 blurOff = srcTexel * (1.25f * px);
+        half3 c0 = sourceTexture.sample(textureSampler, zSrcUV).rgb;
+        half3 c1 = sourceTexture.sample(textureSampler, clamp(zSrcUV + float2( blurOff.x,  blurOff.y), srcMin, srcMax)).rgb;
+        half3 c2 = sourceTexture.sample(textureSampler, clamp(zSrcUV + float2(-blurOff.x,  blurOff.y), srcMin, srcMax)).rgb;
+        half3 c3 = sourceTexture.sample(textureSampler, clamp(zSrcUV + float2( blurOff.x, -blurOff.y), srcMin, srcMax)).rgb;
+        half3 c4 = sourceTexture.sample(textureSampler, clamp(zSrcUV + float2(-blurOff.x, -blurOff.y), srcMin, srcMax)).rgb;
+        float3 tap = float3(c0 * 0.28h + (c1 + c2 + c3 + c4) * 0.18h);
 
         float3 body = glassFace(tap, params);
         // Deep interior fast return: preserve inner ring shadow down to its full 34pt support,
@@ -406,7 +393,6 @@ FRAG_ENTRY_NEW = '''    constexpr sampler textureSampler(
 def optimize(gf_shader_bytes: bytes) -> bytes:
     source = gf_shader_bytes.decode('utf-8')
     source = _replace_once(source, HEADER_OLD, HEADER_NEW)
-    source = _replace_once(source, '// MARK: - Shape Distance Functions', SUBRECT_BLUR_KERNELS)
     source = _replace_once(source, FRAME_DIST_OLD, FRAME_DIST_NEW)
     source = _replace_once(source, RIM_COMP_SIG_OLD, RIM_COMP_SIG_NEW)
     source = _replace_once(source, FRAG_ENTRY_OLD, FRAG_ENTRY_NEW)

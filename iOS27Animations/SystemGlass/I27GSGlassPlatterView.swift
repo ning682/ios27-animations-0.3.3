@@ -11,7 +11,7 @@ public final class I27GSGlassPlatterView: UIView {
     private static let sRGBSpace: CGColorSpace? = CGColorSpace(name: CGColorSpace.sRGB)
     private static let darkBlurEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
     private static let lightBlurEffect = UIBlurEffect(style: .systemUltraThinMaterialLight)
-    private static let maxCacheEntries = 48
+    private static let maxCacheEntries = 24
 
     private struct EdgeCacheKey: Hashable {
         let tw, th, trimX, trimY: Int
