@@ -399,6 +399,16 @@ static void NGInstallBackdropHook(void) {
     allDone=done[0][0] && done[0][1] && done[0][2] && done[0][3] &&
             done[1][0] && done[1][1] && done[1][2] && done[1][3];
 }
+static BOOL NGHasKeyboardWindow(void) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    NSArray<UIWindow *> *windows=UIApplication.sharedApplication.windows;
+#pragma clang diagnostic pop
+    for(UIWindow *window in windows){
+        if(NGKeyboardWindow(window))return YES;
+    }
+    return NO;
+}
 static void NGDiscoverHosts(void) {
     if(!NGSystemKeyboardMode()){NGRestoreKeyboardHosts();return;}
     // Bounded discovery for an already-visible keyboard after foregrounding or
@@ -446,7 +456,9 @@ __attribute__((constructor)) static void NGInstall(void) {
                         }
                     }
                 }
-                if(!NGPrefsLoaded)NGReadPrefs();
+                BOOL isBecomeActive=[note.name isEqual:UIApplicationDidBecomeActiveNotification];
+                if(isBecomeActive && !NGHasKeyboardWindow())return;
+                if(!NGPrefsLoaded || isBecomeActive)NGReadPrefs();
                 NGInstallBackdropHook();NGInstallCandidateHooks();NGDiscoverHosts();
                 if(NGHosts.count>0)NGRefreshHosts();
                 if([note.name isEqual:UIKeyboardDidShowNotification]){
