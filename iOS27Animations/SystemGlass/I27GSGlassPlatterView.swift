@@ -143,7 +143,7 @@ public final class I27GSGlassPlatterView: UIView {
     private var animator: UIViewPropertyAnimator?
     private var fillStyle: UIUserInterfaceStyle?
     private var fillTransparency: CGFloat = -1
-    var useScrubbedBlur: Bool = true
+    var useScrubbedBlur: Bool = false
     var transparency: CGFloat = 25 {
         didSet { if abs(transparency - oldValue) > 0.01 { fillTransparency = -1; setNeedsLayout() } }
     }

@@ -12,7 +12,7 @@ public func I27GSCreatePlatter() -> UnsafeMutableRawPointer {
 @MainActor
 public func I27GSCreateNavBarPlatter() -> UnsafeMutableRawPointer {
     let glass = I27GSGlassPlatterView(frame: .zero)
-    glass.useScrubbedBlur = true
+    glass.useScrubbedBlur = false
     glass.accessibilityElementsHidden = true
     return Unmanaged.passRetained(glass).toOpaque()
 }
