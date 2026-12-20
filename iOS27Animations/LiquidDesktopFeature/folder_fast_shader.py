@@ -406,4 +406,23 @@ def optimize_dock(ng_shader_bytes: bytes) -> bytes:
         'color = mix(baseClamped, glowed, 0.48f);',
         'color = mix(baseClamped, glowed, 0.65f);',
     )
+    # Match Folder / App Library / Notification single-pass 5-tap hardware-bilinear soft frost
+    # directly on sourceTexture (zero extra passes, zero offscreen scratch VRAM).
+    source = _replace_once(
+        source,
+        '        half3 tap = sourceTexture.sample(textureSampler, zuv).rgb;\n'
+        '        float3 body = glassFace(float3(tap), params);',
+        '        float2 srcTexel = 1.0f / max(float2(sourceTexture.get_width(), sourceTexture.get_height()), float2(1.0f));\n'
+        '        float2 srcMin = srcTexel * 0.5f;\n'
+        '        float2 srcMax = max(float2(1.0f) - srcMin, srcMin);\n'
+        '        float2 zUV = clamp(zuv, srcMin, srcMax);\n'
+        '        float2 blurOff = srcTexel * (1.25f * px);\n'
+        '        half3 c0 = sourceTexture.sample(textureSampler, zUV).rgb;\n'
+        '        half3 c1 = sourceTexture.sample(textureSampler, clamp(zUV + float2( blurOff.x,  blurOff.y), srcMin, srcMax)).rgb;\n'
+        '        half3 c2 = sourceTexture.sample(textureSampler, clamp(zUV + float2(-blurOff.x,  blurOff.y), srcMin, srcMax)).rgb;\n'
+        '        half3 c3 = sourceTexture.sample(textureSampler, clamp(zUV + float2( blurOff.x, -blurOff.y), srcMin, srcMax)).rgb;\n'
+        '        half3 c4 = sourceTexture.sample(textureSampler, clamp(zUV + float2(-blurOff.x, -blurOff.y), srcMin, srcMax)).rgb;\n'
+        '        half3 tap = c0 * 0.28h + (c1 + c2 + c3 + c4) * 0.18h;\n'
+        '        float3 body = glassFace(float3(tap), params);',
+    )
     return source.encode('utf-8')

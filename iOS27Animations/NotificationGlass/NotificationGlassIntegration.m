@@ -31,6 +31,7 @@ static void I27NGRestoreOwnedUI(void) {
 
 BOOL I27NGCanInstallHooks(void) {
     if (!atomic_load(&I27NGEligible) || atomic_load(&I27NGLegacyConflict)) return NO;
+    if (objc_lookUpClass("I27LDNotifGlassOwner") != Nil) return NO;
     if (objc_lookUpClass("NPGGlassPlatterView") != Nil) {
         atomic_store(&I27NGEnabled, false);
         if (!atomic_exchange(&I27NGLegacyConflict, true)) {

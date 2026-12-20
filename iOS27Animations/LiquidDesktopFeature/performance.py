@@ -1069,6 +1069,462 @@ void GFTheseusRendererShutdown(void) {
 """
     return renderer
 
+
+def _add_notification_glass_to_folder(folder):
+    # Unify Notification Glass onto the exact same single-pass zero-scratch Metal
+    # backboard engine as Desktop Folders & App Library (4-in-1 with Dock).
+    # Keeps NotificationGlassEnabled (com.ning.notificationplatterglass) fully
+    # independent of LiquidDesktopEnabled, releases slots immediately on !view.window,
+    # and preserves every desktop_runtime.py & check-liquid-desktop-runtime.py contract.
+    folder = replace_once(
+        folder,
+        'static void I27LDFolderQueueRefresh(BOOL reload);',
+        'static void I27LDFolderQueueRefresh(BOOL reload);\n'
+        'static BOOL I27LDNotifPrefsLoaded = NO;\n'
+        'static BOOL I27LDNotifEnabledCache = NO;\n'
+        'static BOOL I27LDNotifEnabled(void);\n'
+        'static BOOL I27LDNotifIsClass(UIView *view, const char *name);\n'
+        'static UIView *I27LDNotifAncestor(UIView *view, const char *name);\n'
+        'static UIView *I27LDNotifReadView(UIView *view, const char *name);\n'
+        'static UIView *I27LDNotifReadIvarView(UIView *view, const char *name);\n'
+        'static BOOL I27LDNotifHasForegroundGraphic(UIView *view);\n'
+        'static void I27LDNotifFindLiveActivity(UIView *root, BOOL *hasCustom, BOOL *hasActivity, unsigned depth);\n'
+        'static BOOL I27LDIsNotifPlatter(UIView *view);\n'
+        'static BOOL I27LDIsNotifActionControl(UIView *view);\n'
+        'static BOOL I27LDIsNotifView(UIView *view);\n'
+        'static BOOL I27LDNotifIsCapsuleControl(UIView *view);\n'
+        'static UIView *I27LDNotifMaterial(UIView *view);\n'
+        'static void I27LDNotifScanHosting(UIView *root, unsigned depth);\n'
+        'static void I27LDNotifNativeCallback(UIView *s, SEL c, IMP original, UITraitCollection *previous, BOOL trait);\n'
+        'static void I27LDNotifPlatterLayout(UIView *s, SEL c);\n'
+        'static void I27LDNotifPlatterWindow(UIView *s, SEL c);\n'
+        'static void I27LDNotifPlatterTraits(UIView *s, SEL c, UITraitCollection *p);\n'
+        'static void I27LDNotifSummaryLayout(UIView *s, SEL c);\n'
+        'static void I27LDNotifSummaryWindow(UIView *s, SEL c);\n'
+        'static void I27LDNotifSummaryTraits(UIView *s, SEL c, UITraitCollection *p);\n'
+        'static void I27LDNotifActionLayout(UIView *s, SEL c);\n'
+        'static void I27LDNotifActionWindow(UIView *s, SEL c);\n'
+        'static void I27LDNotifActionTraits(UIView *s, SEL c, UITraitCollection *p);\n'
+        'static void I27LDNotifToggleLayout(UIView *s, SEL c);\n'
+        'static void I27LDNotifToggleWindow(UIView *s, SEL c);\n'
+        'static void I27LDNotifToggleTraits(UIView *s, SEL c, UITraitCollection *p);\n'
+        'static void I27LDNotifClearAllLayout(UIView *s, SEL c);\n'
+        'static void I27LDNotifClearAllWindow(UIView *s, SEL c);\n'
+        'static void I27LDNotifClearAllTraits(UIView *s, SEL c, UITraitCollection *p);\n'
+        'static void I27LDNotifHostingLayout(UIView *s, SEL c);',
+    )
+
+    folder = replace_once(
+        folder,
+        'static UIView *GFBackdropHost(UIView *view,GFFolderLifecycle *state) {\n'
+        '    if (GFIsLibraryView(view)) return view;\n'
+        '    if (GFIsSmallFolderView(view)) return GFEnsureSmallFolderBackdrop(view, state);\n'
+        '    return GFMaterial(view);\n'
+        '}',
+        'static UIView *GFBackdropHost(UIView *view,GFFolderLifecycle *state) {\n'
+        '    if (GFIsLibraryView(view)) return view;\n'
+        '    if (GFIsSmallFolderView(view)) return GFEnsureSmallFolderBackdrop(view, state);\n'
+        '    if (I27LDIsNotifView(view)) return I27LDNotifMaterial(view);\n'
+        '    return GFMaterial(view);\n'
+        '}',
+    )
+
+    folder = replace_once(
+        folder,
+        '    GFFolderLifecycle *state = objc_getAssociatedObject(view,&GFLifecycleKey);\n'
+        '    if (!state && !GFEnabled()) return;\n'
+        '    if (!state) state = GFLifecycle(view);',
+        '    GFFolderLifecycle *state = objc_getAssociatedObject(view,&GFLifecycleKey);\n'
+        '    if (I27LDIsNotifView(view)) {\n'
+        '        if (!state && !I27LDNotifEnabled()) return;\n'
+        '    } else {\n'
+        '        if (!state && !GFEnabled()) return;\n'
+        '    }\n'
+        '    if (!state) state = GFLifecycle(view);',
+    )
+
+    folder = replace_once(
+        folder,
+        '    GFFolderBinding *binding=objc_getAssociatedObject(view,&GFBindingKey);\n'
+        '    if (!GFEnabled()) {\n'
+        '        GFCancelRetry(lifecycle);\n'
+        '        GFRestoreNativeShadow(lifecycle);\n'
+        '        GFRestore(binding);\n'
+        '        GFRestore(lifecycle.previousBinding);\n'
+        '        lifecycle.previousBinding=nil;\n'
+        '        ++lifecycle.previousGeneration;\n'
+        '        GFRestoreSmallFolderBackdrop(view, lifecycle);\n'
+        '        return;\n'
+        '    }',
+        '    const BOOL isNotif = I27LDIsNotifView(view);\n'
+        '    GFFolderBinding *binding=objc_getAssociatedObject(view,&GFBindingKey);\n'
+        '    if (!(isNotif ? I27LDNotifEnabled() : GFEnabled())) {\n'
+        '        GFCancelRetry(lifecycle);\n'
+        '        GFRestoreNativeShadow(lifecycle);\n'
+        '        GFRestore(binding);\n'
+        '        GFRestore(lifecycle.previousBinding);\n'
+        '        lifecycle.previousBinding=nil;\n'
+        '        ++lifecycle.previousGeneration;\n'
+        '        if (!isNotif) GFRestoreSmallFolderBackdrop(view, lifecycle);\n'
+        '        return;\n'
+        '    }',
+    )
+
+    folder = replace_once(
+        folder,
+        '    if (!view.window) {\n'
+        '        if (binding.active) GFApply(binding,binding.filterName,binding.probe);\n'
+        '        return; // keep the same native layer throughout window transitions\n'
+        '    }',
+        '    if (!view.window) {\n'
+        '        if (isNotif) {\n'
+        '            GFCancelRetry(lifecycle);\n'
+        '            GFRestore(binding);\n'
+        '            GFRestore(lifecycle.previousBinding);\n'
+        '            lifecycle.previousBinding=nil;\n'
+        '            ++lifecycle.previousGeneration;\n'
+        '        } else if (binding.active) {\n'
+        '            GFApply(binding,binding.filterName,binding.probe);\n'
+        '        }\n'
+        '        return; // keep the same native layer throughout window transitions\n'
+        '    }',
+    )
+
+    folder = replace_once(
+        folder,
+        '    CGFloat radius=rawLayerRadius;\n'
+        '    if (radius<=0) radius=GFNativeRadius(view,material);\n'
+        '    if (radius<=0.5 && MIN(layer.bounds.size.width, layer.bounds.size.height) > 100.0) {\n'
+        '        radius = MIN(38.0, MIN(layer.bounds.size.width, layer.bounds.size.height) * 0.225);\n'
+        '    }',
+        '    CGFloat radius=rawLayerRadius;\n'
+        '    if (radius<=0) radius=GFNativeRadius(view,material);\n'
+        '    if (isNotif) {\n'
+        '        if (radius<=0.5) {\n'
+        '            CGFloat shortSide = MIN(layer.bounds.size.width, layer.bounds.size.height);\n'
+        '            radius = I27LDNotifIsCapsuleControl(view) ? (shortSide * 0.5) : MIN(23.5, shortSide * 0.28);\n'
+        '        }\n'
+        '    } else if (radius<=0.5 && MIN(layer.bounds.size.width, layer.bounds.size.height) > 100.0) {\n'
+        '        radius = MIN(38.0, MIN(layer.bounds.size.width, layer.bounds.size.height) * 0.225);\n'
+        '    }',
+    )
+
+    folder = replace_once(
+        folder,
+        '        binding.suppressVisualStyling=GFIsLibraryView(view);',
+        '        binding.suppressVisualStyling=GFIsLibraryView(view) || isNotif;',
+    )
+
+    folder = replace_once(
+        folder,
+        '    uint64_t packed=GFFolderPackGeometryState(width,height,radius,view.window.screen.scale,dark,false);',
+        '    const bool isCapsule = isNotif && (I27LDNotifIsCapsuleControl(view) || radius >= MIN(width, height) * 0.5 - 0.5);\n'
+        '    uint64_t packed=GFFolderPackGeometryState(width,height,radius,view.window.screen.scale,dark,isCapsule);',
+    )
+
+    folder = replace_once(
+        folder,
+        'static GFHooks GFSmall, GFLarge, GFAppLibrary, GFMaterialHooks;',
+        'static GFHooks GFSmall, GFLarge, GFAppLibrary, GFMaterialHooks;\n'
+        'static GFHooks GFNotifPlatter, GFNotifSummary, GFNotifAction, GFNotifToggle, GFNotifClearAll;\n'
+        'static IMP I27LDOrigNotifHostingLayout;\n'
+        '\n'
+        'static BOOL I27LDNotifEnabled(void) {\n'
+        '    if (!I27LDNotifPrefsLoaded) {\n'
+        '        CFStringRef domain = CFSTR("com.ning.notificationplatterglass");\n'
+        '        CFPreferencesAppSynchronize(domain);\n'
+        '        CFPropertyListRef value = CFPreferencesCopyAppValue(CFSTR("NotificationGlassEnabled"), domain);\n'
+        '        BOOL enabled = NO;\n'
+        '        if (value && CFGetTypeID(value) == CFBooleanGetTypeID()) {\n'
+        '            enabled = CFBooleanGetValue((CFBooleanRef)value);\n'
+        '        } else if (value && CFGetTypeID(value) == CFNumberGetTypeID()) {\n'
+        '            int number = 0;\n'
+        '            if (CFNumberGetValue((CFNumberRef)value, kCFNumberIntType, &number)) enabled = (number != 0);\n'
+        '        }\n'
+        '        if (value) CFRelease(value);\n'
+        '        I27LDNotifEnabledCache = enabled;\n'
+        '        I27LDNotifPrefsLoaded = YES;\n'
+        '    }\n'
+        '    return I27LDNotifEnabledCache;\n'
+        '}\n'
+        'static BOOL I27LDNotifIsClass(UIView *view, const char *name) {\n'
+        '    if (!view || !name) return NO;\n'
+        '    const char *cls = class_getName([view class]);\n'
+        '    return cls != NULL && strcmp(cls, name) == 0;\n'
+        '}\n'
+        'static UIView *I27LDNotifAncestor(UIView *view, const char *name) {\n'
+        '    for (UIView *node = view.superview; node != nil; node = node.superview) {\n'
+        '        if (I27LDNotifIsClass(node, name)) return node;\n'
+        '    }\n'
+        '    return nil;\n'
+        '}\n'
+        'static UIView *I27LDNotifReadView(UIView *view, const char *name) {\n'
+        '    if (!view || !name) return nil;\n'
+        '    SEL sel = sel_registerName(name);\n'
+        '    Method method = class_getInstanceMethod(object_getClass(view), sel);\n'
+        '    if (!method || method_getNumberOfArguments(method) != 2) return nil;\n'
+        '    char result[16] = {0};\n'
+        '    method_getReturnType(method, result, sizeof(result));\n'
+        '    if (result[0] != \'@\') return nil;\n'
+        '    id value = ((id (*)(id, SEL))objc_msgSend)(view, sel);\n'
+        '    return [value isKindOfClass:UIView.class] ? (UIView *)value : nil;\n'
+        '}\n'
+        'static UIView *I27LDNotifReadIvarView(UIView *view, const char *name) {\n'
+        '    if (!view || !name) return nil;\n'
+        '    Ivar ivar = class_getInstanceVariable(object_getClass(view), name);\n'
+        '    if (!ivar) return nil;\n'
+        '    const char *encoding = ivar_getTypeEncoding(ivar);\n'
+        '    if (!encoding || encoding[0] != \'@\') return nil;\n'
+        '    id value = object_getIvar(view, ivar);\n'
+        '    return [value isKindOfClass:UIView.class] ? (UIView *)value : nil;\n'
+        '}\n'
+        'static BOOL I27LDNotifHasForegroundGraphic(UIView *view) {\n'
+        '    for (UIView *child in view.subviews) {\n'
+        '        if ([child isKindOfClass:UILabel.class] || [child isKindOfClass:UIImageView.class] ||\n'
+        '            [child isKindOfClass:UIButton.class]) return YES;\n'
+        '        if (I27LDNotifHasForegroundGraphic(child)) return YES;\n'
+        '    }\n'
+        '    return NO;\n'
+        '}\n'
+        'static void I27LDNotifFindLiveActivity(UIView *root, BOOL *hasCustom, BOOL *hasActivity, unsigned depth) {\n'
+        '    if (!root || (*hasCustom && *hasActivity) || depth > 8) return;\n'
+        '    const char *cls = class_getName([root class]);\n'
+        '    if (cls) {\n'
+        '        if (strcmp(cls, "PLPlatterCustomContentView") == 0) *hasCustom = YES;\n'
+        '        else if (strcmp(cls, "CSActivityItemContentView") == 0) *hasActivity = YES;\n'
+        '    }\n'
+        '    if (*hasCustom && *hasActivity) return;\n'
+        '    for (UIView *child in root.subviews) {\n'
+        '        I27LDNotifFindLiveActivity(child, hasCustom, hasActivity, depth + 1);\n'
+        '        if (*hasCustom && *hasActivity) return;\n'
+        '    }\n'
+        '}\n'
+        'static BOOL I27LDIsNotifPlatter(UIView *view) {\n'
+        '    if (!view) return NO;\n'
+        '    Class cls = [view class];\n'
+        '    if (cls == GFNotifSummary.cls) {\n'
+        '        BOOL hasContaining = NO, hasList = NO;\n'
+        '        for (UIView *node = view.superview; node != nil; node = node.superview) {\n'
+        '            const char *name = class_getName([node class]);\n'
+        '            if (!name) continue;\n'
+        '            if (strcmp(name, "NCNotificationSummaryPlatterContainingView") == 0) hasContaining = YES;\n'
+        '            else if (strcmp(name, "NCNotificationListView") == 0) hasList = YES;\n'
+        '            if (hasContaining && hasList) return YES;\n'
+        '        }\n'
+        '        return NO;\n'
+        '    }\n'
+        '    if (cls != GFNotifPlatter.cls) return NO;\n'
+        '    BOOL hasCell = NO, hasShortLook = NO, hasHosting = NO, hasDimmable = NO;\n'
+        '    for (UIView *node = view.superview; node != nil; node = node.superview) {\n'
+        '        const char *name = class_getName([node class]);\n'
+        '        if (!name) continue;\n'
+        '        if (strcmp(name, "NCNotificationListCell") == 0) hasCell = YES;\n'
+        '        else if (strcmp(name, "NCNotificationShortLookView") == 0) hasShortLook = YES;\n'
+        '        else if (strcmp(name, "NCNotificationListSupplementaryHostingView") == 0) hasHosting = YES;\n'
+        '        else if (strcmp(name, "NCDimmableView") == 0) hasDimmable = YES;\n'
+        '    }\n'
+        '    if (hasCell && hasShortLook) return YES;\n'
+        '    if (hasCell && hasHosting) {\n'
+        '        BOOL hasCustom = NO, hasActivity = NO;\n'
+        '        I27LDNotifFindLiveActivity(view, &hasCustom, &hasActivity, 0);\n'
+        '        return hasCustom && hasActivity;\n'
+        '    }\n'
+        '    return !hasCell && !hasHosting && hasDimmable && hasShortLook;\n'
+        '}\n'
+        'static BOOL I27LDIsNotifActionControl(UIView *view) {\n'
+        '    if (!view) return NO;\n'
+        '    Class cls = [view class];\n'
+        '    if (cls == GFNotifAction.cls) {\n'
+        '        UIView *buttons = I27LDNotifAncestor(view, "PLPlatterActionButtonsView");\n'
+        '        UIView *presenter = I27LDNotifAncestor(buttons, "PLActionButtonsPresentingView");\n'
+        '        return I27LDNotifAncestor(presenter, "NCNotificationListCell") != nil;\n'
+        '    }\n'
+        '    if (cls == GFNotifClearAll.cls) {\n'
+        '        return [view.accessibilityIdentifier isEqualToString:@"clear-all-button"];\n'
+        '    }\n'
+        '    if (cls == GFNotifToggle.cls) {\n'
+        '        UIView *pair = I27LDNotifAncestor(view, "NCToggleControlPair");\n'
+        '        UIView *group = I27LDNotifAncestor(pair, "NCNotificationListCoalescingControlsView");\n'
+        '        if (I27LDNotifAncestor(group, "NCNotificationListView") != nil) return YES;\n'
+        '        UIView *section = I27LDNotifAncestor(view, "NCNotificationListSectionHeaderView");\n'
+        '        if (section) {\n'
+        '            UIView *clear = I27LDNotifReadView(section, "clearButton");\n'
+        '            if (!clear) clear = I27LDNotifReadIvarView(section, "_clearButton");\n'
+        '            UIView *collapse = I27LDNotifReadView(section, "collapseButton");\n'
+        '            if (!collapse) collapse = I27LDNotifReadIvarView(section, "_collapseButton");\n'
+        '            return clear == view || collapse == view;\n'
+        '        }\n'
+        '    }\n'
+        '    return NO;\n'
+        '}\n'
+        'static BOOL I27LDIsNotifView(UIView *view) {\n'
+        '    if (!view) return NO;\n'
+        '    Class cls = [view class];\n'
+        '    if (cls == GFNotifPlatter.cls || cls == GFNotifSummary.cls) return I27LDIsNotifPlatter(view);\n'
+        '    if (cls == GFNotifAction.cls || cls == GFNotifToggle.cls || cls == GFNotifClearAll.cls) return I27LDIsNotifActionControl(view);\n'
+        '    return NO;\n'
+        '}\n'
+        'static BOOL I27LDNotifIsCapsuleControl(UIView *view) {\n'
+        '    if (!view) return NO;\n'
+        '    Class cls = [view class];\n'
+        '    return cls == GFNotifToggle.cls || cls == GFNotifClearAll.cls;\n'
+        '}\n'
+        'static UIView *I27LDNotifMaterial(UIView *view) {\n'
+        '    if (!view) return nil;\n'
+        '    Class matCls = GFMaterialClass();\n'
+        '    if (!matCls) return nil;\n'
+        '    Class cls = [view class];\n'
+        '    if (cls == GFNotifAction.cls) {\n'
+        '        UIView *m = I27LDNotifReadView(view, "backgroundView");\n'
+        '        if (!m || ![m isKindOfClass:matCls] || m.superview != view) m = GFMaterial(view);\n'
+        '        if (!m || m.superview != view || I27LDNotifHasForegroundGraphic(m)) return nil;\n'
+        '        return m;\n'
+        '    }\n'
+        '    if (cls == GFNotifToggle.cls || cls == GFNotifClearAll.cls) {\n'
+        '        UIView *m = I27LDNotifReadView(view, "backgroundMaterialView");\n'
+        '        if (!m) m = I27LDNotifReadView(view, "_backgroundMaterialView");\n'
+        '        if (!m || ![m isKindOfClass:matCls] || m.superview != view) m = GFMaterial(view);\n'
+        '        if (!m || m.superview != view || I27LDNotifHasForegroundGraphic(m)) return nil;\n'
+        '        return m;\n'
+        '    }\n'
+        '    if (cls == GFNotifSummary.cls) {\n'
+        '        UIView *m = GFMaterial(view);\n'
+        '        return (m && !I27LDNotifHasForegroundGraphic(m)) ? m : nil;\n'
+        '    }\n'
+        '    if (cls == GFNotifPlatter.cls) {\n'
+        '        UIView *m = I27LDNotifReadView(view, "backgroundMaterialView");\n'
+        '        if (m && [m isKindOfClass:matCls] && m.superview == view && !I27LDNotifHasForegroundGraphic(m)) return m;\n'
+        '        m = GFMaterial(view);\n'
+        '        if (m && !I27LDNotifHasForegroundGraphic(m)) return m;\n'
+        '        // Bounded BFS fallback for iOS 17 ShortLook platters with a 1-2 level wrapper.\n'
+        '        UIView *__unsafe_unretained queue[48]; unsigned depths[48];\n'
+        '        unsigned head = 0, tail = 0;\n'
+        '        for (UIView *child in view.subviews) {\n'
+        '            if (tail >= 48) break;\n'
+        '            queue[tail] = child; depths[tail++] = 1;\n'
+        '        }\n'
+        '        UIView *found = nil;\n'
+        '        while (head < tail) {\n'
+        '            UIView *node = queue[head]; unsigned d = depths[head++];\n'
+        '            if ([node isKindOfClass:matCls]) {\n'
+        '                NSString *desc = nil;\n'
+        '                @try { desc = [node.layer description]; } @catch (__unused NSException *e) {}\n'
+        '                if (desc && [desc containsString:@"NCNotification"] && [desc containsString:@"platters"] &&\n'
+        '                    !I27LDNotifHasForegroundGraphic(node)) {\n'
+        '                    if (found) return nil;\n'
+        '                    found = node;\n'
+        '                }\n'
+        '                continue;\n'
+        '            }\n'
+        '            if (d >= 3) continue;\n'
+        '            for (UIView *sub in node.subviews) {\n'
+        '                if (tail >= 48) break;\n'
+        '                queue[tail] = sub; depths[tail++] = d + 1;\n'
+        '            }\n'
+        '        }\n'
+        '        return found;\n'
+        '    }\n'
+        '    return nil;\n'
+        '}\n'
+        'static void I27LDNotifScanHosting(UIView *root, unsigned depth) {\n'
+        '    if (!root || depth > 3) return;\n'
+        '    if (GFNotifPlatter.cls && [root class] == GFNotifPlatter.cls) {\n'
+        '        GFFolderBinding *b = objc_getAssociatedObject(root, &GFBindingKey);\n'
+        '        if (!b.active && I27LDIsNotifPlatter(root)) GFRefresh(root);\n'
+        '        return;\n'
+        '    }\n'
+        '    for (UIView *child in root.subviews) I27LDNotifScanHosting(child, depth + 1);\n'
+        '}\n'
+        'static void I27LDNotifNativeCallback(UIView *s, SEL c, IMP original, UITraitCollection *previous, BOOL trait) {\n'
+        '    GFFolderLifecycle *state = s ? objc_getAssociatedObject(s, &GFLifecycleKey) : nil;\n'
+        '    BOOL eligible = (state != nil) || (NSThread.isMainThread && I27LDNotifEnabled() && I27LDIsNotifView(s));\n'
+        '    if (eligible && !state && NSThread.isMainThread && I27LDNotifEnabled()) state = GFLifecycle(s);\n'
+        '    if (trait && eligible) {\n'
+        '        GFFolderBinding *ownerBinding = s ? objc_getAssociatedObject(s, &GFBindingKey) : nil;\n'
+        '        if (ownerBinding) ownerBinding.needsConfigSync = YES;\n'
+        '    }\n'
+        '    if (state) ++state.nativeDepth;\n'
+        '    @try {\n'
+        '        if (trait) ((void(*)(id,SEL,id))original)(s, c, previous);\n'
+        '        else ((void(*)(id,SEL))original)(s, c);\n'
+        '    } @finally { if (state) --state.nativeDepth; }\n'
+        '    if (eligible && s) GFRefresh(s);\n'
+        '}\n'
+        'static void I27LDNotifPlatterLayout(UIView *s, SEL c) { I27LDNotifNativeCallback(s, c, GFNotifPlatter.layout, nil, NO); }\n'
+        'static void I27LDNotifPlatterWindow(UIView *s, SEL c) { I27LDNotifNativeCallback(s, c, GFNotifPlatter.window, nil, NO); }\n'
+        'static void I27LDNotifPlatterTraits(UIView *s, SEL c, UITraitCollection *p) { I27LDNotifNativeCallback(s, c, GFNotifPlatter.traits, p, YES); }\n'
+        'static void I27LDNotifSummaryLayout(UIView *s, SEL c) { I27LDNotifNativeCallback(s, c, GFNotifSummary.layout, nil, NO); }\n'
+        'static void I27LDNotifSummaryWindow(UIView *s, SEL c) { I27LDNotifNativeCallback(s, c, GFNotifSummary.window, nil, NO); }\n'
+        'static void I27LDNotifSummaryTraits(UIView *s, SEL c, UITraitCollection *p) { I27LDNotifNativeCallback(s, c, GFNotifSummary.traits, p, YES); }\n'
+        'static void I27LDNotifActionLayout(UIView *s, SEL c) { I27LDNotifNativeCallback(s, c, GFNotifAction.layout, nil, NO); }\n'
+        'static void I27LDNotifActionWindow(UIView *s, SEL c) { I27LDNotifNativeCallback(s, c, GFNotifAction.window, nil, NO); }\n'
+        'static void I27LDNotifActionTraits(UIView *s, SEL c, UITraitCollection *p) { I27LDNotifNativeCallback(s, c, GFNotifAction.traits, p, YES); }\n'
+        'static void I27LDNotifToggleLayout(UIView *s, SEL c) { I27LDNotifNativeCallback(s, c, GFNotifToggle.layout, nil, NO); }\n'
+        'static void I27LDNotifToggleWindow(UIView *s, SEL c) { I27LDNotifNativeCallback(s, c, GFNotifToggle.window, nil, NO); }\n'
+        'static void I27LDNotifToggleTraits(UIView *s, SEL c, UITraitCollection *p) { I27LDNotifNativeCallback(s, c, GFNotifToggle.traits, p, YES); }\n'
+        'static void I27LDNotifClearAllLayout(UIView *s, SEL c) { I27LDNotifNativeCallback(s, c, GFNotifClearAll.layout, nil, NO); }\n'
+        'static void I27LDNotifClearAllWindow(UIView *s, SEL c) { I27LDNotifNativeCallback(s, c, GFNotifClearAll.window, nil, NO); }\n'
+        'static void I27LDNotifClearAllTraits(UIView *s, SEL c, UITraitCollection *p) { I27LDNotifNativeCallback(s, c, GFNotifClearAll.traits, p, YES); }\n'
+        'static void I27LDNotifHostingLayout(UIView *s, SEL c) {\n'
+        '    ((void(*)(id,SEL))I27LDOrigNotifHostingLayout)(s, c);\n'
+        '    if (s && NSThread.isMainThread && I27LDNotifEnabled()) I27LDNotifScanHosting(s, 0);\n'
+        '}',
+    )
+
+    folder = replace_once(
+        folder,
+        '    GFInstallOptionalVoid(GFLarge.cls,@"_updateCurrentEffect",(IMP)GFLargeUpdateEffectHook,&GFOriginalLargeUpdateEffect);\n}',
+        '    GFInstallOptionalVoid(GFLarge.cls,@"_updateCurrentEffect",(IMP)GFLargeUpdateEffectHook,&GFOriginalLargeUpdateEffect);\n'
+        '    GFInstall(&GFNotifPlatter,@"PLPlatterView",(IMP)I27LDNotifPlatterLayout,(IMP)I27LDNotifPlatterWindow,(IMP)I27LDNotifPlatterTraits);\n'
+        '    GFInstall(&GFNotifSummary,@"NCNotificationSummaryPlatterView",(IMP)I27LDNotifSummaryLayout,(IMP)I27LDNotifSummaryWindow,(IMP)I27LDNotifSummaryTraits);\n'
+        '    GFInstall(&GFNotifAction,@"PLPlatterActionButton",(IMP)I27LDNotifActionLayout,(IMP)I27LDNotifActionWindow,(IMP)I27LDNotifActionTraits);\n'
+        '    GFInstall(&GFNotifToggle,@"NCToggleControl",(IMP)I27LDNotifToggleLayout,(IMP)I27LDNotifToggleWindow,(IMP)I27LDNotifToggleTraits);\n'
+        '    GFInstall(&GFNotifClearAll,@"NCClickInteractionPresentedControl",(IMP)I27LDNotifClearAllLayout,(IMP)I27LDNotifClearAllWindow,(IMP)I27LDNotifClearAllTraits);\n'
+        '    GFInstallOptionalVoid(NSClassFromString(@"NCNotificationListSupplementaryHostingView"),@"layoutSubviews",(IMP)I27LDNotifHostingLayout,&I27LDOrigNotifHostingLayout);\n}',
+    )
+
+    folder = replace_once(
+        folder,
+        '    if ((GFSmall.cls && [v isKindOfClass:GFSmall.cls]) || (GFLarge.cls && [v isKindOfClass:GFLarge.cls]) ||\n'
+        '        (GFAppLibrary.cls && [v isKindOfClass:GFAppLibrary.cls])) GFRefresh(v);',
+        '    if ((GFSmall.cls && [v isKindOfClass:GFSmall.cls]) || (GFLarge.cls && [v isKindOfClass:GFLarge.cls]) ||\n'
+        '        (GFAppLibrary.cls && [v isKindOfClass:GFAppLibrary.cls]) ||\n'
+        '        (I27LDNotifEnabled() && I27LDIsNotifView(v))) GFRefresh(v);',
+    )
+
+    folder = replace_once(
+        folder,
+        '        BOOL wasEnabled=GFPreferencesLoaded && GFEnabledCache;\n'
+        '        if (work & 2u) GFPreferencesLoaded=NO;\n'
+        '        GFTickAll();\n'
+        '        if (!wasEnabled && GFEnabled()) I27LDFolderScanWindows();',
+        '        BOOL wasEnabled=GFPreferencesLoaded && GFEnabledCache;\n'
+        '        BOOL wasNotif=I27LDNotifPrefsLoaded && I27LDNotifEnabledCache;\n'
+        '        if (work & 2u) { GFPreferencesLoaded=NO; I27LDNotifPrefsLoaded=NO; }\n'
+        '        GFTickAll();\n'
+        '        if (!wasEnabled && GFEnabled()) I27LDFolderScanWindows();\n'
+        '        else if (!wasNotif && I27LDNotifEnabled()) I27LDFolderScanWindows();',
+    )
+
+    folder = replace_once(
+        folder,
+        '            if (GFEnabled()) I27LDFolderScanWindows();',
+        '            if (GFEnabled() || I27LDNotifEnabled()) I27LDFolderScanWindows();',
+    )
+
+    folder = replace_once(
+        folder,
+        'if (!GFAppLibrary.installed || !GFSmall.installed || !GFLarge.installed || !GFMaterialHooks.installed) {',
+        'if (!GFAppLibrary.installed || !GFSmall.installed || !GFLarge.installed || !GFMaterialHooks.installed || !GFNotifPlatter.installed) {',
+    )
+    folder = replace_once(
+        folder,
+        'if (GFAppLibrary.installed && GFSmall.installed && GFLarge.installed && GFMaterialHooks.installed && bundleObserver) {',
+        'if (GFAppLibrary.installed && GFSmall.installed && GFLarge.installed && GFMaterialHooks.installed && GFNotifPlatter.installed && bundleObserver) {',
+    )
+    return folder
+
+
 def sources(upstream, profile=False, runtime=None):
     if runtime is None:
         import desktop_runtime as runtime
@@ -1229,6 +1685,7 @@ def sources(upstream, profile=False, runtime=None):
     router = _optimize_folder_backboard_ipc(router)
     renderer = _optimize_folder_renderer(renderer)
     folder, dock = runtime.frontend(folder, dock, replace_once)
+    folder = _add_notification_glass_to_folder(folder)
     gf_header, router = runtime.backboard(upstream, router, 'GF', profile, replace_once)
     ng_raw_router = _optimize_dock_backboard(
         (upstream / 'Upstream/Dock/backboard/NGBackboardRender.mm').read_text())

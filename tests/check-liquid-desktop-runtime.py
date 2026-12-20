@@ -24,6 +24,10 @@ assert 'addCompletedHandler:' not in release['GFTheseusClearRenderer.mm'], 'sing
 assert 'struct FolderThreadState' in release['GFTheseusClearRenderer.mm']
 assert 'I27LDDockIsGuardedPtr' in release['I27LD_NGDock.mm']
 assert 'I27LDDockQueueRefresh' in release['I27LD_NGDockTweak.m']
+assert 'I27LDIsNotifView' in release['I27LD_GFFolder.mm']
+assert 'I27LDNotifEnabled' in release['I27LD_GFFolder.mm']
+assert b'c0 * 0.28h + (c1 + c2 + c3 + c4) * 0.18h' in shaders['NG'], 'Dock shader must use unified 5-tap light frost'
+assert b'c0 * 0.28h + (c1 + c2 + c3 + c4) * 0.18h' in shaders['GF'], 'Folder/AppLibrary/Notif shader must use unified 5-tap light frost'
 
 for name, count in [('I27LD_GFFolder.mm', 2), ('GFBackboardRender.mm', 4), ('GFTheseusClearRenderer.mm', 1)]:
     assert profile[name].count('I27LD_PROFILE_SCOPE(') == count

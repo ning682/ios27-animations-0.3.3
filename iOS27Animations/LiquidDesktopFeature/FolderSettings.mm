@@ -15,10 +15,21 @@ static CFPropertyListRef I27LDFolderCopyPreference(CFStringRef key, CFStringRef 
 #include "I27LD_GFFolder.mm"
 #undef CFPreferencesCopyAppValue
 
+// Marker class observed by legacy NotificationGlassIntegration so the unified
+// single-pass Metal backboard renderer owns Notification Glass with zero overlap.
+@interface I27LDNotifGlassOwner : NSObject
+@end
+@implementation I27LDNotifGlassOwner
+@end
+
 __attribute__((constructor)) static void I27LDInstallFolderSettings(void) {
     @autoreleasepool {
         if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"]) return;
-        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+        CFNotificationCenterRef center = CFNotificationCenterGetDarwinNotifyCenter();
+        CFNotificationCenterAddObserver(center, NULL,
             GFChanged, I27LD_CHANGED, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+        CFNotificationCenterAddObserver(center, NULL,
+            GFChanged, CFSTR("com.ning.notificationplatterglass.preferences-changed"), NULL,
+            CFNotificationSuspensionBehaviorDeliverImmediately);
     }
 }
