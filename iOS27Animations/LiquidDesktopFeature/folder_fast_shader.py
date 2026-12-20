@@ -351,17 +351,14 @@ FRAG_ENTRY_NEW = '''    constexpr sampler textureSampler(
             }
         }
 
-        // Single-pass 5-tap hardware-bilinear soft frost directly on sourceTexture:
-        // eliminates 4 offscreen blur passes + scratch VRAM + GPU completion lock contention.
-        float2 zSrcUV = clamp(srcRect.xy + zuv * srcRect.zw, srcMin, srcMax);
-        float2 srcTexel = max(srcPad * 2.0f, float2(1.0f / 4096.0f));
-        float2 blurOff = srcTexel * (1.25f * px);
-        half3 c0 = sourceTexture.sample(textureSampler, zSrcUV).rgb;
-        half3 c1 = sourceTexture.sample(textureSampler, clamp(zSrcUV + float2( blurOff.x,  blurOff.y), srcMin, srcMax)).rgb;
-        half3 c2 = sourceTexture.sample(textureSampler, clamp(zSrcUV + float2(-blurOff.x,  blurOff.y), srcMin, srcMax)).rgb;
-        half3 c3 = sourceTexture.sample(textureSampler, clamp(zSrcUV + float2( blurOff.x, -blurOff.y), srcMin, srcMax)).rgb;
-        half3 c4 = sourceTexture.sample(textureSampler, clamp(zSrcUV + float2(-blurOff.x, -blurOff.y), srcMin, srcMax)).rgb;
-        float3 tap = float3(c0 * 0.28h + (c1 + c2 + c3 + c4) * 0.18h);
+        // Sample 1/4-resolution 13-tap separable Gaussian blur texture (zero grain / zero branch aliasing).
+        float2 blurScale = params.lens26Green0.xy;
+        float2 blurUV = (blurScale.x > 0.0f)
+            ? clamp(zuv * blurScale, params.lens26Green0.zw, params.lens26Blue0.zw)
+            : clamp(srcRect.xy + zuv * srcRect.zw, srcMin, srcMax);
+        float3 tap = float3((blurScale.x > 0.0f
+            ? blurredTexture.sample(textureSampler, blurUV).rgb
+            : sourceTexture.sample(textureSampler, blurUV).rgb));
 
         float3 body = glassFace(tap, params);
         // Deep interior fast return: preserve inner ring shadow down to its full 34pt support,
@@ -390,9 +387,74 @@ FRAG_ENTRY_NEW = '''    constexpr sampler textureSampler(
     float2 pixelPos = (gfClipped ? params.lens26Blue1.xy : float2(0.0)) + in.texCoord * gfVisibleSize;'''
 
 
+QUARTER_BLUR_KERNELS = '''
+// MARK: - 1/4-Resolution Hardware-Bilinear 13-Tap Separable Gaussian Blur (Zero-Grain Creamy Frost)
+// Runs at 6.25% pixel count with fixed ring-buffered private VRAM textures (no 48-slot pool, no completion locks).
+
+struct QuarterBlurParams {
+    float4 srcRect;   // (u0, v0, widthUV, heightUV)
+    float4 uvLimits;  // (minU, minV, maxU, maxV)
+    float4 stepInfo;  // (stepX_uv, stepY_uv, rowOffY_uv, 0)
+};
+
+fragment half4 glassQuarterDownH(
+    VertexOut in [[stage_in]],
+    texture2d<half, access::sample> srcTexture [[texture(0)]],
+    constant QuarterBlurParams& p [[buffer(0)]]
+) {
+    constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+    float2 baseUV = p.srcRect.xy + in.texCoord * p.srcRect.zw;
+    float dx1 = 1.44475312f * p.stepInfo.x;
+    float dx2 = 3.37337816f * p.stepInfo.x;
+    float dx3 = 5.30712187f * p.stepInfo.x;
+    float dy  = p.stepInfo.z;
+    float y0 = clamp(baseUV.y - dy, p.uvLimits.y, p.uvLimits.w);
+    float y1 = clamp(baseUV.y + dy, p.uvLimits.y, p.uvLimits.w);
+    float x0  = clamp(baseUV.x,       p.uvLimits.x, p.uvLimits.z);
+    float xp1 = clamp(baseUV.x + dx1, p.uvLimits.x, p.uvLimits.z);
+    float xm1 = clamp(baseUV.x - dx1, p.uvLimits.x, p.uvLimits.z);
+    float xp2 = clamp(baseUV.x + dx2, p.uvLimits.x, p.uvLimits.z);
+    float xm2 = clamp(baseUV.x - dx2, p.uvLimits.x, p.uvLimits.z);
+    float xp3 = clamp(baseUV.x + dx3, p.uvLimits.x, p.uvLimits.z);
+    float xm3 = clamp(baseUV.x - dx3, p.uvLimits.x, p.uvLimits.z);
+    half3 r0 = srcTexture.sample(s, float2(x0,  y0)).rgb * 0.15528518h
+             + (srcTexture.sample(s, float2(xp1, y0)).rgb + srcTexture.sample(s, float2(xm1, y0)).rgb) * 0.25972964h
+             + (srcTexture.sample(s, float2(xp2, y0)).rgb + srcTexture.sample(s, float2(xm2, y0)).rgb) * 0.12735709h
+             + (srcTexture.sample(s, float2(xp3, y0)).rgb + srcTexture.sample(s, float2(xm3, y0)).rgb) * 0.03527068h;
+    half3 r1 = srcTexture.sample(s, float2(x0,  y1)).rgb * 0.15528518h
+             + (srcTexture.sample(s, float2(xp1, y1)).rgb + srcTexture.sample(s, float2(xm1, y1)).rgb) * 0.25972964h
+             + (srcTexture.sample(s, float2(xp2, y1)).rgb + srcTexture.sample(s, float2(xm2, y1)).rgb) * 0.12735709h
+             + (srcTexture.sample(s, float2(xp3, y1)).rgb + srcTexture.sample(s, float2(xm3, y1)).rgb) * 0.03527068h;
+    return half4((r0 + r1) * 0.5h, 1.0h);
+}
+
+fragment half4 glassQuarterBlurV(
+    VertexOut in [[stage_in]],
+    texture2d<half, access::sample> srcTexture [[texture(0)]],
+    constant QuarterBlurParams& p [[buffer(0)]]
+) {
+    constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+    float2 uv = clamp(p.srcRect.xy + in.texCoord * p.srcRect.zw, p.uvLimits.xy, p.uvLimits.zw);
+    float dy1 = 1.44475312f * p.stepInfo.y;
+    float dy2 = 3.37337816f * p.stepInfo.y;
+    float dy3 = 5.30712187f * p.stepInfo.y;
+    half3 c = srcTexture.sample(s, uv).rgb * 0.15528518h
+            + (srcTexture.sample(s, float2(uv.x, min(uv.y + dy1, p.uvLimits.w))).rgb
+             + srcTexture.sample(s, float2(uv.x, max(uv.y - dy1, p.uvLimits.y))).rgb) * 0.25972964h
+            + (srcTexture.sample(s, float2(uv.x, min(uv.y + dy2, p.uvLimits.w))).rgb
+             + srcTexture.sample(s, float2(uv.x, max(uv.y - dy2, p.uvLimits.y))).rgb) * 0.12735709h
+            + (srcTexture.sample(s, float2(uv.x, min(uv.y + dy3, p.uvLimits.w))).rgb
+             + srcTexture.sample(s, float2(uv.x, max(uv.y - dy3, p.uvLimits.y))).rgb) * 0.03527068h;
+    return half4(c, 1.0h);
+}
+
+// MARK: - Shape Distance Functions'''
+
+
 def optimize(gf_shader_bytes: bytes) -> bytes:
     source = gf_shader_bytes.decode('utf-8')
     source = _replace_once(source, HEADER_OLD, HEADER_NEW)
+    source = _replace_once(source, '// MARK: - Shape Distance Functions', QUARTER_BLUR_KERNELS)
     source = _replace_once(source, FRAME_DIST_OLD, FRAME_DIST_NEW)
     source = _replace_once(source, RIM_COMP_SIG_OLD, RIM_COMP_SIG_NEW)
     source = _replace_once(source, FRAG_ENTRY_OLD, FRAG_ENTRY_NEW)
@@ -401,28 +463,24 @@ def optimize(gf_shader_bytes: bytes) -> bytes:
 
 def optimize_dock(ng_shader_bytes: bytes) -> bytes:
     source = ng_shader_bytes.decode('utf-8')
+    source = _replace_once(source, '// MARK: - Shape Distance Functions', QUARTER_BLUR_KERNELS)
     source = _replace_once(
         source,
         'color = mix(baseClamped, glowed, 0.48f);',
         'color = mix(baseClamped, glowed, 0.65f);',
     )
-    # Match Folder / App Library / Notification single-pass 5-tap hardware-bilinear soft frost
-    # directly on sourceTexture (zero extra passes, zero offscreen scratch VRAM).
+    # Sample 1/4-resolution 13-tap separable Gaussian blur texture (matches Folder / App Library / Notification 1:1).
     source = _replace_once(
         source,
         '        half3 tap = sourceTexture.sample(textureSampler, zuv).rgb;\n'
         '        float3 body = glassFace(float3(tap), params);',
-        '        float2 srcTexel = 1.0f / max(float2(sourceTexture.get_width(), sourceTexture.get_height()), float2(1.0f));\n'
-        '        float2 srcMin = srcTexel * 0.5f;\n'
-        '        float2 srcMax = max(float2(1.0f) - srcMin, srcMin);\n'
-        '        float2 zUV = clamp(zuv, srcMin, srcMax);\n'
-        '        float2 blurOff = srcTexel * (1.25f * px);\n'
-        '        half3 c0 = sourceTexture.sample(textureSampler, zUV).rgb;\n'
-        '        half3 c1 = sourceTexture.sample(textureSampler, clamp(zUV + float2( blurOff.x,  blurOff.y), srcMin, srcMax)).rgb;\n'
-        '        half3 c2 = sourceTexture.sample(textureSampler, clamp(zUV + float2(-blurOff.x,  blurOff.y), srcMin, srcMax)).rgb;\n'
-        '        half3 c3 = sourceTexture.sample(textureSampler, clamp(zUV + float2( blurOff.x, -blurOff.y), srcMin, srcMax)).rgb;\n'
-        '        half3 c4 = sourceTexture.sample(textureSampler, clamp(zUV + float2(-blurOff.x, -blurOff.y), srcMin, srcMax)).rgb;\n'
-        '        half3 tap = c0 * 0.28h + (c1 + c2 + c3 + c4) * 0.18h;\n'
+        '        float2 blurScale = params.lens26Green0.xy;\n'
+        '        float2 blurUV = (blurScale.x > 0.0f)\n'
+        '            ? clamp(zuv * blurScale, params.lens26Green0.zw, params.lens26Blue0.zw)\n'
+        '            : zuv;\n'
+        '        half3 tap = (blurScale.x > 0.0f)\n'
+        '            ? blurredTexture.sample(textureSampler, blurUV).rgb\n'
+        '            : sourceTexture.sample(textureSampler, zuv).rgb;\n'
         '        float3 body = glassFace(float3(tap), params);',
     )
     return source.encode('utf-8')

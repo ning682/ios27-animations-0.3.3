@@ -26,8 +26,14 @@ assert 'I27LDDockIsGuardedPtr' in release['I27LD_NGDock.mm']
 assert 'I27LDDockQueueRefresh' in release['I27LD_NGDockTweak.m']
 assert 'I27LDIsNotifView' in release['I27LD_GFFolder.mm']
 assert 'I27LDNotifEnabled' in release['I27LD_GFFolder.mm']
-assert b'c0 * 0.28h + (c1 + c2 + c3 + c4) * 0.18h' in shaders['NG'], 'Dock shader must use unified 5-tap light frost'
-assert b'c0 * 0.28h + (c1 + c2 + c3 + c4) * 0.18h' in shaders['GF'], 'Folder/AppLibrary/Notif shader must use unified 5-tap light frost'
+assert 'CSQuickActionsButton' in release['I27LD_GFFolder.mm']
+assert 'I27LDNotifRefreshStack' in release['I27LD_GFFolder.mm']
+assert 'GFTheseusSetActiveSlot' in release['GFBackboardRender.mm']
+assert 'GFTheseusSetActiveSlot' in release['GFTheseusClearRenderer.mm']
+assert b'fragment half4 glassQuarterDownH(' in shaders['NG'], 'Dock shader must include 1/4-res Gaussian horizontal kernel'
+assert b'fragment half4 glassQuarterBlurV(' in shaders['NG'], 'Dock shader must include 1/4-res Gaussian vertical kernel'
+assert b'fragment half4 glassQuarterDownH(' in shaders['GF'], 'Folder/AppLibrary/Notif shader must include 1/4-res Gaussian horizontal kernel'
+assert b'fragment half4 glassQuarterBlurV(' in shaders['GF'], 'Folder/AppLibrary/Notif shader must include 1/4-res Gaussian vertical kernel'
 
 for name, count in [('I27LD_GFFolder.mm', 2), ('GFBackboardRender.mm', 4), ('GFTheseusClearRenderer.mm', 1)]:
     assert profile[name].count('I27LD_PROFILE_SCOPE(') == count

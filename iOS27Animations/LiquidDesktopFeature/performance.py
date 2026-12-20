@@ -661,6 +661,11 @@ static uint64_t gGeometryGeneration[GF_FOLDER_MAX_SLOTS]{};''')
         if (token >= 0) notify_cancel(token);
         os_unfair_lock_unlock(&gNotifyLocks[i]);
     }''')
+    router = replace_once(router, '#import "GFTheseusClearRenderer.h"',
+                          '#import "GFTheseusClearRenderer.h"\nextern "C" void GFTheseusSetActiveSlot(uint32_t slot);')
+    router = replace_once(router, '    if (!GFTheseusRenderToDestinationWithRects(device, nil, command, source, destination,',
+                          '    GFTheseusSetActiveSlot(route.slot);\n'
+                          '    if (!GFTheseusRenderToDestinationWithRects(device, nil, command, source, destination,')
     return router
 
 
@@ -686,7 +691,15 @@ struct ScopedUnfairLock {
 };
 
 struct PipelineSet {
+    id<MTLRenderPipelineState> blurH;
+    id<MTLRenderPipelineState> blurV;
     id<MTLRenderPipelineState> composite;
+};
+
+struct QuarterBlurParams {
+    simd_float4 srcRect;
+    simd_float4 uvLimits;
+    simd_float4 stepInfo;
 };
 
 struct RenderUniformSet {
@@ -700,7 +713,13 @@ static RenderUniformSet BuildRenderUniformSet(const GFRenderUniformKey &key) {
     return value;
 }
 
+static constexpr uint32_t kBlurRingSize = 4;
+static constexpr NSUInteger kQTexW = 256;
+static constexpr NSUInteger kQTexH = 256;
+static constexpr MTLPixelFormat kQBlurFormat = MTLPixelFormatRGBA16Float;
+
 static thread_local GFExactCache<GFRenderUniformKey, RenderUniformSet, 16> gUniformCache;
+static thread_local uint32_t gActiveRenderSlot = 0;
 static PipelineSet gLastPipelines{};
 static id<MTLLibrary> gPipelineLibrary = nil;
 static MTLPixelFormat gLastDestFormat = MTLPixelFormatInvalid;
@@ -712,6 +731,9 @@ static bool gEmbeddedAttempted = false;
 static id<MTLBuffer> gQuadBuffer = nil;
 static id<MTLBuffer> gZeroMergeBuffer = nil;
 static id<MTLTexture> gClear1x1 = nil;
+static id<MTLTexture> gBlurRingA[kBlurRingSize] = {};
+static id<MTLTexture> gBlurRingB[kBlurRingSize] = {};
+static std::atomic<uint32_t> gBlurRingCursor{0};
 static NSMutableDictionary<NSNumber *, NSArray *> *gPipelinesByFormat = nil;
 static std::atomic<uint64_t> gRenderResourceEpoch{1};
 
@@ -723,6 +745,7 @@ static constexpr float kClearCoarseShare = 1.0f;
 
 struct FolderThreadState {
     MTLRenderPassDescriptor *pass = nil;
+    MTLRenderPassDescriptor *blurPass = nil;
     uint64_t epoch = 0;
     id<MTLDevice> device = nil;
     id<MTLLibrary> explicitLibrary = nil;
@@ -731,6 +754,10 @@ struct FolderThreadState {
     id<MTLBuffer> quad = nil;
     id<MTLBuffer> zeroMerge = nil;
     id<MTLTexture> clear = nil;
+    id<MTLTexture> blurA[kBlurRingSize] = {};
+    id<MTLTexture> blurB[kBlurRingSize] = {};
+    uintptr_t lastCmdKey = 0;
+    uint32_t ringIndex = 0;
 };
 
 static pthread_key_t gFolderThreadKey;
@@ -759,6 +786,11 @@ static MTLRenderPassDescriptor *ThreadLocalFolderPassDesc(FolderThreadState *s) 
     if (!s->pass) s->pass = CreateFolderPassDesc();
     return s->pass.colorAttachments[0].texture ? CreateFolderPassDesc() : s->pass;
 }
+static MTLRenderPassDescriptor *ThreadLocalFolderBlurPassDesc(FolderThreadState *s) {
+    if (!s) return CreateFolderPassDesc();
+    if (!s->blurPass) s->blurPass = CreateFolderPassDesc();
+    return s->blurPass.colorAttachments[0].texture ? CreateFolderPassDesc() : s->blurPass;
+}
 
 static void ResetDeviceCacheLocked(id<MTLDevice> device) {
     if (gDevice == device) return;
@@ -769,10 +801,36 @@ static void ResetDeviceCacheLocked(id<MTLDevice> device) {
     gQuadBuffer = nil;
     gZeroMergeBuffer = nil;
     gClear1x1 = nil;
+    for (uint32_t i = 0; i < kBlurRingSize; ++i) {
+        gBlurRingA[i] = nil;
+        gBlurRingB[i] = nil;
+    }
     gPipelinesByFormat = [NSMutableDictionary dictionary];
     gLastPipelines = {};
     gPipelineLibrary = nil;
     gLastDestFormat = MTLPixelFormatInvalid;
+}
+
+static bool EnsureBlurRingLocked(id<MTLDevice> device) {
+    if (gBlurRingA[0] && gBlurRingB[0]) return true;
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kQBlurFormat
+                                                                                    width:kQTexW
+                                                                                   height:kQTexH
+                                                                                mipmapped:NO];
+    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModePrivate;
+    for (uint32_t i = 0; i < kBlurRingSize; ++i) {
+        gBlurRingA[i] = [device newTextureWithDescriptor:desc];
+        gBlurRingB[i] = [device newTextureWithDescriptor:desc];
+        if (!gBlurRingA[i] || !gBlurRingB[i]) {
+            for (uint32_t j = 0; j < kBlurRingSize; ++j) {
+                gBlurRingA[j] = nil;
+                gBlurRingB[j] = nil;
+            }
+            return false;
+        }
+    }
+    return true;
 }
 
 static id<MTLLibrary> EnsureLibraryLocked(id<MTLDevice> device, id<MTLLibrary> explicitLibrary) {
@@ -850,20 +908,40 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
         return true;
     }
     if (!gPipelinesByFormat) gPipelinesByFormat = [NSMutableDictionary dictionary];
-    NSNumber *key = @((uint64_t)destFormat | (2ULL << 32));
+    NSNumber *key = @((uint64_t)destFormat | (3ULL << 32));
     NSArray *cached = gPipelinesByFormat[key];
-    if (cached.count == 1) {
-        outSet->composite = cached[0];
+    if (cached.count == 3) {
+        outSet->blurH = cached[0];
+        outSet->blurV = cached[1];
+        outSet->composite = cached[2];
         gLastPipelines = *outSet;
         gLastDestFormat = destFormat;
         return true;
     }
     id<MTLFunction> vtx = [library newFunctionWithName:@"vertexPassthrough"];
     if (!vtx) return false;
+    NSError *err = nil;
+
+    id<MTLRenderPipelineState> psBlurH = nil;
+    id<MTLRenderPipelineState> psBlurV = nil;
+    id<MTLFunction> fBlurH = [library newFunctionWithName:@"glassQuarterDownH"];
+    id<MTLFunction> fBlurV = [library newFunctionWithName:@"glassQuarterBlurV"];
+    if (fBlurH && fBlurV) {
+        MTLRenderPipelineDescriptor *bd = [MTLRenderPipelineDescriptor new];
+        bd.vertexFunction = vtx;
+        bd.colorAttachments[0].pixelFormat = kQBlurFormat;
+        bd.colorAttachments[0].blendingEnabled = NO;
+        bd.fragmentFunction = fBlurH;
+        psBlurH = [device newRenderPipelineStateWithDescriptor:bd error:&err];
+        bd.fragmentFunction = fBlurV;
+        err = nil;
+        psBlurV = [device newRenderPipelineStateWithDescriptor:bd error:&err];
+    }
+
     const bool kFast = true;
     MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
     [cv setConstantValue:&kFast type:MTLDataTypeBool atIndex:0];
-    NSError *err = nil;
+    err = nil;
     id<MTLFunction> frag = [library newFunctionWithName:@"glassRenderFragment"
                                          constantValues:cv
                                                   error:&err];
@@ -877,7 +955,11 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
     err = nil;
     id<MTLRenderPipelineState> ps = [device newRenderPipelineStateWithDescriptor:d error:&err];
     if (!ps) return false;
-    gPipelinesByFormat[key] = @[ps];
+    if (psBlurH && psBlurV) {
+        gPipelinesByFormat[key] = @[psBlurH, psBlurV, ps];
+    }
+    outSet->blurH = psBlurH;
+    outSet->blurV = psBlurV;
     outSet->composite = ps;
     gLastPipelines = *outSet;
     gLastDestFormat = destFormat;
@@ -886,20 +968,22 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
 
 } // namespace""" + renderer[ns_end:]
 
-    # Align Folder & App Library refraction gently with Dock (cap 36pt + 0.75x scale)
+    # Align Folder & App Library refraction gently with Dock (cap 24pt + 0.55x scale)
     # and match enhanced Dock edge highlight (1.6x), inner ring shadow (0.115), and side dark rim (-0.38).
     renderer = replace_once(
         renderer,
-        '    float innerAmountPt = fminf(0.65f * shortSidePt, 60.0f);',
-        '    float innerAmountPt = fminf(0.45f * shortSidePt, 36.0f);',
+        '    float innerAmountPt = fminf(0.65f * shortSidePt, 60.0f);\n'
+        '    float innerHeightPt = fminf(0.36f * shortSidePt, 20.0f);',
+        '    float innerAmountPt = fminf(0.32f * shortSidePt, 24.0f);\n'
+        '    float innerHeightPt = fminf(0.28f * shortSidePt, 16.0f);',
     )
     renderer = replace_once(
         renderer,
         '    outParams->lens26Items = simd_make_float4(11.2f * scale, 0.0f, 0.0f, 0.0f);\n}',
         '    outParams->lens26Items = simd_make_float4(11.2f * scale, 0.0f, 0.0f, 0.0f);\n'
-        '    outParams->mergeParams.w *= 0.75f;\n'
-        '    outParams->chainInner.x *= 0.75f;\n'
-        '    outParams->glassOuter.x *= 0.75f;\n'
+        '    outParams->mergeParams.w *= 0.55f;\n'
+        '    outParams->chainInner.x *= 0.55f;\n'
+        '    outParams->glassOuter.x *= 0.55f;\n'
         '    outParams->glassHighlight.x *= 1.6f;\n'
         '    outParams->glassHighlight.y *= 1.6f;\n'
         '    outParams->glassHighlight.z *= 1.6f;\n'
@@ -908,9 +992,13 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
         '}',
     )
 
-    # Replace render body with lock-free single-pass encoder and smooth corner fallback.
+    # Replace render body with lock-free 1/4-res 13-tap Gaussian blur + style-aware composite.
     fn_start = renderer.index('BOOL GFTheseusRenderToDestinationWithRects(')
-    renderer = renderer[:fn_start] + """BOOL GFTheseusRenderToDestinationWithRects(id<MTLDevice> device,
+    renderer = renderer[:fn_start] + """extern "C" void GFTheseusSetActiveSlot(uint32_t slot) {
+    gActiveRenderSlot = slot;
+}
+
+BOOL GFTheseusRenderToDestinationWithRects(id<MTLDevice> device,
                                            id<MTLLibrary> explicitLibrary,
                                            id<MTLCommandBuffer> commandBuffer,
                                            id<MTLTexture> sourceTexture,
@@ -960,6 +1048,8 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
         }
     }
 
+    const uint32_t styleMode = (gActiveRenderSlot >= 480U) ? 2U
+                             : (gActiveRenderSlot >= 320U ? 1U : 0U);
     const MTLPixelFormat destFormat = destinationTexture.pixelFormat;
     const GFRenderUniformKey uKey{mapping.fullWidthPx, mapping.fullHeightPx, radiusPt,
                                   pixelsPerPoint, pixelsPerPoint, isDark, continuousCapsule};
@@ -967,11 +1057,35 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
     if (mapping.fullWidthPx != vpW || mapping.fullHeightPx != vpH) {
         uniforms.glass.lens26Blue1 = simd_make_float4(mapping.clipOffsetX, mapping.clipOffsetY, vpW, vpH);
     }
+    float blurStepScale = 0.82f;
+    if (styleMode == 1U) {
+        // Notifications & action pills: extra gentle tight-bevel refraction + adaptive readable frosted glaze.
+        uniforms.glass.mergeParams.w *= 0.65f;
+        uniforms.glass.chainInner.x *= 0.58f;
+        uniforms.glass.chainInner.y *= 0.72f;
+        uniforms.glass.glassOuter.x *= 0.58f;
+        uniforms.glass.chromaticSpread = 0.8f;
+        uniforms.glass.glassFaceFill = isDark
+            ? simd_make_float4(0.08f, 0.09f, 0.11f, 0.34f)
+            : simd_make_float4(0.96f, 0.97f, 0.99f, 0.38f);
+        blurStepScale = 1.05f;
+    } else if (styleMode == 2U) {
+        // Lock Screen Quick Action orbs (Flashlight / Camera): crisp orb bevel + translucent contrast smoke for white glyphs.
+        uniforms.glass.mergeParams.w *= 0.80f;
+        uniforms.glass.chainInner.x *= 0.72f;
+        uniforms.glass.glassOuter.x *= 0.72f;
+        uniforms.glass.glassFaceFill = isDark
+            ? simd_make_float4(0.08f, 0.09f, 0.11f, 0.26f)
+            : simd_make_float4(0.14f, 0.16f, 0.20f, 0.22f);
+        blurStepScale = 0.90f;
+    }
 
     PipelineSet pipes{};
     id<MTLBuffer> quadBuffer = nil;
     id<MTLBuffer> zeroMergeBuffer = nil;
     id<MTLTexture> clearTex = nil;
+    id<MTLTexture> blurA = nil;
+    id<MTLTexture> blurB = nil;
 
     FolderThreadState *threadState = CurrentFolderThreadState();
     const uint64_t currentEpoch = gRenderResourceEpoch.load(std::memory_order_acquire);
@@ -985,6 +1099,13 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
         quadBuffer = threadState->quad;
         zeroMergeBuffer = threadState->zeroMerge;
         clearTex = threadState->clear;
+        const uintptr_t cmdKey = (uintptr_t)(__bridge void *)commandBuffer;
+        if (cmdKey != threadState->lastCmdKey) {
+            threadState->lastCmdKey = cmdKey;
+            threadState->ringIndex = gBlurRingCursor.fetch_add(1, std::memory_order_relaxed) % kBlurRingSize;
+        }
+        blurA = threadState->blurA[threadState->ringIndex];
+        blurB = threadState->blurB[threadState->ringIndex];
     } else {
         ScopedUnfairLock guard(&gRenderLock);
         ResetDeviceCacheLocked(device);
@@ -995,6 +1116,10 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
         clearTex = EnsureClearTextureLocked(device);
         if (!quadBuffer || !zeroMergeBuffer || !clearTex) return NO;
         if (!EnsurePipelinesLocked(device, library, destFormat, &pipes)) return NO;
+        EnsureBlurRingLocked(device);
+        uint32_t ringIdx = gBlurRingCursor.fetch_add(1, std::memory_order_relaxed) % kBlurRingSize;
+        blurA = gBlurRingA[ringIdx];
+        blurB = gBlurRingB[ringIdx];
         if (threadState) {
             threadState->epoch = gRenderResourceEpoch.load(std::memory_order_acquire);
             threadState->device = device;
@@ -1004,6 +1129,12 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
             threadState->quad = quadBuffer;
             threadState->zeroMerge = zeroMergeBuffer;
             threadState->clear = clearTex;
+            for (uint32_t i = 0; i < kBlurRingSize; ++i) {
+                threadState->blurA[i] = gBlurRingA[i];
+                threadState->blurB[i] = gBlurRingB[i];
+            }
+            threadState->lastCmdKey = (uintptr_t)(__bridge void *)commandBuffer;
+            threadState->ringIndex = ringIdx;
         }
     }
 
@@ -1020,8 +1151,77 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
     const float srcHalfX = 0.5f * invOrigSrcW;
     const float srcHalfY = 0.5f * invOrigSrcH;
 
+    BOOL blurReady = NO;
+    if (pipes.blurH && pipes.blurV && blurA && blurB) {
+        NSUInteger qw = (NSUInteger)lroundf(vpW * 0.25f);
+        NSUInteger qh = (NSUInteger)lroundf(vpH * 0.25f);
+        if (qw < 16) qw = 16; else if (qw > kQTexW) qw = kQTexW;
+        if (qh < 16) qh = 16; else if (qh > kQTexH) qh = kQTexH;
+
+        const float invQTexW = 1.0f / (float)kQTexW;
+        const float invQTexH = 1.0f / (float)kQTexH;
+        const float blurScaleU = (float)qw * invQTexW;
+        const float blurScaleV = (float)qh * invQTexH;
+        const float blurMinU = 0.5f * invQTexW;
+        const float blurMinV = 0.5f * invQTexH;
+        const float blurMaxU = ((float)qw - 0.5f) * invQTexW;
+        const float blurMaxV = ((float)qh - 0.5f) * invQTexH;
+
+        MTLRenderPassDescriptor *bPass = ThreadLocalFolderBlurPassDesc(threadState);
+        MTLRenderPassColorAttachmentDescriptor *bAtt = bPass.colorAttachments[0];
+        @try {
+            QuarterBlurParams pH{};
+            pH.srcRect = simd_make_float4(srcU0, srcV0, srcU1 - srcU0, srcV1 - srcV0);
+            pH.uvLimits = simd_make_float4(srcU0 + srcHalfX, srcV0 + srcHalfY,
+                                           fmaxf(srcU1 - srcHalfX, srcU0 + srcHalfX),
+                                           fmaxf(srcV1 - srcHalfY, srcV0 + srcHalfY));
+            pH.stepInfo = simd_make_float4(blurStepScale * (srcU1 - srcU0) / (float)qw,
+                                           0.0f,
+                                           0.25f * (srcV1 - srcV0) / (float)qh,
+                                           0.0f);
+            bAtt.texture = blurA;
+            bAtt.loadAction = MTLLoadActionDontCare;
+            bAtt.storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> encH = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
+            if (encH) {
+                MTLViewport qvp = { 0.0, 0.0, (double)qw, (double)qh, 0.0, 1.0 };
+                [encH setViewport:qvp];
+                [encH setRenderPipelineState:pipes.blurH];
+                [encH setVertexBuffer:quadBuffer offset:0 atIndex:0];
+                [encH setFragmentTexture:sourceTexture atIndex:0];
+                [encH setFragmentBytes:&pH length:sizeof(pH) atIndex:0];
+                [encH drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                [encH endEncoding];
+
+                QuarterBlurParams pV{};
+                pV.srcRect = simd_make_float4(0.0f, 0.0f, blurScaleU, blurScaleV);
+                pV.uvLimits = simd_make_float4(blurMinU, blurMinV, blurMaxU, blurMaxV);
+                pV.stepInfo = simd_make_float4(0.0f, blurStepScale * invQTexH, 0.0f, 0.0f);
+                bAtt.texture = blurB;
+                id<MTLRenderCommandEncoder> encV = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
+                if (encV) {
+                    [encV setViewport:qvp];
+                    [encV setRenderPipelineState:pipes.blurV];
+                    [encV setVertexBuffer:quadBuffer offset:0 atIndex:0];
+                    [encV setFragmentTexture:blurA atIndex:0];
+                    [encV setFragmentBytes:&pV length:sizeof(pV) atIndex:0];
+                    [encV drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                    [encV endEncoding];
+                    uniforms.glass.lens26Green0 = simd_make_float4(blurScaleU, blurScaleV, blurMinU, blurMinV);
+                    uniforms.glass.lens26Blue0 = simd_make_float4(srcHalfX, srcHalfY, blurMaxU, blurMaxV);
+                    blurReady = YES;
+                }
+            }
+        } @finally {
+            bAtt.texture = nil;
+        }
+    }
+
     uniforms.glass.lens26Red0 = simd_make_float4(srcU0, srcV0, srcU1 - srcU0, srcV1 - srcV0);
-    uniforms.glass.lens26Blue0 = simd_make_float4(srcHalfX, srcHalfY, 0.0f, 0.0f);
+    if (!blurReady) {
+        uniforms.glass.lens26Green0 = simd_make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        uniforms.glass.lens26Blue0 = simd_make_float4(srcHalfX, srcHalfY, 0.0f, 0.0f);
+    }
 
     MTLRenderPassDescriptor *pass = ThreadLocalFolderPassDesc(threadState);
     MTLRenderPassColorAttachmentDescriptor *target = pass.colorAttachments[0];
@@ -1039,7 +1239,8 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
 
         [enc setRenderPipelineState:pipes.composite];
         [enc setVertexBuffer:quadBuffer offset:0 atIndex:0];
-        id<MTLTexture> textures[5] = { sourceTexture, sourceTexture, clearTex, sourceTexture, clearTex };
+        id<MTLTexture> sampledBlur = blurReady ? blurB : sourceTexture;
+        id<MTLTexture> textures[5] = { sampledBlur, sourceTexture, clearTex, sampledBlur, clearTex };
         [enc setFragmentTextures:textures withRange:NSMakeRange(0, 5)];
         [enc setFragmentBytes:&uniforms.glass length:sizeof(uniforms.glass) atIndex:0];
         [enc setFragmentBuffer:zeroMergeBuffer offset:0 atIndex:1];
@@ -1061,6 +1262,10 @@ void GFTheseusRendererShutdown(void) {
     gQuadBuffer = nil;
     gZeroMergeBuffer = nil;
     gClear1x1 = nil;
+    for (uint32_t i = 0; i < kBlurRingSize; ++i) {
+        gBlurRingA[i] = nil;
+        gBlurRingB[i] = nil;
+    }
     gPipelinesByFormat = nil;
     gLastPipelines = {};
     gPipelineLibrary = nil;
@@ -1070,19 +1275,371 @@ void GFTheseusRendererShutdown(void) {
     return renderer
 
 
+def _optimize_dock_renderer(ng_renderer):
+    # Upgrade Dock Metal renderer to the exact same 1/4-res 13-tap Gaussian blur ring buffer
+    # and gentler refraction (cap 24pt + 0.55x) as Desktop Folders & App Library 1:1.
+    ng_renderer = replace_once(
+        ng_renderer,
+        '    float innerAmountPt = fminf(0.65f * shortSidePt, 60.0f);\n'
+        '    float innerHeightPt = fminf(0.36f * shortSidePt, 20.0f);',
+        '    float innerAmountPt = fminf(0.32f * shortSidePt, 24.0f);\n'
+        '    float innerHeightPt = fminf(0.28f * shortSidePt, 16.0f);',
+    )
+    ng_renderer = replace_once(
+        ng_renderer,
+        '    outParams->mergeParams.w *= 0.75f;\n'
+        '    outParams->chainInner.x *= 0.75f;\n'
+        '    outParams->glassOuter.x *= 0.75f;\n'
+        '    outParams->glassShadow.x = 0.06f * 1.8f * 0.8f;\n'
+        '    // 0.1.33: restore the upstream Clear side-band colour bias.\n'
+        '    outParams->glassRim.w = -0.3f;',
+        '    outParams->mergeParams.w *= 0.55f;\n'
+        '    outParams->chainInner.x *= 0.55f;\n'
+        '    outParams->glassOuter.x *= 0.55f;\n'
+        '    outParams->glassShadow.x = 0.115f;\n'
+        '    outParams->glassRim.w = -0.38f;',
+    )
+    ng_renderer = replace_once(
+        ng_renderer,
+        'struct PipelineSet {\n    id<MTLRenderPipelineState> composite;\n};',
+        'struct PipelineSet {\n'
+        '    id<MTLRenderPipelineState> blurH;\n'
+        '    id<MTLRenderPipelineState> blurV;\n'
+        '    id<MTLRenderPipelineState> composite;\n'
+        '};\n'
+        'struct NGQuarterBlurParams {\n'
+        '    simd_float4 srcRect;\n'
+        '    simd_float4 uvLimits;\n'
+        '    simd_float4 stepInfo;\n'
+        '};\n'
+        'static constexpr uint32_t kNGBlurRingSize = 4;\n'
+        'static constexpr NSUInteger kNGQTexW = 256;\n'
+        'static constexpr NSUInteger kNGQTexH = 96;\n'
+        'static constexpr MTLPixelFormat kNGQBlurFormat = MTLPixelFormatRGBA16Float;\n'
+        'static id<MTLTexture> gNGBlurRingA[kNGBlurRingSize] = {};\n'
+        'static id<MTLTexture> gNGBlurRingB[kNGBlurRingSize] = {};\n'
+        'static std::atomic<uint32_t> gNGBlurRingCursor{0};',
+    )
+    ng_renderer = replace_once(
+        ng_renderer,
+        'static NGExactCache<NGRenderUniformKey, RenderUniformSet, 4> gUniformCache;',
+        'static thread_local NGExactCache<NGRenderUniformKey, RenderUniformSet, 8> gUniformCache;',
+    )
+    ng_renderer = replace_once(
+        ng_renderer,
+        'struct DockThreadState {\n    MTLRenderPassDescriptor *pass = nil;',
+        'struct DockThreadState {\n'
+        '    MTLRenderPassDescriptor *pass = nil;\n'
+        '    MTLRenderPassDescriptor *blurPass = nil;\n'
+        '    id<MTLTexture> blurA[kNGBlurRingSize] = {};\n'
+        '    id<MTLTexture> blurB[kNGBlurRingSize] = {};\n'
+        '    uintptr_t lastCmdKey = 0;\n'
+        '    uint32_t ringIndex = 0;',
+    )
+    ng_renderer = replace_once(
+        ng_renderer,
+        '        clear = nil;\n    }\n};',
+        '        clear = nil;\n'
+        '        for (uint32_t i = 0; i < kNGBlurRingSize; ++i) { blurA[i] = nil; blurB[i] = nil; }\n'
+        '        lastCmdKey = 0;\n'
+        '    }\n};',
+    )
+    ng_renderer = replace_once(
+        ng_renderer,
+        'static MTLRenderPassDescriptor *ThreadLocalDockPassDesc(DockThreadState *state) {\n'
+        '    if (!state) return CreateDockPassDesc();\n'
+        '    if (!state->pass) state->pass = CreateDockPassDesc();\n'
+        '    // A nested encode must not overwrite the outer encoder\'s attachment.\n'
+        '    return state->pass.colorAttachments[0].texture ? CreateDockPassDesc() : state->pass;\n'
+        '}',
+        'static MTLRenderPassDescriptor *ThreadLocalDockPassDesc(DockThreadState *state) {\n'
+        '    if (!state) return CreateDockPassDesc();\n'
+        '    if (!state->pass) state->pass = CreateDockPassDesc();\n'
+        '    return state->pass.colorAttachments[0].texture ? CreateDockPassDesc() : state->pass;\n'
+        '}\n'
+        'static MTLRenderPassDescriptor *CreateDockBlurPassDesc(void) {\n'
+        '    MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor];\n'
+        '    p.colorAttachments[0].loadAction = MTLLoadActionDontCare;\n'
+        '    p.colorAttachments[0].storeAction = MTLStoreActionStore;\n'
+        '    return p;\n'
+        '}\n'
+        'static MTLRenderPassDescriptor *ThreadLocalDockBlurPassDesc(DockThreadState *state) {\n'
+        '    if (!state) return CreateDockBlurPassDesc();\n'
+        '    if (!state->blurPass) state->blurPass = CreateDockBlurPassDesc();\n'
+        '    return state->blurPass.colorAttachments[0].texture ? CreateDockBlurPassDesc() : state->blurPass;\n'
+        '}\n'
+        'static bool EnsureNGBlurRingLocked(id<MTLDevice> device) {\n'
+        '    if (gNGBlurRingA[0] && gNGBlurRingB[0]) return true;\n'
+        '    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kNGQBlurFormat\n'
+        '                                                                                    width:kNGQTexW\n'
+        '                                                                                   height:kNGQTexH\n'
+        '                                                                                mipmapped:NO];\n'
+        '    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;\n'
+        '    desc.storageMode = MTLStorageModePrivate;\n'
+        '    for (uint32_t i = 0; i < kNGBlurRingSize; ++i) {\n'
+        '        gNGBlurRingA[i] = [device newTextureWithDescriptor:desc];\n'
+        '        gNGBlurRingB[i] = [device newTextureWithDescriptor:desc];\n'
+        '        if (!gNGBlurRingA[i] || !gNGBlurRingB[i]) {\n'
+        '            for (uint32_t j = 0; j < kNGBlurRingSize; ++j) { gNGBlurRingA[j] = nil; gNGBlurRingB[j] = nil; }\n'
+        '            return false;\n'
+        '        }\n'
+        '    }\n'
+        '    return true;\n'
+        '}',
+    )
+    ng_renderer = replace_once(
+        ng_renderer,
+        '    gClear1x1 = nil;\n    gPipelinesByFormat = [NSMutableDictionary dictionary];',
+        '    gClear1x1 = nil;\n'
+        '    for (uint32_t i = 0; i < kNGBlurRingSize; ++i) { gNGBlurRingA[i] = nil; gNGBlurRingB[i] = nil; }\n'
+        '    gPipelinesByFormat = [NSMutableDictionary dictionary];',
+    )
+    ng_renderer = replace_once(
+        ng_renderer,
+        '        NSNumber *key = @((uint64_t)fmt | (2ULL << 32));\n'
+        '        NSArray *cached = gPipelinesByFormat[key];\n'
+        '        if (cached.count >= 1) {\n'
+        '            outPipes->composite = cached[0];\n'
+        '            return true;\n'
+        '        }\n'
+        '        id<MTLFunction> vtx = [library newFunctionWithName:@"vertexPassthrough"];\n'
+        '        if (!vtx) return false;',
+        '        NSNumber *key = @((uint64_t)fmt | (3ULL << 32));\n'
+        '        NSArray *cached = gPipelinesByFormat[key];\n'
+        '        if (cached.count == 3) {\n'
+        '            outPipes->blurH = cached[0];\n'
+        '            outPipes->blurV = cached[1];\n'
+        '            outPipes->composite = cached[2];\n'
+        '            return true;\n'
+        '        }\n'
+        '        id<MTLFunction> vtx = [library newFunctionWithName:@"vertexPassthrough"];\n'
+        '        if (!vtx) return false;\n'
+        '        id<MTLRenderPipelineState> psBlurH = nil;\n'
+        '        id<MTLRenderPipelineState> psBlurV = nil;\n'
+        '        id<MTLFunction> fBlurH = [library newFunctionWithName:@"glassQuarterDownH"];\n'
+        '        id<MTLFunction> fBlurV = [library newFunctionWithName:@"glassQuarterBlurV"];\n'
+        '        if (fBlurH && fBlurV) {\n'
+        '            MTLRenderPipelineDescriptor *bd = [MTLRenderPipelineDescriptor new];\n'
+        '            bd.vertexFunction = vtx;\n'
+        '            bd.colorAttachments[0].pixelFormat = kNGQBlurFormat;\n'
+        '            bd.colorAttachments[0].blendingEnabled = NO;\n'
+        '            NSError *bErr = nil;\n'
+        '            bd.fragmentFunction = fBlurH;\n'
+        '            psBlurH = [device newRenderPipelineStateWithDescriptor:bd error:&bErr];\n'
+        '            bErr = nil;\n'
+        '            bd.fragmentFunction = fBlurV;\n'
+        '            psBlurV = [device newRenderPipelineStateWithDescriptor:bd error:&bErr];\n'
+        '        }',
+    )
+    ng_renderer = replace_once(
+        ng_renderer,
+        '        gPipelinesByFormat[key] = @[psBlend];\n'
+        '        outPipes->composite = psBlend;\n'
+        '        return true;',
+        '        if (psBlurH && psBlurV) gPipelinesByFormat[key] = @[psBlurH, psBlurV, psBlend];\n'
+        '        outPipes->blurH = psBlurH;\n'
+        '        outPipes->blurV = psBlurV;\n'
+        '        outPipes->composite = psBlend;\n'
+        '        return true;',
+    )
+    ng_renderer = replace_once(
+        ng_renderer,
+        'static id<MTLBuffer> EnsureUniformBufferLocked(',
+        '__attribute__((unused)) static id<MTLBuffer> EnsureUniformBufferLocked(',
+    )
+    ng_renderer = replace_once(
+        ng_renderer,
+        '    NGTheseusGlassParams fallbackParams{}; // Preserve the 0.1.34 inline-buffer fallback bytes.\n',
+        '',
+    )
+    # Replace NGTheseusRenderToDestination body from pipeline checkout through endEncoding
+    ng_fn = ng_renderer.index('BOOL NGTheseusRenderToDestination(')
+    ng_start = ng_renderer.index('    PipelineSet pipes{};', ng_fn)
+    ng_end = ng_renderer.index('void NGTheseusRendererShutdown(void) {', ng_start)
+    ng_renderer = ng_renderer[:ng_start] + """    RenderUniformSet uniforms = gUniformCache.get(uniformKey, BuildRenderUniformSet);
+
+    PipelineSet pipes{};
+    id<MTLBuffer> quadBuffer = nil;
+    id<MTLBuffer> zeroMergeBuffer = nil;
+    id<MTLTexture> clearTex = nil;
+    id<MTLTexture> blurA = nil;
+    id<MTLTexture> blurB = nil;
+
+    DockThreadState *thread = CurrentDockThreadState();
+    const bool canReuseResources = thread && commandBuffer.retainedReferences;
+    const uint64_t epoch = gRenderResourceEpoch.load(std::memory_order_acquire);
+    if (thread && thread->epoch != epoch) thread->invalidate();
+    if (canReuseResources && thread->epoch == epoch && thread->device == device &&
+        thread->explicitLibrary == explicitLibrary && thread->format == destFormat &&
+        thread->pipes.composite && thread->quad && thread->zeroMerge && thread->clear) {
+        pipes = thread->pipes;
+        quadBuffer = thread->quad;
+        zeroMergeBuffer = thread->zeroMerge;
+        clearTex = thread->clear;
+        const uintptr_t cmdKey = (uintptr_t)(__bridge void *)commandBuffer;
+        if (cmdKey != thread->lastCmdKey) {
+            thread->lastCmdKey = cmdKey;
+            thread->ringIndex = gNGBlurRingCursor.fetch_add(1, std::memory_order_relaxed) % kNGBlurRingSize;
+        }
+        blurA = thread->blurA[thread->ringIndex];
+        blurB = thread->blurB[thread->ringIndex];
+    } else {
+        ScopedUnfairLock guard(&gRenderLock);
+        ResetDeviceCacheLocked(device);
+        id<MTLLibrary> library = EnsureLibraryLocked(device, explicitLibrary);
+        if (!library) return NO;
+        quadBuffer = EnsureQuadBufferLocked(device);
+        zeroMergeBuffer = EnsureZeroMergeBufferLocked(device);
+        clearTex = EnsureClearTextureLocked(device);
+        if (!quadBuffer || !zeroMergeBuffer || !clearTex) return NO;
+        if (!EnsurePipelinesLocked(device, library, destFormat, &pipes)) return NO;
+        EnsureNGBlurRingLocked(device);
+        uint32_t ringIdx = gNGBlurRingCursor.fetch_add(1, std::memory_order_relaxed) % kNGBlurRingSize;
+        blurA = gNGBlurRingA[ringIdx];
+        blurB = gNGBlurRingB[ringIdx];
+        if (canReuseResources) {
+            thread->device = device;
+            thread->explicitLibrary = explicitLibrary;
+            thread->format = destFormat;
+            thread->key = uniformKey;
+            thread->pipes = pipes;
+            thread->quad = quadBuffer;
+            thread->zeroMerge = zeroMergeBuffer;
+            thread->clear = clearTex;
+            for (uint32_t i = 0; i < kNGBlurRingSize; ++i) {
+                thread->blurA[i] = gNGBlurRingA[i];
+                thread->blurB[i] = gNGBlurRingB[i];
+            }
+            thread->lastCmdKey = (uintptr_t)(__bridge void *)commandBuffer;
+            thread->ringIndex = ringIdx;
+            thread->epoch = gRenderResourceEpoch.load(std::memory_order_relaxed);
+        }
+    }
+
+    BOOL blurReady = NO;
+    if (pipes.blurH && pipes.blurV && blurA && blurB) {
+        NSUInteger qw = (NSUInteger)lroundf(vpW * 0.25f);
+        NSUInteger qh = (NSUInteger)lroundf(vpH * 0.25f);
+        if (qw < 16) qw = 16; else if (qw > kNGQTexW) qw = kNGQTexW;
+        if (qh < 16) qh = 16; else if (qh > kNGQTexH) qh = kNGQTexH;
+
+        const float invQTexW = 1.0f / (float)kNGQTexW;
+        const float invQTexH = 1.0f / (float)kNGQTexH;
+        const float blurScaleU = (float)qw * invQTexW;
+        const float blurScaleV = (float)qh * invQTexH;
+        const float blurMinU = 0.5f * invQTexW;
+        const float blurMinV = 0.5f * invQTexH;
+        const float blurMaxU = ((float)qw - 0.5f) * invQTexW;
+        const float blurMaxV = ((float)qh - 0.5f) * invQTexH;
+        const float srcHalfX = 0.5f / (float)srcW;
+        const float srcHalfY = 0.5f / (float)srcH;
+        const float blurStepScale = 0.82f;
+
+        MTLRenderPassDescriptor *bPass = ThreadLocalDockBlurPassDesc(thread);
+        MTLRenderPassColorAttachmentDescriptor *bAtt = bPass.colorAttachments[0];
+        @try {
+            NGQuarterBlurParams pH{};
+            pH.srcRect = simd_make_float4(0.0f, 0.0f, 1.0f, 1.0f);
+            pH.uvLimits = simd_make_float4(srcHalfX, srcHalfY,
+                                           fmaxf(1.0f - srcHalfX, srcHalfX),
+                                           fmaxf(1.0f - srcHalfY, srcHalfY));
+            pH.stepInfo = simd_make_float4(blurStepScale / (float)qw, 0.0f, 0.25f / (float)qh, 0.0f);
+            bAtt.texture = blurA;
+            bAtt.loadAction = MTLLoadActionDontCare;
+            bAtt.storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> encH = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
+            if (encH) {
+                MTLViewport qvp = { 0.0, 0.0, (double)qw, (double)qh, 0.0, 1.0 };
+                [encH setViewport:qvp];
+                [encH setRenderPipelineState:pipes.blurH];
+                [encH setVertexBuffer:quadBuffer offset:0 atIndex:0];
+                [encH setFragmentTexture:sourceTexture atIndex:0];
+                [encH setFragmentBytes:&pH length:sizeof(pH) atIndex:0];
+                [encH drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                [encH endEncoding];
+
+                NGQuarterBlurParams pV{};
+                pV.srcRect = simd_make_float4(0.0f, 0.0f, blurScaleU, blurScaleV);
+                pV.uvLimits = simd_make_float4(blurMinU, blurMinV, blurMaxU, blurMaxV);
+                pV.stepInfo = simd_make_float4(0.0f, blurStepScale * invQTexH, 0.0f, 0.0f);
+                bAtt.texture = blurB;
+                id<MTLRenderCommandEncoder> encV = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
+                if (encV) {
+                    [encV setViewport:qvp];
+                    [encV setRenderPipelineState:pipes.blurV];
+                    [encV setVertexBuffer:quadBuffer offset:0 atIndex:0];
+                    [encV setFragmentTexture:blurA atIndex:0];
+                    [encV setFragmentBytes:&pV length:sizeof(pV) atIndex:0];
+                    [encV drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                    [encV endEncoding];
+                    uniforms.glass.lens26Green0 = simd_make_float4(blurScaleU, blurScaleV, blurMinU, blurMinV);
+                    uniforms.glass.lens26Blue0 = simd_make_float4(0.0f, 0.0f, blurMaxU, blurMaxV);
+                    blurReady = YES;
+                }
+            }
+        } @finally {
+            bAtt.texture = nil;
+        }
+    }
+    if (!blurReady) {
+        uniforms.glass.lens26Green0 = simd_make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        uniforms.glass.lens26Blue0 = simd_make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+
+    MTLRenderPassDescriptor *finalPass = ThreadLocalDockPassDesc(thread);
+    id<MTLRenderCommandEncoder> enc = nil;
+    @try {
+        finalPass.colorAttachments[0].texture = destinationTexture;
+        enc = [commandBuffer renderCommandEncoderWithDescriptor:finalPass];
+    } @finally {
+        finalPass.colorAttachments[0].texture = nil;
+    }
+    if (!enc) return NO;
+
+    MTLViewport viewport = { originX, originY, (double)vpW, (double)vpH, 0.0, 1.0 };
+    [enc setViewport:viewport];
+
+    [enc setRenderPipelineState:pipes.composite];
+    [enc setVertexBuffer:quadBuffer offset:0 atIndex:0];
+    id<MTLTexture> sampledBlur = blurReady ? blurB : sourceTexture;
+    id<MTLTexture> textures[5] = { sampledBlur, sourceTexture, clearTex, sampledBlur, clearTex };
+    [enc setFragmentTextures:textures withRange:NSMakeRange(0, 5)];
+    [enc setFragmentBytes:&uniforms.glass length:sizeof(uniforms.glass) atIndex:0];
+    [enc setFragmentBuffer:zeroMergeBuffer offset:0 atIndex:1];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    [enc endEncoding];
+    return YES;
+}
+
+""" + ng_renderer[ng_end:]
+    ng_renderer = replace_once(
+        ng_renderer,
+        '    gClear1x1 = nil;\n    gPipelinesByFormat = nil;',
+        '    gClear1x1 = nil;\n'
+        '    for (uint32_t i = 0; i < kNGBlurRingSize; ++i) { gNGBlurRingA[i] = nil; gNGBlurRingB[i] = nil; }\n'
+        '    gPipelinesByFormat = nil;',
+    )
+    return ng_renderer
+
+
 def _add_notification_glass_to_folder(folder):
-    # Unify Notification Glass onto the exact same single-pass zero-scratch Metal
-    # backboard engine as Desktop Folders & App Library (4-in-1 with Dock).
-    # Keeps NotificationGlassEnabled (com.ning.notificationplatterglass) fully
-    # independent of LiquidDesktopEnabled, releases slots immediately on !view.window,
-    # and preserves every desktop_runtime.py & check-liquid-desktop-runtime.py contract.
+    # Unify Notification Glass & Lock Screen Quick Action Orbs onto the exact same
+    # 1/4-res Gaussian Metal backboard engine as Desktop Folders & App Library (5-in-1 with Dock).
+    # - Slots 0..319: Desktop Folders & App Library (styleMode 0)
+    # - Slots 320..479: Notification Cards, Summary, Action Pills, Toggle/Clear-All (styleMode 1)
+    # - Slots 480..511: Lock Screen Flashlight & Camera CSQuickActionsButton orbs (styleMode 2)
+    # - Buried rear cards in collapsed stacks release Metal slots to eliminate recursive darkening.
     folder = replace_once(
         folder,
         'static void I27LDFolderQueueRefresh(BOOL reload);',
         'static void I27LDFolderQueueRefresh(BOOL reload);\n'
+        '@class I27LDNotifStackState;\n'
+        'static char I27LDQuickHiddenKey, I27LDNotifStackStateKey, I27LDNotifBuriedKey;\n'
         'static BOOL I27LDNotifPrefsLoaded = NO;\n'
         'static BOOL I27LDNotifEnabledCache = NO;\n'
+        'static BOOL I27LDNotifInStackRefresh = NO;\n'
         'static BOOL I27LDNotifEnabled(void);\n'
+        'static int I27LDAcquireSlotInRange(bool *used, uint32_t start, uint32_t end);\n'
         'static BOOL I27LDNotifIsClass(UIView *view, const char *name);\n'
         'static UIView *I27LDNotifAncestor(UIView *view, const char *name);\n'
         'static UIView *I27LDNotifReadView(UIView *view, const char *name);\n'
@@ -1091,9 +1648,17 @@ def _add_notification_glass_to_folder(folder):
         'static void I27LDNotifFindLiveActivity(UIView *root, BOOL *hasCustom, BOOL *hasActivity, unsigned depth);\n'
         'static BOOL I27LDIsNotifPlatter(UIView *view);\n'
         'static BOOL I27LDIsNotifActionControl(UIView *view);\n'
+        'static BOOL I27LDIsQuickActionView(UIView *view);\n'
         'static BOOL I27LDIsNotifView(UIView *view);\n'
         'static BOOL I27LDNotifIsCapsuleControl(UIView *view);\n'
+        'static BOOL I27LDNotifIsBuried(UIView *view);\n'
         'static UIView *I27LDNotifMaterial(UIView *view);\n'
+        'static void I27LDNotifSyncQuickOverlays(UIView *material, CALayer *backdropLayer, BOOL hide);\n'
+        'static BOOL I27LDNotifViewVisibleInList(UIView *view, UIView *list);\n'
+        'static BOOL I27LDNotifCellDrawsAbove(UIView *front, UIView *rear, UIView *list);\n'
+        'static void I27LDNotifRefreshStack(UIView *list, I27LDNotifStackState *state);\n'
+        'static void I27LDNotifTrackStackPlatter(UIView *platter);\n'
+        'static void I27LDNotifScheduleStackRefresh(UIView *list);\n'
         'static void I27LDNotifScanHosting(UIView *root, unsigned depth);\n'
         'static void I27LDNotifNativeCallback(UIView *s, SEL c, IMP original, UITraitCollection *previous, BOOL trait);\n'
         'static void I27LDNotifPlatterLayout(UIView *s, SEL c);\n'
@@ -1111,7 +1676,23 @@ def _add_notification_glass_to_folder(folder):
         'static void I27LDNotifClearAllLayout(UIView *s, SEL c);\n'
         'static void I27LDNotifClearAllWindow(UIView *s, SEL c);\n'
         'static void I27LDNotifClearAllTraits(UIView *s, SEL c, UITraitCollection *p);\n'
-        'static void I27LDNotifHostingLayout(UIView *s, SEL c);',
+        'static void I27LDNotifQuickLayout(UIView *s, SEL c);\n'
+        'static void I27LDNotifQuickWindow(UIView *s, SEL c);\n'
+        'static void I27LDNotifQuickTraits(UIView *s, SEL c, UITraitCollection *p);\n'
+        'static void I27LDNotifQuickSetSelected(UIView *s, SEL c, BOOL selected);\n'
+        'static void I27LDNotifHostingLayout(UIView *s, SEL c);\n'
+        'static void I27LDNotifListLayout(UIView *s, SEL c);',
+    )
+
+    folder = replace_once(
+        folder,
+        'static void GFRestore(GFFolderBinding *binding) {\n'
+        '    if (!binding) return;\n'
+        '    CALayer *layer=binding.backdrop;',
+        'static void GFRestore(GFFolderBinding *binding) {\n'
+        '    if (!binding) return;\n'
+        '    CALayer *layer=binding.backdrop;\n'
+        '    if (binding.material) I27LDNotifSyncQuickOverlays(binding.material, layer, NO);',
     )
 
     folder = replace_once(
@@ -1157,8 +1738,12 @@ def _add_notification_glass_to_folder(folder):
         '        return;\n'
         '    }',
         '    const BOOL isNotif = I27LDIsNotifView(view);\n'
+        '    const BOOL isQuick = isNotif && I27LDIsQuickActionView(view);\n'
         '    GFFolderBinding *binding=objc_getAssociatedObject(view,&GFBindingKey);\n'
-        '    if (!(isNotif ? I27LDNotifEnabled() : GFEnabled())) {\n'
+        '    const BOOL quickSelected = isQuick && [view isKindOfClass:UIControl.class] && [(UIControl *)view isSelected];\n'
+        '    if (isNotif && !isQuick && view.window) I27LDNotifTrackStackPlatter(view);\n'
+        '    const BOOL buriedNotif = isNotif && !isQuick && I27LDNotifIsBuried(view);\n'
+        '    if (!(isNotif ? I27LDNotifEnabled() : GFEnabled()) || quickSelected || buriedNotif) {\n'
         '        GFCancelRetry(lifecycle);\n'
         '        GFRestoreNativeShadow(lifecycle);\n'
         '        GFRestore(binding);\n'
@@ -1192,6 +1777,17 @@ def _add_notification_glass_to_folder(folder):
 
     folder = replace_once(
         folder,
+        '            if (curFilters.count == 1 && curFilters.firstObject == binding.cachedFilter) {\n'
+        '                return;\n'
+        '            }',
+        '            if (curFilters.count == 1 && curFilters.firstObject == binding.cachedFilter) {\n'
+        '                if (isQuick) I27LDNotifSyncQuickOverlays(material, layer, YES);\n'
+        '                return;\n'
+        '            }',
+    )
+
+    folder = replace_once(
+        folder,
         '    CGFloat radius=rawLayerRadius;\n'
         '    if (radius<=0) radius=GFNativeRadius(view,material);\n'
         '    if (radius<=0.5 && MIN(layer.bounds.size.width, layer.bounds.size.height) > 100.0) {\n'
@@ -1200,7 +1796,9 @@ def _add_notification_glass_to_folder(folder):
         '    CGFloat radius=rawLayerRadius;\n'
         '    if (radius<=0) radius=GFNativeRadius(view,material);\n'
         '    if (isNotif) {\n'
-        '        if (radius<=0.5) {\n'
+        '        if (isQuick) {\n'
+        '            radius = MIN(layer.bounds.size.width, layer.bounds.size.height) * 0.5;\n'
+        '        } else if (radius<=0.5) {\n'
         '            CGFloat shortSide = MIN(layer.bounds.size.width, layer.bounds.size.height);\n'
         '            radius = I27LDNotifIsCapsuleControl(view) ? (shortSide * 0.5) : MIN(23.5, shortSide * 0.28);\n'
         '        }\n'
@@ -1211,8 +1809,27 @@ def _add_notification_glass_to_folder(folder):
 
     folder = replace_once(
         folder,
+        '        int slot=GFFolderAcquireSlot(GFUsedSlots,GF_FOLDER_MAX_SLOTS);',
+        '        int slot = isQuick\n'
+        '            ? I27LDAcquireSlotInRange(GFUsedSlots, 480U, GF_FOLDER_MAX_SLOTS)\n'
+        '            : (isNotif\n'
+        '                ? I27LDAcquireSlotInRange(GFUsedSlots, 320U, 480U)\n'
+        '                : I27LDAcquireSlotInRange(GFUsedSlots, 0U, 320U));',
+    )
+
+    folder = replace_once(
+        folder,
         '        binding.suppressVisualStyling=GFIsLibraryView(view);',
         '        binding.suppressVisualStyling=GFIsLibraryView(view) || isNotif;',
+    )
+
+    folder = replace_once(
+        folder,
+        '        GFUpdateNativeShadow(view,material,radius,lifecycle);\n'
+        '        binding.lastLayerSize = size;',
+        '        if (isQuick) I27LDNotifSyncQuickOverlays(material, layer, YES);\n'
+        '        GFUpdateNativeShadow(view,material,radius,lifecycle);\n'
+        '        binding.lastLayerSize = size;',
     )
 
     folder = replace_once(
@@ -1226,9 +1843,28 @@ def _add_notification_glass_to_folder(folder):
         folder,
         'static GFHooks GFSmall, GFLarge, GFAppLibrary, GFMaterialHooks;',
         'static GFHooks GFSmall, GFLarge, GFAppLibrary, GFMaterialHooks;\n'
-        'static GFHooks GFNotifPlatter, GFNotifSummary, GFNotifAction, GFNotifToggle, GFNotifClearAll;\n'
-        'static IMP I27LDOrigNotifHostingLayout;\n'
+        'static GFHooks GFNotifPlatter, GFNotifSummary, GFNotifAction, GFNotifToggle, GFNotifClearAll, GFNotifQuickAction;\n'
+        'static IMP I27LDOrigNotifHostingLayout, I27LDOrigNotifListLayout, I27LDOrigNotifQuickSetSelected;\n'
         '\n'
+        '@interface I27LDNotifStackState : NSObject\n'
+        '@property(nonatomic, strong) NSHashTable<UIView *> *platters;\n'
+        '@property(nonatomic) BOOL refreshPending;\n'
+        '@end\n'
+        '@implementation I27LDNotifStackState\n'
+        '- (instancetype)init {\n'
+        '    self = [super init];\n'
+        '    if (self) _platters = [NSHashTable weakObjectsHashTable];\n'
+        '    return self;\n'
+        '}\n'
+        '@end\n'
+        '\n'
+        'static int I27LDAcquireSlotInRange(bool *used, uint32_t start, uint32_t end) {\n'
+        '    if (end > GF_FOLDER_MAX_SLOTS) end = GF_FOLDER_MAX_SLOTS;\n'
+        '    for (uint32_t i = start; i < end; ++i) {\n'
+        '        if (!used[i]) { used[i] = true; return (int)i; }\n'
+        '    }\n'
+        '    return -1;\n'
+        '}\n'
         'static BOOL I27LDNotifEnabled(void) {\n'
         '    if (!I27LDNotifPrefsLoaded) {\n'
         '        CFStringRef domain = CFSTR("com.ning.notificationplatterglass");\n'
@@ -1357,9 +1993,13 @@ def _add_notification_glass_to_folder(folder):
         '    }\n'
         '    return NO;\n'
         '}\n'
+        'static BOOL I27LDIsQuickActionView(UIView *view) {\n'
+        '    return view != nil && GFNotifQuickAction.cls != Nil && [view class] == GFNotifQuickAction.cls;\n'
+        '}\n'
         'static BOOL I27LDIsNotifView(UIView *view) {\n'
         '    if (!view) return NO;\n'
         '    Class cls = [view class];\n'
+        '    if (cls == GFNotifQuickAction.cls) return YES;\n'
         '    if (cls == GFNotifPlatter.cls || cls == GFNotifSummary.cls) return I27LDIsNotifPlatter(view);\n'
         '    if (cls == GFNotifAction.cls || cls == GFNotifToggle.cls || cls == GFNotifClearAll.cls) return I27LDIsNotifActionControl(view);\n'
         '    return NO;\n'
@@ -1367,13 +2007,50 @@ def _add_notification_glass_to_folder(folder):
         'static BOOL I27LDNotifIsCapsuleControl(UIView *view) {\n'
         '    if (!view) return NO;\n'
         '    Class cls = [view class];\n'
-        '    return cls == GFNotifToggle.cls || cls == GFNotifClearAll.cls;\n'
+        '    return cls == GFNotifToggle.cls || cls == GFNotifClearAll.cls || cls == GFNotifQuickAction.cls;\n'
+        '}\n'
+        'static BOOL I27LDNotifIsBuried(UIView *view) {\n'
+        '    return view && [objc_getAssociatedObject(view, &I27LDNotifBuriedKey) boolValue];\n'
+        '}\n'
+        'static void I27LDNotifSyncQuickOverlays(UIView *material, CALayer *backdropLayer, BOOL hide) {\n'
+        '    if (!material || ![material isKindOfClass:UIVisualEffectView.class]) return;\n'
+        '    for (UIView *sub in material.subviews) {\n'
+        '        BOOL isBackdropHost = NO;\n'
+        '        for (CALayer *l = backdropLayer; l != nil; l = l.superlayer) {\n'
+        '            if (l == sub.layer) { isBackdropHost = YES; break; }\n'
+        '        }\n'
+        '        if (isBackdropHost || I27LDNotifHasForegroundGraphic(sub)) continue;\n'
+        '        if (hide) {\n'
+        '            if (!sub.hidden) sub.hidden = YES;\n'
+        '            objc_setAssociatedObject(sub, &I27LDQuickHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '        } else if (objc_getAssociatedObject(sub, &I27LDQuickHiddenKey)) {\n'
+        '            sub.hidden = NO;\n'
+        '            objc_setAssociatedObject(sub, &I27LDQuickHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '        }\n'
+        '    }\n'
         '}\n'
         'static UIView *I27LDNotifMaterial(UIView *view) {\n'
         '    if (!view) return nil;\n'
         '    Class matCls = GFMaterialClass();\n'
-        '    if (!matCls) return nil;\n'
         '    Class cls = [view class];\n'
+        '    if (cls == GFNotifQuickAction.cls) {\n'
+        '        UIView *ivarBg = I27LDNotifReadIvarView(view, "_backgroundEffectView");\n'
+        '        if (ivarBg && ([ivarBg isKindOfClass:UIVisualEffectView.class] || (matCls && [ivarBg isKindOfClass:matCls])) &&\n'
+        '            !I27LDNotifHasForegroundGraphic(ivarBg)) return ivarBg;\n'
+        '        UIView *match = nil;\n'
+        '        for (UIView *child in view.subviews) {\n'
+        '            NSArray<UIView *> *opts = (child.class == UIView.class) ? child.subviews : @[child];\n'
+        '            for (UIView *cand in opts) {\n'
+        '                if (([cand isKindOfClass:UIVisualEffectView.class] || (matCls && [cand isKindOfClass:matCls])) &&\n'
+        '                    !I27LDNotifHasForegroundGraphic(cand)) {\n'
+        '                    if (match) return nil;\n'
+        '                    match = cand;\n'
+        '                }\n'
+        '            }\n'
+        '        }\n'
+        '        return match;\n'
+        '    }\n'
+        '    if (!matCls) return nil;\n'
         '    if (cls == GFNotifAction.cls) {\n'
         '        UIView *m = I27LDNotifReadView(view, "backgroundView");\n'
         '        if (!m || ![m isKindOfClass:matCls] || m.superview != view) m = GFMaterial(view);\n'
@@ -1426,6 +2103,115 @@ def _add_notification_glass_to_folder(folder):
         '    }\n'
         '    return nil;\n'
         '}\n'
+        'static BOOL I27LDNotifViewVisibleInList(UIView *view, UIView *list) {\n'
+        '    if (!list.window || view.window != list.window) return NO;\n'
+        '    for (UIView *node = view; node != nil; node = node.superview) {\n'
+        '        if (node.hidden || node.layer.hidden || node.alpha <= 0.01 || node.layer.opacity <= 0.01) return NO;\n'
+        '        if (node == list) return YES;\n'
+        '    }\n'
+        '    return NO;\n'
+        '}\n'
+        'static BOOL I27LDNotifCellDrawsAbove(UIView *front, UIView *rear, UIView *list) {\n'
+        '    CALayer *scope = list.layer;\n'
+        '    for (CALayer *a = front.layer; a && a != scope; a = a.superlayer) {\n'
+        '        CALayer *parent = a.superlayer;\n'
+        '        if (!parent) break;\n'
+        '        for (CALayer *b = rear.layer; b && b != scope; b = b.superlayer) {\n'
+        '            if (b.superlayer != parent) continue;\n'
+        '            if (a == b || !isfinite(a.zPosition) || !isfinite(b.zPosition)) return NO;\n'
+        '            if (a.zPosition != b.zPosition) return a.zPosition > b.zPosition;\n'
+        '            NSArray<CALayer *> *siblings = parent.sublayers;\n'
+        '            NSUInteger ai = [siblings indexOfObjectIdenticalTo:a];\n'
+        '            NSUInteger bi = [siblings indexOfObjectIdenticalTo:b];\n'
+        '            return ai != NSNotFound && bi != NSNotFound && ai > bi;\n'
+        '        }\n'
+        '    }\n'
+        '    return NO;\n'
+        '}\n'
+        'static void I27LDNotifRefreshStack(UIView *list, I27LDNotifStackState *state) {\n'
+        '    state.refreshPending = NO;\n'
+        '    NSArray<UIView *> *all = state.platters.allObjects;\n'
+        '    if (!all.count) return;\n'
+        '    if (!I27LDNotifEnabled() || !list.window) {\n'
+        '        for (UIView *p in all) {\n'
+        '            if (I27LDNotifIsBuried(p)) {\n'
+        '                objc_setAssociatedObject(p, &I27LDNotifBuriedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '            }\n'
+        '        }\n'
+        '        return;\n'
+        '    }\n'
+        '    enum { kMaxStackCards = 32 };\n'
+        '    UIView *__strong visPlatters[kMaxStackCards] = {nil};\n'
+        '    UIView *__strong visCells[kMaxStackCards] = {nil};\n'
+        '    CGRect visRects[kMaxStackCards];\n'
+        '    NSUInteger count = 0;\n'
+        '    for (UIView *p in all) {\n'
+        '        UIView *cell = I27LDNotifAncestor(p, "NCNotificationListCell");\n'
+        '        if (!cell || !I27LDNotifViewVisibleInList(p, list)) {\n'
+        '            if (I27LDNotifIsBuried(p)) {\n'
+        '                objc_setAssociatedObject(p, &I27LDNotifBuriedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '            }\n'
+        '            continue;\n'
+        '        }\n'
+        '        CGRect r = [p convertRect:p.bounds toView:list];\n'
+        '        if (!isfinite(r.origin.x) || !isfinite(r.origin.y) || r.size.width < 20.0 || r.size.height < 20.0) continue;\n'
+        '        if (count >= kMaxStackCards) break;\n'
+        '        visPlatters[count] = p;\n'
+        '        visCells[count] = cell;\n'
+        '        visRects[count] = r;\n'
+        '        ++count;\n'
+        '    }\n'
+        '    BOOL prevGuard = I27LDNotifInStackRefresh;\n'
+        '    I27LDNotifInStackRefresh = YES;\n'
+        '    @try {\n'
+        '        for (NSUInteger rear = 0; rear < count; ++rear) {\n'
+        '            BOOL buried = NO;\n'
+        '            const CGFloat rearArea = visRects[rear].size.width * visRects[rear].size.height;\n'
+        '            for (NSUInteger front = 0; front < count; ++front) {\n'
+        '                if (visCells[front] == visCells[rear]) continue;\n'
+        '                CGRect inter = CGRectIntersection(visRects[front], visRects[rear]);\n'
+        '                if (CGRectIsEmpty(inter)) continue;\n'
+        '                if ((inter.size.width * inter.size.height) < rearArea * 0.35) continue;\n'
+        '                if (I27LDNotifCellDrawsAbove(visCells[front], visCells[rear], list)) {\n'
+        '                    buried = YES;\n'
+        '                    break;\n'
+        '                }\n'
+        '            }\n'
+        '            UIView *platter = visPlatters[rear];\n'
+        '            if (I27LDNotifIsBuried(platter) != buried) {\n'
+        '                objc_setAssociatedObject(platter, &I27LDNotifBuriedKey, buried ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '                GFRefresh(platter);\n'
+        '            }\n'
+        '        }\n'
+        '    } @finally {\n'
+        '        I27LDNotifInStackRefresh = prevGuard;\n'
+        '    }\n'
+        '}\n'
+        'static void I27LDNotifScheduleStackRefresh(UIView *list) {\n'
+        '    if (!list || !I27LDNotifEnabled()) return;\n'
+        '    I27LDNotifStackState *state = objc_getAssociatedObject(list, &I27LDNotifStackStateKey);\n'
+        '    if (!state || state.refreshPending || !state.platters.count) return;\n'
+        '    state.refreshPending = YES;\n'
+        '    __weak UIView *weakList = list;\n'
+        '    dispatch_async(dispatch_get_main_queue(), ^{\n'
+        '        UIView *strongList = weakList;\n'
+        '        if (strongList) I27LDNotifRefreshStack(strongList, state);\n'
+        '    });\n'
+        '}\n'
+        'static void I27LDNotifTrackStackPlatter(UIView *platter) {\n'
+        '    if (I27LDNotifInStackRefresh || !platter || [platter class] != GFNotifPlatter.cls) return;\n'
+        '    UIView *cell = I27LDNotifAncestor(platter, "NCNotificationListCell");\n'
+        '    if (!cell) return;\n'
+        '    UIView *list = I27LDNotifAncestor(cell, "NCNotificationListView");\n'
+        '    if (!list) return;\n'
+        '    I27LDNotifStackState *state = objc_getAssociatedObject(list, &I27LDNotifStackStateKey);\n'
+        '    if (!state) {\n'
+        '        state = [I27LDNotifStackState new];\n'
+        '        objc_setAssociatedObject(list, &I27LDNotifStackStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '    }\n'
+        '    if (![state.platters containsObject:platter]) [state.platters addObject:platter];\n'
+        '    I27LDNotifScheduleStackRefresh(list);\n'
+        '}\n'
         'static void I27LDNotifScanHosting(UIView *root, unsigned depth) {\n'
         '    if (!root || depth > 3) return;\n'
         '    if (GFNotifPlatter.cls && [root class] == GFNotifPlatter.cls) {\n'
@@ -1465,9 +2251,20 @@ def _add_notification_glass_to_folder(folder):
         'static void I27LDNotifClearAllLayout(UIView *s, SEL c) { I27LDNotifNativeCallback(s, c, GFNotifClearAll.layout, nil, NO); }\n'
         'static void I27LDNotifClearAllWindow(UIView *s, SEL c) { I27LDNotifNativeCallback(s, c, GFNotifClearAll.window, nil, NO); }\n'
         'static void I27LDNotifClearAllTraits(UIView *s, SEL c, UITraitCollection *p) { I27LDNotifNativeCallback(s, c, GFNotifClearAll.traits, p, YES); }\n'
+        'static void I27LDNotifQuickLayout(UIView *s, SEL c) { I27LDNotifNativeCallback(s, c, GFNotifQuickAction.layout, nil, NO); }\n'
+        'static void I27LDNotifQuickWindow(UIView *s, SEL c) { I27LDNotifNativeCallback(s, c, GFNotifQuickAction.window, nil, NO); }\n'
+        'static void I27LDNotifQuickTraits(UIView *s, SEL c, UITraitCollection *p) { I27LDNotifNativeCallback(s, c, GFNotifQuickAction.traits, p, YES); }\n'
+        'static void I27LDNotifQuickSetSelected(UIView *s, SEL c, BOOL selected) {\n'
+        '    ((void(*)(id,SEL,BOOL))I27LDOrigNotifQuickSetSelected)(s, c, selected);\n'
+        '    if (s && NSThread.isMainThread) GFRefresh(s);\n'
+        '}\n'
         'static void I27LDNotifHostingLayout(UIView *s, SEL c) {\n'
         '    ((void(*)(id,SEL))I27LDOrigNotifHostingLayout)(s, c);\n'
         '    if (s && NSThread.isMainThread && I27LDNotifEnabled()) I27LDNotifScanHosting(s, 0);\n'
+        '}\n'
+        'static void I27LDNotifListLayout(UIView *s, SEL c) {\n'
+        '    ((void(*)(id,SEL))I27LDOrigNotifListLayout)(s, c);\n'
+        '    if (s && NSThread.isMainThread && I27LDNotifEnabled()) I27LDNotifScheduleStackRefresh(s);\n'
         '}',
     )
 
@@ -1480,7 +2277,10 @@ def _add_notification_glass_to_folder(folder):
         '    GFInstall(&GFNotifAction,@"PLPlatterActionButton",(IMP)I27LDNotifActionLayout,(IMP)I27LDNotifActionWindow,(IMP)I27LDNotifActionTraits);\n'
         '    GFInstall(&GFNotifToggle,@"NCToggleControl",(IMP)I27LDNotifToggleLayout,(IMP)I27LDNotifToggleWindow,(IMP)I27LDNotifToggleTraits);\n'
         '    GFInstall(&GFNotifClearAll,@"NCClickInteractionPresentedControl",(IMP)I27LDNotifClearAllLayout,(IMP)I27LDNotifClearAllWindow,(IMP)I27LDNotifClearAllTraits);\n'
-        '    GFInstallOptionalVoid(NSClassFromString(@"NCNotificationListSupplementaryHostingView"),@"layoutSubviews",(IMP)I27LDNotifHostingLayout,&I27LDOrigNotifHostingLayout);\n}',
+        '    GFInstall(&GFNotifQuickAction,@"CSQuickActionsButton",(IMP)I27LDNotifQuickLayout,(IMP)I27LDNotifQuickWindow,(IMP)I27LDNotifQuickTraits);\n'
+        '    GFInstallOptionalMethod(GFNotifQuickAction.cls,@"setSelected:",3,(IMP)I27LDNotifQuickSetSelected,&I27LDOrigNotifQuickSetSelected);\n'
+        '    GFInstallOptionalVoid(NSClassFromString(@"NCNotificationListSupplementaryHostingView"),@"layoutSubviews",(IMP)I27LDNotifHostingLayout,&I27LDOrigNotifHostingLayout);\n'
+        '    GFInstallOptionalVoid(NSClassFromString(@"NCNotificationListView"),@"layoutSubviews",(IMP)I27LDNotifListLayout,&I27LDOrigNotifListLayout);\n}',
     )
 
     folder = replace_once(
@@ -1670,15 +2470,8 @@ def sources(upstream, profile=False, runtime=None):
         '    return (float)((isDark ? 0.14 : 0.10) * 1.8 * 0.8 * clamped);',
         '    return (float)((isDark ? 0.25 : 0.18) * clamped);',
     )
-    ng_renderer = (upstream / 'Upstream/Dock/backboard/NGTheseusClearRenderer.mm').read_text()
-    ng_renderer = replace_once(
-        ng_renderer,
-        '    outParams->glassShadow.x = 0.06f * 1.8f * 0.8f;\n'
-        '    // 0.1.33: restore the upstream Clear side-band colour bias.\n'
-        '    outParams->glassRim.w = -0.3f;',
-        '    outParams->glassShadow.x = 0.115f;\n'
-        '    outParams->glassRim.w = -0.38f;',
-    )
+    ng_renderer = _optimize_dock_renderer(
+        (upstream / 'Upstream/Dock/backboard/NGTheseusClearRenderer.mm').read_text())
     dock_tweak = (upstream / 'Upstream/Dock/src/Tweak.m').read_text()
     folder = _optimize_folder_frontend(folder)
     dock, dock_tweak = _optimize_dock_frontend(dock, dock_tweak)
