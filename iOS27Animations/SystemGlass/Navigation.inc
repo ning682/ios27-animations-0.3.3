@@ -176,6 +176,8 @@ static BOOL gsIsNavButtonScopeGS(UIView *v){
     BOOL disabledCtrl=NO;
     UIView *cur=v;
     for(NSInteger i=0;i<10 && cur;i++,cur=cur.superview){
+        if([cur isKindOfClass:UITableViewCell.class] || [cur isKindOfClass:UICollectionViewCell.class] ||
+           [cur isKindOfClass:UIScrollView.class])return NO;
         if(photoCls && [cur isKindOfClass:photoCls])return NO;
         if([cur isKindOfClass:UISearchBar.class] || [cur isKindOfClass:UISegmentedControl.class] ||
            [cur isKindOfClass:UISlider.class] || [cur isKindOfClass:UISwitch.class])return NO;

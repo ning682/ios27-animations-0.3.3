@@ -83,7 +83,7 @@ for marker in (
     'com.tencent.wetype',
     'com.ss.iphone.ugc.Aweme',
     'com.apple.InputUI',
-    '.appex/',
+    'com.apple.keyboard-service',
     'installSafariGS',
     'SFCapsuleCollectionView',
     'TabOverviewToolbar',

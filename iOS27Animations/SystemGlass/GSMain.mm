@@ -701,11 +701,13 @@ static void installSafariGS(void){
 }
 static BOOL gsIsHardExcludedBundleGS(NSString *bid){
     NSBundle *main=NSBundle.mainBundle;
-    NSString *path=main.bundlePath.lowercaseString;
     NSString *proc=NSProcessInfo.processInfo.processName;
     if(!bid.length)return YES;
-    if([path containsString:@".appex/"] || [path.pathExtension isEqualToString:@"appex"] ||
-       [main.infoDictionary[@"NSExtension"] isKindOfClass:NSDictionary.class])return YES;
+    NSDictionary *ext=main.infoDictionary[@"NSExtension"];
+    if([ext isKindOfClass:NSDictionary.class]){
+        NSString *pt=ext[@"NSExtensionPointIdentifier"];
+        if([pt isKindOfClass:NSString.class] && [pt isEqualToString:@"com.apple.keyboard-service"])return YES;
+    }
     if([proc isEqualToString:@"InputUI"] || [bid isEqualToString:@"com.apple.InputUI"])return YES;
     if([@[@"com.tencent.xin",@"com.tencent.ning.xin",@"com.tencent.mqq",@"com.tencent.tim",@"com.unionpay.chsp",@"com.tencent.wetype",@"com.ss.iphone.ugc.Aweme"] containsObject:bid])return YES;
     if([bid hasPrefix:@"com.unionpay."] || [bid hasPrefix:@"com.tencent.wetype."])return YES;

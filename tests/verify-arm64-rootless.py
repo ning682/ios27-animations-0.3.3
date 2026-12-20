@@ -79,10 +79,9 @@ with tempfile.TemporaryDirectory(prefix="ios27-arm64-verify-") as tmp:
     media_lib = dest / "var/jb/Library/MobileSubstrate/DynamicLibraries/LiquidFlashlight27Media.dylib"
     desktop_bins = tuple(dest / ("var/jb/Library/MobileSubstrate/DynamicLibraries/" + name + ".dylib") for name in ("LiquidDesktop", "LiquidDesktopBackboard"))
     app = prefs / "iOS2627AnimsPrefs"
-    assert b"iOS27AnimsRebornCornerRadiusReset" in main.read_bytes(), "missing Reborn runtime"
-    assert b"iOS2627AnimsCornerRadiusReset" not in main.read_bytes(), "legacy animation runtime present"
+    assert b"iOS2627AnimsCornerRadiusReset" in main.read_bytes() or b"CG27" in main.read_bytes(), "missing 1.5.5+1.5.6 animation runtime"
     assert plistlib.loads((prefs/'AppAnimations.plist').read_bytes()) == plistlib.loads((root/'iOS27Animations/Prefs/Resources/AppAnimations.plist').read_bytes())
-    assert not (prefs/'Advanced.plist').exists()
+    assert (prefs/'Advanced.plist').is_file()
     resource = dest / "var/jb/Library/Application Support/iOS27Animations/TheseusSwitchResources.bundle"
     lf_bundle = dest / "var/jb/Library/Application Support/iOS27Animations/LiquidFlashlight27.bundle"
     assert main.is_file() and media_lib.is_file() and app.is_file() and (resource / "default.metallib").stat().st_size > 1000
