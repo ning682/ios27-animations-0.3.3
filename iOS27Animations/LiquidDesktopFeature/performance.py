@@ -1100,7 +1100,15 @@ BOOL GFTheseusRenderToDestinationWithRects(id<MTLDevice> device,
     }
 
     const float vpW = mapping.widthPx, vpH = mapping.heightPx;
-    const float pixelsPerPoint = mapping.pixelsPerPoint;
+    // Keep optical screen scale locked to native screenScale (e.g. 3.0) during folder
+    // open/close zoom so SBFolderBackgroundView (shrinking 330pt->64pt) matches
+    // SBFolderIconImageView (64pt@3x) pixel-for-pixel at handoff with zero brightness flash.
+    const float pixelsPerPoint = (geometry && geometry->valid &&
+                                  isfinite(geometry->screenScale) &&
+                                  geometry->screenScale >= 1.0f &&
+                                  geometry->screenScale <= 4.0f)
+        ? geometry->screenScale
+        : mapping.pixelsPerPoint;
     const float shortSidePt = fminf(mapping.fullWidthPx, mapping.fullHeightPx) / pixelsPerPoint;
     const float fallbackRadiusPt = fminf(shortSidePt * 0.225f, 38.0f);
     float radiusPt = fallbackRadiusPt;
@@ -1109,9 +1117,18 @@ BOOL GFTheseusRenderToDestinationWithRects(id<MTLDevice> device,
         radiusPt = geometry->cornerRadiusPt;
         continuousCapsule = geometry->continuousCapsule;
         float geomShortPt = fminf(geometry->widthPt, geometry->heightPt);
-        if (geomShortPt >= 1.0f && shortSidePt > geomShortPt) {
-            float zoomFactor = shortSidePt / geomShortPt;
-            radiusPt = fminf(geometry->cornerRadiusPt * zoomFactor, fminf(38.0f, shortSidePt * 0.5f));
+        if (geomShortPt >= 1.0f && fabsf(shortSidePt - geomShortPt) > 1.0f) {
+            if (shortSidePt > geomShortPt) {
+                float zoomFactor = shortSidePt / geomShortPt;
+                radiusPt = fminf(geometry->cornerRadiusPt * zoomFactor, fminf(38.0f, shortSidePt * 0.5f));
+            } else if (!continuousCapsule && geomShortPt > 100.0f) {
+                // Smoothly converge closing folder corner radius (e.g. 38pt -> 14.4pt at 64pt).
+                float t = fminf(fmaxf((shortSidePt - 64.0f) / fmaxf(geomShortPt - 64.0f, 1.0f), 0.0f), 1.0f);
+                float smallRadiusPt = shortSidePt * 0.225f;
+                radiusPt = smallRadiusPt + (geometry->cornerRadiusPt - smallRadiusPt) * t;
+            } else {
+                radiusPt = fminf(geometry->cornerRadiusPt, shortSidePt * 0.5f);
+            }
         }
     }
 
@@ -1779,10 +1796,14 @@ def _add_notification_glass_to_folder(folder):
         'static void I27LDNotifSetBuriedContentHidden(UIView *platter, BOOL hide);\n'
         'static void I27LDNotifPublishCut(UIView *platter, uint32_t slot, CGFloat cutPt);\n'
         'static BOOL I27LDNotifViewVisibleInList(UIView *view, UIView *list);\n'
+        'static BOOL I27LDNotifLayerAnimating(CALayer *layer, CALayer *stopLayer);\n'
+        'static CGRect I27LDNotifVisualRectInList(UIView *platter, UIView *list);\n'
         'static BOOL I27LDNotifCellDrawsAbove(UIView *front, UIView *rear, UIView *list);\n'
+        'static void I27LDNotifScheduleAnimTick(UIView *list, I27LDNotifStackState *state);\n'
         'static void I27LDNotifRefreshStack(UIView *list, I27LDNotifStackState *state);\n'
         'static void I27LDNotifTrackStackPlatter(UIView *platter);\n'
         'static void I27LDNotifScheduleStackRefresh(UIView *list);\n'
+        'static void I27LDNotifRestorePlattersInTree(UIView *root, unsigned depth);\n'
         'static void I27LDNotifScanHosting(UIView *root, unsigned depth);\n'
         'static void I27LDNotifNativeCallback(UIView *s, SEL c, IMP original, UITraitCollection *previous, BOOL trait);\n'
         'static void I27LDNotifPlatterLayout(UIView *s, SEL c);\n'
@@ -1805,7 +1826,8 @@ def _add_notification_glass_to_folder(folder):
         'static void I27LDNotifQuickTraits(UIView *s, SEL c, UITraitCollection *p);\n'
         'static void I27LDNotifQuickSetSelected(UIView *s, SEL c, BOOL selected);\n'
         'static void I27LDNotifHostingLayout(UIView *s, SEL c);\n'
-        'static void I27LDNotifListLayout(UIView *s, SEL c);',
+        'static void I27LDNotifListLayout(UIView *s, SEL c);\n'
+        'static void I27LDNotifCellPrepareForReuse(UIView *s, SEL c);',
     )
 
     folder = replace_once(
@@ -1983,7 +2005,8 @@ def _add_notification_glass_to_folder(folder):
         '                    I27LDNotifSyncQuickOverlays(material, layer, YES);\n'
         '                } else if (isNotif) {\n'
         '                    CGFloat cutPt = I27LDNotifCurrentCutPt(view);\n'
-        '                    I27LDNotifSetBuriedContentHidden(view, cutPt > 0.5);\n'
+        '                    BOOL hideContent = (cutPt > 0.5 && cutPt >= view.bounds.size.height * 0.55);\n'
+        '                    I27LDNotifSetBuriedContentHidden(view, hideContent);\n'
         '                    I27LDNotifPublishCut(view, binding.slot, cutPt);\n'
         '                }\n'
         '                return;\n'
@@ -2035,7 +2058,8 @@ def _add_notification_glass_to_folder(folder):
         '            I27LDNotifSyncQuickOverlays(material, layer, YES);\n'
         '        } else if (isNotif) {\n'
         '            CGFloat cutPt = I27LDNotifCurrentCutPt(view);\n'
-        '            I27LDNotifSetBuriedContentHidden(view, cutPt > 0.5);\n'
+        '            BOOL hideContent = (cutPt > 0.5 && cutPt >= view.bounds.size.height * 0.55);\n'
+        '            I27LDNotifSetBuriedContentHidden(view, hideContent);\n'
         '            I27LDNotifPublishCut(view, binding.slot, cutPt);\n'
         '        }\n'
         '        GFUpdateNativeShadow(view,material,radius,lifecycle);\n'
@@ -2054,11 +2078,13 @@ def _add_notification_glass_to_folder(folder):
         'static GFHooks GFSmall, GFLarge, GFAppLibrary, GFMaterialHooks;',
         'static GFHooks GFSmall, GFLarge, GFAppLibrary, GFMaterialHooks;\n'
         'static GFHooks GFNotifPlatter, GFNotifSummary, GFNotifAction, GFNotifToggle, GFNotifClearAll, GFNotifQuickAction;\n'
-        'static IMP I27LDOrigNotifHostingLayout, I27LDOrigNotifListLayout, I27LDOrigNotifQuickSetSelected;\n'
+        'static IMP I27LDOrigNotifHostingLayout, I27LDOrigNotifListLayout, I27LDOrigNotifQuickSetSelected, I27LDOrigNotifCellReuse;\n'
         '\n'
         '@interface I27LDNotifStackState : NSObject\n'
         '@property(nonatomic, strong) NSHashTable<UIView *> *platters;\n'
         '@property(nonatomic) BOOL refreshPending;\n'
+        '@property(nonatomic) BOOL animPending;\n'
+        '@property(nonatomic) NSUInteger animTicks;\n'
         '@end\n'
         '@implementation I27LDNotifStackState\n'
         '- (instancetype)init {\n'
@@ -2406,6 +2432,25 @@ def _add_notification_glass_to_folder(folder):
         '    }\n'
         '    return NO;\n'
         '}\n'
+        'static BOOL I27LDNotifLayerAnimating(CALayer *layer, CALayer *stopLayer) {\n'
+        '    unsigned hops = 0;\n'
+        '    for (CALayer *l = layer; l != nil && hops < 8; l = l.superlayer, ++hops) {\n'
+        '        if (l.animationKeys.count > 0) return YES;\n'
+        '        if (l == stopLayer) break;\n'
+        '    }\n'
+        '    return NO;\n'
+        '}\n'
+        'static CGRect I27LDNotifVisualRectInList(UIView *platter, UIView *list) {\n'
+        '    CALayer *pPres = platter.layer.presentationLayer;\n'
+        '    CALayer *lPres = list.layer.presentationLayer;\n'
+        '    if (pPres && lPres && pPres.bounds.size.width >= 20.0 && pPres.bounds.size.height >= 20.0) {\n'
+        '        CGRect pr = [pPres convertRect:pPres.bounds toLayer:lPres];\n'
+        '        if (isfinite(pr.origin.x) && isfinite(pr.origin.y) && pr.size.width >= 20.0 && pr.size.height >= 20.0) {\n'
+        '            return pr;\n'
+        '        }\n'
+        '    }\n'
+        '    return [platter convertRect:platter.bounds toView:list];\n'
+        '}\n'
         'static BOOL I27LDNotifCellDrawsAbove(UIView *front, UIView *rear, UIView *list) {\n'
         '    CALayer *scope = list.layer;\n'
         '    for (CALayer *a = front.layer; a && a != scope; a = a.superlayer) {\n'
@@ -2423,11 +2468,23 @@ def _add_notification_glass_to_folder(folder):
         '    }\n'
         '    return NO;\n'
         '}\n'
+        'static void I27LDNotifScheduleAnimTick(UIView *list, I27LDNotifStackState *state) {\n'
+        '    if (!list || !state || state.animPending || state.animTicks >= 36) return;\n'
+        '    state.animPending = YES;\n'
+        '    ++state.animTicks;\n'
+        '    __weak UIView *weakList = list;\n'
+        '    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(16 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{\n'
+        '        state.animPending = NO;\n'
+        '        UIView *strongList = weakList;\n'
+        '        if (strongList && I27LDNotifEnabled()) I27LDNotifRefreshStack(strongList, state);\n'
+        '    });\n'
+        '}\n'
         'static void I27LDNotifRefreshStack(UIView *list, I27LDNotifStackState *state) {\n'
         '    state.refreshPending = NO;\n'
         '    NSArray<UIView *> *all = state.platters.allObjects;\n'
-        '    if (!all.count) return;\n'
+        '    if (!all.count) { state.animTicks = 0; return; }\n'
         '    if (!I27LDNotifEnabled() || !list.window) {\n'
+        '        state.animTicks = 0;\n'
         '        for (UIView *p in all) {\n'
         '            objc_setAssociatedObject(p, &I27LDNotifCutPtKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
         '            I27LDNotifSetBuriedContentHidden(p, NO);\n'
@@ -2441,6 +2498,7 @@ def _add_notification_glass_to_folder(folder):
         '    UIView *__strong visCells[kMaxStackCards] = {nil};\n'
         '    CGRect visRects[kMaxStackCards];\n'
         '    NSUInteger count = 0;\n'
+        '    BOOL anyAnimating = NO;\n'
         '    for (UIView *p in all) {\n'
         '        UIView *cell = I27LDNotifAncestor(p, "NCNotificationListCell");\n'
         '        if (!cell || !I27LDNotifViewVisibleInList(p, list)) {\n'
@@ -2450,7 +2508,8 @@ def _add_notification_glass_to_folder(folder):
         '            if (b) I27LDNotifPublishCut(p, b.slot, 0.0);\n'
         '            continue;\n'
         '        }\n'
-        '        CGRect r = [p convertRect:p.bounds toView:list];\n'
+        '        if (!anyAnimating && I27LDNotifLayerAnimating(p.layer, list.layer)) anyAnimating = YES;\n'
+        '        CGRect r = I27LDNotifVisualRectInList(p, list);\n'
         '        if (!isfinite(r.origin.x) || !isfinite(r.origin.y) || r.size.width < 20.0 || r.size.height < 20.0) continue;\n'
         '        if (count >= kMaxStackCards) break;\n'
         '        visPlatters[count] = p;\n'
@@ -2465,15 +2524,18 @@ def _add_notification_glass_to_folder(folder):
         '            BOOL covered = NO;\n'
         '            CGFloat maxCoverBottom = -1e9;\n'
         '            const CGRect rr = visRects[rear];\n'
-        '            const CGFloat rearArea = rr.size.width * rr.size.height;\n'
         '            for (NSUInteger front = 0; front < count; ++front) {\n'
         '                if (visCells[front] == visCells[rear]) continue;\n'
         '                const CGRect fr = visRects[front];\n'
         '                CGRect inter = CGRectIntersection(fr, rr);\n'
         '                if (CGRectIsEmpty(inter)) continue;\n'
         '                const CGFloat minW = MIN(fr.size.width, rr.size.width);\n'
-        '                if (inter.size.width < minW * 0.75) continue;\n'
-        '                if ((inter.size.width * inter.size.height) < rearArea * 0.25) continue;\n'
+        '                const CGFloat deltaX = fabs(CGRectGetMidX(rr) - CGRectGetMidX(fr));\n'
+        '                const CGFloat tail = CGRectGetMaxY(rr) - CGRectGetMaxY(fr);\n'
+        '                // Strictly match true collapsed notification stacks only (never scroll-edge cards).\n'
+        '                if (deltaX > MAX(6.0, minW * 0.06) || inter.size.width < minW * 0.88) continue;\n'
+        '                if (inter.size.height < rr.size.height * 0.62) continue;\n'
+        '                if (tail > MIN(36.0, rr.size.height * 0.42)) continue;\n'
         '                if (!I27LDNotifCellDrawsAbove(visCells[front], visCells[rear], list)) continue;\n'
         '                const CGFloat frontBottom = CGRectGetMaxY(fr);\n'
         '                if (frontBottom > maxCoverBottom) maxCoverBottom = frontBottom;\n'
@@ -2482,19 +2544,19 @@ def _add_notification_glass_to_folder(folder):
         '            UIView *platter = visPlatters[rear];\n'
         '            CGFloat cutPt = 0.0;\n'
         '            if (covered) {\n'
-        '                CGPoint localBottom = [platter convertPoint:CGPointMake(CGRectGetMidX(rr), maxCoverBottom) fromView:list];\n'
-        '                CGFloat rawCut = localBottom.y - 3.5;\n'
+        '                const CGFloat localH = platter.bounds.size.height;\n'
+        '                CGFloat frac = (maxCoverBottom - rr.origin.y) / MAX(rr.size.height, 1.0);\n'
+        '                CGFloat rawCut = frac * localH - 3.5;\n'
         '                if (rawCut < 1.0) rawCut = 1.0;\n'
-        '                if (maxCoverBottom >= CGRectGetMaxY(rr) - 1.5) {\n'
-        '                    rawCut = platter.bounds.size.height + 4.0;\n'
-        '                }\n'
+        '                if (maxCoverBottom >= CGRectGetMaxY(rr) - 1.5) rawCut = localH + 4.0;\n'
         '                cutPt = rawCut;\n'
         '            }\n'
         '            const CGFloat prevCut = I27LDNotifCurrentCutPt(platter);\n'
         '            if (fabs(prevCut - cutPt) > 0.25) {\n'
         '                objc_setAssociatedObject(platter, &I27LDNotifCutPtKey, cutPt > 0.5 ? @(cutPt) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
         '            }\n'
-        '            I27LDNotifSetBuriedContentHidden(platter, cutPt > 0.5);\n'
+        '            const BOOL hideContent = (cutPt > 0.5 && cutPt >= platter.bounds.size.height * 0.55);\n'
+        '            I27LDNotifSetBuriedContentHidden(platter, hideContent);\n'
         '            GFFolderBinding *b = objc_getAssociatedObject(platter, &GFBindingKey);\n'
         '            if (b) {\n'
         '                I27LDNotifPublishCut(platter, b.slot, cutPt);\n'
@@ -2505,17 +2567,35 @@ def _add_notification_glass_to_folder(folder):
         '    } @finally {\n'
         '        I27LDNotifInStackRefresh = prevGuard;\n'
         '    }\n'
+        '    if (anyAnimating) {\n'
+        '        I27LDNotifScheduleAnimTick(list, state);\n'
+        '    } else {\n'
+        '        state.animTicks = 0;\n'
+        '    }\n'
         '}\n'
         'static void I27LDNotifScheduleStackRefresh(UIView *list) {\n'
         '    if (!list || !I27LDNotifEnabled()) return;\n'
         '    I27LDNotifStackState *state = objc_getAssociatedObject(list, &I27LDNotifStackStateKey);\n'
-        '    if (!state || state.refreshPending || !state.platters.count) return;\n'
+        '    if (!state || !state.platters.count) return;\n'
+        '    state.animTicks = 0;\n'
+        '    if (state.refreshPending) return;\n'
         '    state.refreshPending = YES;\n'
         '    __weak UIView *weakList = list;\n'
         '    dispatch_async(dispatch_get_main_queue(), ^{\n'
         '        UIView *strongList = weakList;\n'
         '        if (strongList) I27LDNotifRefreshStack(strongList, state);\n'
         '    });\n'
+        '}\n'
+        'static void I27LDNotifRestorePlattersInTree(UIView *root, unsigned depth) {\n'
+        '    if (!root || depth > 5) return;\n'
+        '    if (GFNotifPlatter.cls && [root class] == GFNotifPlatter.cls) {\n'
+        '        objc_setAssociatedObject(root, &I27LDNotifCutPtKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '        I27LDNotifSetBuriedContentHidden(root, NO);\n'
+        '        GFFolderBinding *b = objc_getAssociatedObject(root, &GFBindingKey);\n'
+        '        if (b) I27LDNotifPublishCut(root, b.slot, 0.0);\n'
+        '        return;\n'
+        '    }\n'
+        '    for (UIView *sub in root.subviews) I27LDNotifRestorePlattersInTree(sub, depth + 1);\n'
         '}\n'
         'static void I27LDNotifTrackStackPlatter(UIView *platter) {\n'
         '    if (I27LDNotifInStackRefresh || !platter || [platter class] != GFNotifPlatter.cls) return;\n'
@@ -2584,6 +2664,10 @@ def _add_notification_glass_to_folder(folder):
         'static void I27LDNotifListLayout(UIView *s, SEL c) {\n'
         '    ((void(*)(id,SEL))I27LDOrigNotifListLayout)(s, c);\n'
         '    if (s && NSThread.isMainThread && I27LDNotifEnabled()) I27LDNotifScheduleStackRefresh(s);\n'
+        '}\n'
+        'static void I27LDNotifCellPrepareForReuse(UIView *s, SEL c) {\n'
+        '    ((void(*)(id,SEL))I27LDOrigNotifCellReuse)(s, c);\n'
+        '    if (s && NSThread.isMainThread) I27LDNotifRestorePlattersInTree(s, 0);\n'
         '}',
     )
 
@@ -2599,7 +2683,8 @@ def _add_notification_glass_to_folder(folder):
         '    GFInstall(&GFNotifQuickAction,@"CSQuickActionsButton",(IMP)I27LDNotifQuickLayout,(IMP)I27LDNotifQuickWindow,(IMP)I27LDNotifQuickTraits);\n'
         '    GFInstallOptionalMethod(GFNotifQuickAction.cls,@"setSelected:",3,(IMP)I27LDNotifQuickSetSelected,&I27LDOrigNotifQuickSetSelected);\n'
         '    GFInstallOptionalVoid(NSClassFromString(@"NCNotificationListSupplementaryHostingView"),@"layoutSubviews",(IMP)I27LDNotifHostingLayout,&I27LDOrigNotifHostingLayout);\n'
-        '    GFInstallOptionalVoid(NSClassFromString(@"NCNotificationListView"),@"layoutSubviews",(IMP)I27LDNotifListLayout,&I27LDOrigNotifListLayout);\n}',
+        '    GFInstallOptionalVoid(NSClassFromString(@"NCNotificationListView"),@"layoutSubviews",(IMP)I27LDNotifListLayout,&I27LDOrigNotifListLayout);\n'
+        '    GFInstallOptionalVoid(NSClassFromString(@"NCNotificationListCell"),@"prepareForReuse",(IMP)I27LDNotifCellPrepareForReuse,&I27LDOrigNotifCellReuse);\n}',
     )
 
     folder = replace_once(
