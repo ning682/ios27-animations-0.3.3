@@ -325,16 +325,6 @@ FRAG_ENTRY_NEW = '''    constexpr sampler textureSampler(
             return half4(sourceTexture.sample(textureSampler, srcUV).rgb, 1.0h);
         }
 
-        // Stacked rear notification pass-through: pixels covered behind the front card
-        // pass unmodified bottom-most wallpaper straight through (zero double-blur / zero mud),
-        // with a soft 5pt feather at the cut boundary so fast spring collapse never shows a hard seam.
-        float cutY = params.glassScale.z;
-        float cutFeather = 5.0f * max(params.glassScale.x, 0.5f);
-        if (cutY > 0.5f && pixelPos.y <= cutY - cutFeather) {
-            return half4(sourceTexture.sample(textureSampler, srcUV).rgb, 1.0h);
-        }
-        float cutBlend = (cutY > 0.5f) ? smoothstep(cutY - cutFeather, cutY, pixelPos.y) : 1.0f;
-
         float px = max(params.glassScale.x, 0.5);
         float rimD = dist + params.chainWarp.z;
         float glowHeight = GLASS_GLOW_HEIGHT_PT * px;
@@ -380,24 +370,16 @@ FRAG_ENTRY_NEW = '''    constexpr sampler textureSampler(
                 float ring = GLASS_RING_AMOUNT * (glassNormalCDF(-ringD / sigma) - glassNormalCDF((-GLASS_RING_WIDTH_PT * px - ringD) / sigma));
                 body *= 1.0 - params.glassShadow.x * clamp(ring, 0.0, 1.0);
             }
-            if (cutBlend < 0.999f) {
-                float3 rawBg = float3(sourceTexture.sample(textureSampler, srcUV).rgb);
-                body = mix(rawBg, body, cutBlend);
-            }
             return half4(half3(clamp(body, 0.0, 1.0)), 1.0h);
         }
 
         float2 grad = shapeGradient(pixelPos, center, halfSize, params.cornerRadius);
         float2 nrm = (dot(grad, grad) > 1e-6) ? normalize(grad) : float2(0.0, 1.0);
-        float3 back = (rimD > -1.0 || cutBlend < 0.999f)
+        float3 back = (rimD > -1.0)
             ? float3(sourceTexture.sample(textureSampler, srcUV).rgb)
             : float3(0.0);
-        half4 outGlass = glassRimComposite(body, half4(0.0h), params, rimD, nrm, pixelPos, center, halfSize,
-                                           back, back, mergeShapes, 0, 1.0, true, ng);
-        if (cutBlend < 0.999f) {
-            outGlass = half4(mix(half3(back), outGlass.rgb, half(cutBlend)), 1.0h);
-        }
-        return outGlass;
+        return glassRimComposite(body, half4(0.0h), params, rimD, nrm, pixelPos, center, halfSize,
+                                 back, back, mergeShapes, 0, 1.0, true, ng);
     }
 
     bool gfClipped = params.lens26.x <= 0.5 && params.lens26Blue1.z > 0.5;

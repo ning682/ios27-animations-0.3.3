@@ -27,17 +27,16 @@ assert 'I27LDDockQueueRefresh' in release['I27LD_NGDockTweak.m']
 assert 'I27LDIsNotifView' in release['I27LD_GFFolder.mm']
 assert 'I27LDNotifEnabled' in release['I27LD_GFFolder.mm']
 assert 'CSQuickActionsButton' in release['I27LD_GFFolder.mm']
-assert 'I27LDNotifRefreshStack' in release['I27LD_GFFolder.mm']
-assert 'I27LDNotifSetBuriedContentHidden' in release['I27LD_GFFolder.mm']
-assert 'I27LDNotifPublishCut' in release['I27LD_GFFolder.mm']
-assert 'I27LDNotifVisualRectInList' in release['I27LD_GFFolder.mm']
-assert 'I27LDNotifCellPrepareForReuse' in release['I27LD_GFFolder.mm']
+assert 'notif.shared' in release['I27LD_GFFolder.mm']
+assert 'I27LDNotifRefreshStack' not in release['I27LD_GFFolder.mm']
+assert 'I27LDNotifSetBuriedContentHidden' not in release['I27LD_GFFolder.mm']
 assert 'gI27LDOwnBgSwap' in release['I27LD_GFFolder.mm']
 assert 'uniformPodZoom' in release['GFTheseusClearRenderer.h']
-assert 'ReadNotifCutPt' in release['GFBackboardRender.mm']
+assert 'sharedBackdrop' in release['GFTheseusClearRenderer.h']
+assert 'allowSharedBackdrop' in release['GFBackboardRender.mm']
 assert 'GFTheseusSetActiveSlot' in release['GFBackboardRender.mm']
 assert 'GFTheseusSetActiveSlot' in release['GFTheseusClearRenderer.mm']
-assert b'float cutBlend =' in shaders['GF'], 'Folder/Notif shader must include feathered cutY pass-through'
+assert b'cutBlend' not in shaders['GF'], 'Folder/Notif shader must stay pure without cross-process cutY hacks'
 assert b'fragment half4 glassQuarterDown4x4(' in shaders['NG'], 'Dock shader must include full-coverage 4x4 downsample kernel'
 assert b'fragment half4 glassQuarterBlurH(' in shaders['NG'], 'Dock shader must include isotropic 1/4-res Gaussian horizontal kernel'
 assert b'fragment half4 glassQuarterBlurV(' in shaders['NG'], 'Dock shader must include isotropic 1/4-res Gaussian vertical kernel'
