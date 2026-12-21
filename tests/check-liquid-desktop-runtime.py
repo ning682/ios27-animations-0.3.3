@@ -28,12 +28,16 @@ assert 'I27LDIsNotifView' in release['I27LD_GFFolder.mm']
 assert 'I27LDNotifEnabled' in release['I27LD_GFFolder.mm']
 assert 'CSQuickActionsButton' in release['I27LD_GFFolder.mm']
 assert 'I27LDNotifRefreshStack' in release['I27LD_GFFolder.mm']
+assert 'I27LDNotifSyncBuriedDeck' in release['I27LD_GFFolder.mm']
+assert 'uniformPodZoom' in release['GFTheseusClearRenderer.h']
 assert 'GFTheseusSetActiveSlot' in release['GFBackboardRender.mm']
 assert 'GFTheseusSetActiveSlot' in release['GFTheseusClearRenderer.mm']
-assert b'fragment half4 glassQuarterDownH(' in shaders['NG'], 'Dock shader must include 1/4-res Gaussian horizontal kernel'
-assert b'fragment half4 glassQuarterBlurV(' in shaders['NG'], 'Dock shader must include 1/4-res Gaussian vertical kernel'
-assert b'fragment half4 glassQuarterDownH(' in shaders['GF'], 'Folder/AppLibrary/Notif shader must include 1/4-res Gaussian horizontal kernel'
-assert b'fragment half4 glassQuarterBlurV(' in shaders['GF'], 'Folder/AppLibrary/Notif shader must include 1/4-res Gaussian vertical kernel'
+assert b'fragment half4 glassQuarterDown4x4(' in shaders['NG'], 'Dock shader must include full-coverage 4x4 downsample kernel'
+assert b'fragment half4 glassQuarterBlurH(' in shaders['NG'], 'Dock shader must include isotropic 1/4-res Gaussian horizontal kernel'
+assert b'fragment half4 glassQuarterBlurV(' in shaders['NG'], 'Dock shader must include isotropic 1/4-res Gaussian vertical kernel'
+assert b'fragment half4 glassQuarterDown4x4(' in shaders['GF'], 'Folder/AppLibrary/Notif shader must include full-coverage 4x4 downsample kernel'
+assert b'fragment half4 glassQuarterBlurH(' in shaders['GF'], 'Folder/AppLibrary/Notif shader must include isotropic 1/4-res Gaussian horizontal kernel'
+assert b'fragment half4 glassQuarterBlurV(' in shaders['GF'], 'Folder/AppLibrary/Notif shader must include isotropic 1/4-res Gaussian vertical kernel'
 
 for name, count in [('I27LD_GFFolder.mm', 2), ('GFBackboardRender.mm', 4), ('GFTheseusClearRenderer.mm', 1)]:
     assert profile[name].count('I27LD_PROFILE_SCOPE(') == count

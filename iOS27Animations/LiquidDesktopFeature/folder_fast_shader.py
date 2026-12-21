@@ -388,44 +388,56 @@ FRAG_ENTRY_NEW = '''    constexpr sampler textureSampler(
 
 
 QUARTER_BLUR_KERNELS = '''
-// MARK: - 1/4-Resolution Hardware-Bilinear 13-Tap Separable Gaussian Blur (Zero-Grain Creamy Frost)
-// Runs at 6.25% pixel count with fixed ring-buffered private VRAM textures (no 48-slot pool, no completion locks).
+// MARK: - 3-Pass Full-Coverage Isotropic 1/4-Res Gaussian Blur (Zero-Stripe / Zero-Grain)
+// Pass 1 (glassQuarterDown4x4): 4 hardware-bilinear taps = exact 100% 4x4 box average (0 skipped pixels, eliminates comb-filter stripes).
+// Pass 2 (glassQuarterBlurH): 7 hardware-bilinear taps (13-tap Gaussian) on pre-filtered 1/4-res texture.
+// Pass 3 (glassQuarterBlurV): 7 hardware-bilinear taps (13-tap Gaussian) on horizontal output.
+// Total: 18 taps @ 6.25% pixel count (fewer taps than 1.0.1's 21, zero extra VRAM).
 
 struct QuarterBlurParams {
     float4 srcRect;   // (u0, v0, widthUV, heightUV)
     float4 uvLimits;  // (minU, minV, maxU, maxV)
-    float4 stepInfo;  // (stepX_uv, stepY_uv, rowOffY_uv, 0)
+    float4 stepInfo;  // (stepX_uv, stepY_uv, halfTapX_uv, halfTapY_uv)
 };
 
-fragment half4 glassQuarterDownH(
+fragment half4 glassQuarterDown4x4(
     VertexOut in [[stage_in]],
     texture2d<half, access::sample> srcTexture [[texture(0)]],
     constant QuarterBlurParams& p [[buffer(0)]]
 ) {
     constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
     float2 baseUV = p.srcRect.xy + in.texCoord * p.srcRect.zw;
+    float dx = p.stepInfo.z;
+    float dy = p.stepInfo.w;
+    float x0 = clamp(baseUV.x - dx, p.uvLimits.x, p.uvLimits.z);
+    float x1 = clamp(baseUV.x + dx, p.uvLimits.x, p.uvLimits.z);
+    float y0 = clamp(baseUV.y - dy, p.uvLimits.y, p.uvLimits.w);
+    float y1 = clamp(baseUV.y + dy, p.uvLimits.y, p.uvLimits.w);
+    half3 c = (srcTexture.sample(s, float2(x0, y0)).rgb
+             + srcTexture.sample(s, float2(x1, y0)).rgb
+             + srcTexture.sample(s, float2(x0, y1)).rgb
+             + srcTexture.sample(s, float2(x1, y1)).rgb) * 0.25h;
+    return half4(c, 1.0h);
+}
+
+fragment half4 glassQuarterBlurH(
+    VertexOut in [[stage_in]],
+    texture2d<half, access::sample> srcTexture [[texture(0)]],
+    constant QuarterBlurParams& p [[buffer(0)]]
+) {
+    constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+    float2 uv = clamp(p.srcRect.xy + in.texCoord * p.srcRect.zw, p.uvLimits.xy, p.uvLimits.zw);
     float dx1 = 1.44475312f * p.stepInfo.x;
     float dx2 = 3.37337816f * p.stepInfo.x;
     float dx3 = 5.30712187f * p.stepInfo.x;
-    float dy  = p.stepInfo.z;
-    float y0 = clamp(baseUV.y - dy, p.uvLimits.y, p.uvLimits.w);
-    float y1 = clamp(baseUV.y + dy, p.uvLimits.y, p.uvLimits.w);
-    float x0  = clamp(baseUV.x,       p.uvLimits.x, p.uvLimits.z);
-    float xp1 = clamp(baseUV.x + dx1, p.uvLimits.x, p.uvLimits.z);
-    float xm1 = clamp(baseUV.x - dx1, p.uvLimits.x, p.uvLimits.z);
-    float xp2 = clamp(baseUV.x + dx2, p.uvLimits.x, p.uvLimits.z);
-    float xm2 = clamp(baseUV.x - dx2, p.uvLimits.x, p.uvLimits.z);
-    float xp3 = clamp(baseUV.x + dx3, p.uvLimits.x, p.uvLimits.z);
-    float xm3 = clamp(baseUV.x - dx3, p.uvLimits.x, p.uvLimits.z);
-    half3 r0 = srcTexture.sample(s, float2(x0,  y0)).rgb * 0.15528518h
-             + (srcTexture.sample(s, float2(xp1, y0)).rgb + srcTexture.sample(s, float2(xm1, y0)).rgb) * 0.25972964h
-             + (srcTexture.sample(s, float2(xp2, y0)).rgb + srcTexture.sample(s, float2(xm2, y0)).rgb) * 0.12735709h
-             + (srcTexture.sample(s, float2(xp3, y0)).rgb + srcTexture.sample(s, float2(xm3, y0)).rgb) * 0.03527068h;
-    half3 r1 = srcTexture.sample(s, float2(x0,  y1)).rgb * 0.15528518h
-             + (srcTexture.sample(s, float2(xp1, y1)).rgb + srcTexture.sample(s, float2(xm1, y1)).rgb) * 0.25972964h
-             + (srcTexture.sample(s, float2(xp2, y1)).rgb + srcTexture.sample(s, float2(xm2, y1)).rgb) * 0.12735709h
-             + (srcTexture.sample(s, float2(xp3, y1)).rgb + srcTexture.sample(s, float2(xm3, y1)).rgb) * 0.03527068h;
-    return half4((r0 + r1) * 0.5h, 1.0h);
+    half3 c = srcTexture.sample(s, uv).rgb * 0.15528518h
+            + (srcTexture.sample(s, float2(min(uv.x + dx1, p.uvLimits.z), uv.y)).rgb
+             + srcTexture.sample(s, float2(max(uv.x - dx1, p.uvLimits.x), uv.y)).rgb) * 0.25972964h
+            + (srcTexture.sample(s, float2(min(uv.x + dx2, p.uvLimits.z), uv.y)).rgb
+             + srcTexture.sample(s, float2(max(uv.x - dx2, p.uvLimits.x), uv.y)).rgb) * 0.12735709h
+            + (srcTexture.sample(s, float2(min(uv.x + dx3, p.uvLimits.z), uv.y)).rgb
+             + srcTexture.sample(s, float2(max(uv.x - dx3, p.uvLimits.x), uv.y)).rgb) * 0.03527068h;
+    return half4(c, 1.0h);
 }
 
 fragment half4 glassQuarterBlurV(

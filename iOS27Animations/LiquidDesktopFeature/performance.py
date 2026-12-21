@@ -691,6 +691,7 @@ struct ScopedUnfairLock {
 };
 
 struct PipelineSet {
+    id<MTLRenderPipelineState> down;
     id<MTLRenderPipelineState> blurH;
     id<MTLRenderPipelineState> blurV;
     id<MTLRenderPipelineState> composite;
@@ -714,8 +715,8 @@ static RenderUniformSet BuildRenderUniformSet(const GFRenderUniformKey &key) {
 }
 
 static constexpr uint32_t kBlurRingSize = 4;
-static constexpr NSUInteger kQTexW = 256;
-static constexpr NSUInteger kQTexH = 256;
+static constexpr NSUInteger kQTexW = 320;
+static constexpr NSUInteger kQTexH = 320;
 static constexpr MTLPixelFormat kQBlurFormat = MTLPixelFormatRGBA16Float;
 
 static thread_local GFExactCache<GFRenderUniformKey, RenderUniformSet, 16> gUniformCache;
@@ -908,12 +909,13 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
         return true;
     }
     if (!gPipelinesByFormat) gPipelinesByFormat = [NSMutableDictionary dictionary];
-    NSNumber *key = @((uint64_t)destFormat | (3ULL << 32));
+    NSNumber *key = @((uint64_t)destFormat | (4ULL << 32));
     NSArray *cached = gPipelinesByFormat[key];
-    if (cached.count == 3) {
-        outSet->blurH = cached[0];
-        outSet->blurV = cached[1];
-        outSet->composite = cached[2];
+    if (cached.count == 4) {
+        outSet->down = cached[0];
+        outSet->blurH = cached[1];
+        outSet->blurV = cached[2];
+        outSet->composite = cached[3];
         gLastPipelines = *outSet;
         gLastDestFormat = destFormat;
         return true;
@@ -922,16 +924,21 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
     if (!vtx) return false;
     NSError *err = nil;
 
+    id<MTLRenderPipelineState> psDown = nil;
     id<MTLRenderPipelineState> psBlurH = nil;
     id<MTLRenderPipelineState> psBlurV = nil;
-    id<MTLFunction> fBlurH = [library newFunctionWithName:@"glassQuarterDownH"];
+    id<MTLFunction> fDown = [library newFunctionWithName:@"glassQuarterDown4x4"];
+    id<MTLFunction> fBlurH = [library newFunctionWithName:@"glassQuarterBlurH"];
     id<MTLFunction> fBlurV = [library newFunctionWithName:@"glassQuarterBlurV"];
-    if (fBlurH && fBlurV) {
+    if (fDown && fBlurH && fBlurV) {
         MTLRenderPipelineDescriptor *bd = [MTLRenderPipelineDescriptor new];
         bd.vertexFunction = vtx;
         bd.colorAttachments[0].pixelFormat = kQBlurFormat;
         bd.colorAttachments[0].blendingEnabled = NO;
+        bd.fragmentFunction = fDown;
+        psDown = [device newRenderPipelineStateWithDescriptor:bd error:&err];
         bd.fragmentFunction = fBlurH;
+        err = nil;
         psBlurH = [device newRenderPipelineStateWithDescriptor:bd error:&err];
         bd.fragmentFunction = fBlurV;
         err = nil;
@@ -955,9 +962,10 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
     err = nil;
     id<MTLRenderPipelineState> ps = [device newRenderPipelineStateWithDescriptor:d error:&err];
     if (!ps) return false;
-    if (psBlurH && psBlurV) {
-        gPipelinesByFormat[key] = @[psBlurH, psBlurV, ps];
+    if (psDown && psBlurH && psBlurV) {
+        gPipelinesByFormat[key] = @[psDown, psBlurH, psBlurV, ps];
     }
+    outSet->down = psDown;
     outSet->blurH = psBlurH;
     outSet->blurV = psBlurV;
     outSet->composite = ps;
@@ -969,7 +977,7 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
 } // namespace""" + renderer[ns_end:]
 
     # Align Folder & App Library refraction gently with Dock (cap 24pt + 0.55x scale)
-    # and match enhanced Dock edge highlight (1.6x), inner ring shadow (0.115), and side dark rim (-0.38).
+    # and match enhanced luminous edge highlight (1.6x) with airy dark-mode balance (no black slab).
     renderer = replace_once(
         renderer,
         '    float innerAmountPt = fminf(0.65f * shortSidePt, 60.0f);\n'
@@ -987,8 +995,11 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
         '    outParams->glassHighlight.x *= 1.6f;\n'
         '    outParams->glassHighlight.y *= 1.6f;\n'
         '    outParams->glassHighlight.z *= 1.6f;\n'
-        '    outParams->glassShadow.x = 0.115f;\n'
-        '    outParams->glassRim.w = -0.38f;\n'
+        '    outParams->glassShadow.x = isDark ? 0.055f : 0.105f;\n'
+        '    outParams->glassRim.w = isDark ? -0.18f : -0.35f;\n'
+        '    outParams->glassFaceFill = isDark\n'
+        '        ? simd_make_float4(0.24f, 0.26f, 0.30f, 0.14f)\n'
+        '        : simd_make_float4(0.0f, 0.0f, 0.0f, 0.0f);\n'
         '}',
     )
 
@@ -1057,27 +1068,27 @@ BOOL GFTheseusRenderToDestinationWithRects(id<MTLDevice> device,
     if (mapping.fullWidthPx != vpW || mapping.fullHeightPx != vpH) {
         uniforms.glass.lens26Blue1 = simd_make_float4(mapping.clipOffsetX, mapping.clipOffsetY, vpW, vpH);
     }
-    float blurStepScale = 0.82f;
+    float blurStepScale = 0.72f;
     if (styleMode == 1U) {
-        // Notifications & action pills: extra gentle tight-bevel refraction + adaptive readable frosted glaze.
+        // Notifications & action pills: extra gentle tight-bevel refraction + airy readable frosted glaze.
         uniforms.glass.mergeParams.w *= 0.65f;
         uniforms.glass.chainInner.x *= 0.58f;
         uniforms.glass.chainInner.y *= 0.72f;
         uniforms.glass.glassOuter.x *= 0.58f;
         uniforms.glass.chromaticSpread = 0.8f;
         uniforms.glass.glassFaceFill = isDark
-            ? simd_make_float4(0.08f, 0.09f, 0.11f, 0.34f)
-            : simd_make_float4(0.96f, 0.97f, 0.99f, 0.38f);
-        blurStepScale = 1.05f;
+            ? simd_make_float4(0.22f, 0.24f, 0.28f, 0.20f)
+            : simd_make_float4(0.96f, 0.97f, 0.99f, 0.34f);
+        blurStepScale = 0.85f;
     } else if (styleMode == 2U) {
-        // Lock Screen Quick Action orbs (Flashlight / Camera): crisp orb bevel + translucent contrast smoke for white glyphs.
+        // Lock Screen Quick Action orbs (Flashlight / Camera): crisp orb bevel + airy translucent smoke for white glyphs.
         uniforms.glass.mergeParams.w *= 0.80f;
         uniforms.glass.chainInner.x *= 0.72f;
         uniforms.glass.glassOuter.x *= 0.72f;
         uniforms.glass.glassFaceFill = isDark
-            ? simd_make_float4(0.08f, 0.09f, 0.11f, 0.26f)
-            : simd_make_float4(0.14f, 0.16f, 0.20f, 0.22f);
-        blurStepScale = 0.90f;
+            ? simd_make_float4(0.22f, 0.24f, 0.28f, 0.22f)
+            : simd_make_float4(0.18f, 0.20f, 0.24f, 0.18f);
+        blurStepScale = 0.78f;
     }
 
     PipelineSet pipes{};
@@ -1152,7 +1163,7 @@ BOOL GFTheseusRenderToDestinationWithRects(id<MTLDevice> device,
     const float srcHalfY = 0.5f * invOrigSrcH;
 
     BOOL blurReady = NO;
-    if (pipes.blurH && pipes.blurV && blurA && blurB) {
+    if (pipes.down && pipes.blurH && pipes.blurV && blurA && blurB) {
         NSUInteger qw = (NSUInteger)lroundf(vpW * 0.25f);
         NSUInteger qh = (NSUInteger)lroundf(vpH * 0.25f);
         if (qw < 16) qw = 16; else if (qw > kQTexW) qw = kQTexW;
@@ -1166,50 +1177,68 @@ BOOL GFTheseusRenderToDestinationWithRects(id<MTLDevice> device,
         const float blurMinV = 0.5f * invQTexH;
         const float blurMaxU = ((float)qw - 0.5f) * invQTexW;
         const float blurMaxV = ((float)qh - 0.5f) * invQTexH;
+        const float targetPxPerStep = 4.0f * blurStepScale * (pixelsPerPoint / 3.0f);
+        const float stepTexX = fminf(targetPxPerStep * (float)qw / fmaxf(vpW, 1.0f), 0.95f);
+        const float stepTexY = fminf(targetPxPerStep * (float)qh / fmaxf(vpH, 1.0f), 0.95f);
 
         MTLRenderPassDescriptor *bPass = ThreadLocalFolderBlurPassDesc(threadState);
         MTLRenderPassColorAttachmentDescriptor *bAtt = bPass.colorAttachments[0];
         @try {
-            QuarterBlurParams pH{};
-            pH.srcRect = simd_make_float4(srcU0, srcV0, srcU1 - srcU0, srcV1 - srcV0);
-            pH.uvLimits = simd_make_float4(srcU0 + srcHalfX, srcV0 + srcHalfY,
-                                           fmaxf(srcU1 - srcHalfX, srcU0 + srcHalfX),
-                                           fmaxf(srcV1 - srcHalfY, srcV0 + srcHalfY));
-            pH.stepInfo = simd_make_float4(blurStepScale * (srcU1 - srcU0) / (float)qw,
-                                           0.0f,
-                                           0.25f * (srcV1 - srcV0) / (float)qh,
-                                           0.0f);
+            MTLViewport qvp = { 0.0, 0.0, (double)qw, (double)qh, 0.0, 1.0 };
+            QuarterBlurParams pDown{};
+            pDown.srcRect = simd_make_float4(srcU0, srcV0, srcU1 - srcU0, srcV1 - srcV0);
+            pDown.uvLimits = simd_make_float4(srcU0 + srcHalfX, srcV0 + srcHalfY,
+                                              fmaxf(srcU1 - srcHalfX, srcU0 + srcHalfX),
+                                              fmaxf(srcV1 - srcHalfY, srcV0 + srcHalfY));
+            pDown.stepInfo = simd_make_float4(0.0f, 0.0f,
+                                              0.25f * (srcU1 - srcU0) / (float)qw,
+                                              0.25f * (srcV1 - srcV0) / (float)qh);
             bAtt.texture = blurA;
             bAtt.loadAction = MTLLoadActionDontCare;
             bAtt.storeAction = MTLStoreActionStore;
-            id<MTLRenderCommandEncoder> encH = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
-            if (encH) {
-                MTLViewport qvp = { 0.0, 0.0, (double)qw, (double)qh, 0.0, 1.0 };
-                [encH setViewport:qvp];
-                [encH setRenderPipelineState:pipes.blurH];
-                [encH setVertexBuffer:quadBuffer offset:0 atIndex:0];
-                [encH setFragmentTexture:sourceTexture atIndex:0];
-                [encH setFragmentBytes:&pH length:sizeof(pH) atIndex:0];
-                [encH drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-                [encH endEncoding];
+            id<MTLRenderCommandEncoder> encD = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
+            if (encD) {
+                [encD setViewport:qvp];
+                [encD setRenderPipelineState:pipes.down];
+                [encD setVertexBuffer:quadBuffer offset:0 atIndex:0];
+                [encD setFragmentTexture:sourceTexture atIndex:0];
+                [encD setFragmentBytes:&pDown length:sizeof(pDown) atIndex:0];
+                [encD drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                [encD endEncoding];
 
-                QuarterBlurParams pV{};
-                pV.srcRect = simd_make_float4(0.0f, 0.0f, blurScaleU, blurScaleV);
-                pV.uvLimits = simd_make_float4(blurMinU, blurMinV, blurMaxU, blurMaxV);
-                pV.stepInfo = simd_make_float4(0.0f, blurStepScale * invQTexH, 0.0f, 0.0f);
+                QuarterBlurParams pH{};
+                pH.srcRect = simd_make_float4(0.0f, 0.0f, blurScaleU, blurScaleV);
+                pH.uvLimits = simd_make_float4(blurMinU, blurMinV, blurMaxU, blurMaxV);
+                pH.stepInfo = simd_make_float4(stepTexX * invQTexW, 0.0f, 0.0f, 0.0f);
                 bAtt.texture = blurB;
-                id<MTLRenderCommandEncoder> encV = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
-                if (encV) {
-                    [encV setViewport:qvp];
-                    [encV setRenderPipelineState:pipes.blurV];
-                    [encV setVertexBuffer:quadBuffer offset:0 atIndex:0];
-                    [encV setFragmentTexture:blurA atIndex:0];
-                    [encV setFragmentBytes:&pV length:sizeof(pV) atIndex:0];
-                    [encV drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-                    [encV endEncoding];
-                    uniforms.glass.lens26Green0 = simd_make_float4(blurScaleU, blurScaleV, blurMinU, blurMinV);
-                    uniforms.glass.lens26Blue0 = simd_make_float4(srcHalfX, srcHalfY, blurMaxU, blurMaxV);
-                    blurReady = YES;
+                id<MTLRenderCommandEncoder> encH = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
+                if (encH) {
+                    [encH setViewport:qvp];
+                    [encH setRenderPipelineState:pipes.blurH];
+                    [encH setVertexBuffer:quadBuffer offset:0 atIndex:0];
+                    [encH setFragmentTexture:blurA atIndex:0];
+                    [encH setFragmentBytes:&pH length:sizeof(pH) atIndex:0];
+                    [encH drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                    [encH endEncoding];
+
+                    QuarterBlurParams pV{};
+                    pV.srcRect = simd_make_float4(0.0f, 0.0f, blurScaleU, blurScaleV);
+                    pV.uvLimits = simd_make_float4(blurMinU, blurMinV, blurMaxU, blurMaxV);
+                    pV.stepInfo = simd_make_float4(0.0f, stepTexY * invQTexH, 0.0f, 0.0f);
+                    bAtt.texture = blurA;
+                    id<MTLRenderCommandEncoder> encV = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
+                    if (encV) {
+                        [encV setViewport:qvp];
+                        [encV setRenderPipelineState:pipes.blurV];
+                        [encV setVertexBuffer:quadBuffer offset:0 atIndex:0];
+                        [encV setFragmentTexture:blurB atIndex:0];
+                        [encV setFragmentBytes:&pV length:sizeof(pV) atIndex:0];
+                        [encV drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                        [encV endEncoding];
+                        uniforms.glass.lens26Green0 = simd_make_float4(blurScaleU, blurScaleV, blurMinU, blurMinV);
+                        uniforms.glass.lens26Blue0 = simd_make_float4(srcHalfX, srcHalfY, blurMaxU, blurMaxV);
+                        blurReady = YES;
+                    }
                 }
             }
         } @finally {
@@ -1239,7 +1268,7 @@ BOOL GFTheseusRenderToDestinationWithRects(id<MTLDevice> device,
 
         [enc setRenderPipelineState:pipes.composite];
         [enc setVertexBuffer:quadBuffer offset:0 atIndex:0];
-        id<MTLTexture> sampledBlur = blurReady ? blurB : sourceTexture;
+        id<MTLTexture> sampledBlur = blurReady ? blurA : sourceTexture;
         id<MTLTexture> textures[5] = { sampledBlur, sourceTexture, clearTex, sampledBlur, clearTex };
         [enc setFragmentTextures:textures withRange:NSMakeRange(0, 5)];
         [enc setFragmentBytes:&uniforms.glass length:sizeof(uniforms.glass) atIndex:0];
@@ -1296,13 +1325,17 @@ def _optimize_dock_renderer(ng_renderer):
         '    outParams->mergeParams.w *= 0.55f;\n'
         '    outParams->chainInner.x *= 0.55f;\n'
         '    outParams->glassOuter.x *= 0.55f;\n'
-        '    outParams->glassShadow.x = 0.115f;\n'
-        '    outParams->glassRim.w = -0.38f;',
+        '    outParams->glassShadow.x = isDark ? 0.055f : 0.105f;\n'
+        '    outParams->glassRim.w = isDark ? -0.18f : -0.35f;\n'
+        '    outParams->glassFaceFill = isDark\n'
+        '        ? simd_make_float4(0.24f, 0.26f, 0.30f, 0.14f)\n'
+        '        : simd_make_float4(0.0f, 0.0f, 0.0f, 0.0f);',
     )
     ng_renderer = replace_once(
         ng_renderer,
         'struct PipelineSet {\n    id<MTLRenderPipelineState> composite;\n};',
         'struct PipelineSet {\n'
+        '    id<MTLRenderPipelineState> down;\n'
         '    id<MTLRenderPipelineState> blurH;\n'
         '    id<MTLRenderPipelineState> blurV;\n'
         '    id<MTLRenderPipelineState> composite;\n'
@@ -1313,8 +1346,8 @@ def _optimize_dock_renderer(ng_renderer):
         '    simd_float4 stepInfo;\n'
         '};\n'
         'static constexpr uint32_t kNGBlurRingSize = 4;\n'
-        'static constexpr NSUInteger kNGQTexW = 256;\n'
-        'static constexpr NSUInteger kNGQTexH = 96;\n'
+        'static constexpr NSUInteger kNGQTexW = 320;\n'
+        'static constexpr NSUInteger kNGQTexH = 128;\n'
         'static constexpr MTLPixelFormat kNGQBlurFormat = MTLPixelFormatRGBA16Float;\n'
         'static id<MTLTexture> gNGBlurRingA[kNGBlurRingSize] = {};\n'
         'static id<MTLTexture> gNGBlurRingB[kNGBlurRingSize] = {};\n'
@@ -1404,26 +1437,32 @@ def _optimize_dock_renderer(ng_renderer):
         '        }\n'
         '        id<MTLFunction> vtx = [library newFunctionWithName:@"vertexPassthrough"];\n'
         '        if (!vtx) return false;',
-        '        NSNumber *key = @((uint64_t)fmt | (3ULL << 32));\n'
+        '        NSNumber *key = @((uint64_t)fmt | (4ULL << 32));\n'
         '        NSArray *cached = gPipelinesByFormat[key];\n'
-        '        if (cached.count == 3) {\n'
-        '            outPipes->blurH = cached[0];\n'
-        '            outPipes->blurV = cached[1];\n'
-        '            outPipes->composite = cached[2];\n'
+        '        if (cached.count == 4) {\n'
+        '            outPipes->down = cached[0];\n'
+        '            outPipes->blurH = cached[1];\n'
+        '            outPipes->blurV = cached[2];\n'
+        '            outPipes->composite = cached[3];\n'
         '            return true;\n'
         '        }\n'
         '        id<MTLFunction> vtx = [library newFunctionWithName:@"vertexPassthrough"];\n'
         '        if (!vtx) return false;\n'
+        '        id<MTLRenderPipelineState> psDown = nil;\n'
         '        id<MTLRenderPipelineState> psBlurH = nil;\n'
         '        id<MTLRenderPipelineState> psBlurV = nil;\n'
-        '        id<MTLFunction> fBlurH = [library newFunctionWithName:@"glassQuarterDownH"];\n'
+        '        id<MTLFunction> fDown = [library newFunctionWithName:@"glassQuarterDown4x4"];\n'
+        '        id<MTLFunction> fBlurH = [library newFunctionWithName:@"glassQuarterBlurH"];\n'
         '        id<MTLFunction> fBlurV = [library newFunctionWithName:@"glassQuarterBlurV"];\n'
-        '        if (fBlurH && fBlurV) {\n'
+        '        if (fDown && fBlurH && fBlurV) {\n'
         '            MTLRenderPipelineDescriptor *bd = [MTLRenderPipelineDescriptor new];\n'
         '            bd.vertexFunction = vtx;\n'
         '            bd.colorAttachments[0].pixelFormat = kNGQBlurFormat;\n'
         '            bd.colorAttachments[0].blendingEnabled = NO;\n'
         '            NSError *bErr = nil;\n'
+        '            bd.fragmentFunction = fDown;\n'
+        '            psDown = [device newRenderPipelineStateWithDescriptor:bd error:&bErr];\n'
+        '            bErr = nil;\n'
         '            bd.fragmentFunction = fBlurH;\n'
         '            psBlurH = [device newRenderPipelineStateWithDescriptor:bd error:&bErr];\n'
         '            bErr = nil;\n'
@@ -1436,7 +1475,8 @@ def _optimize_dock_renderer(ng_renderer):
         '        gPipelinesByFormat[key] = @[psBlend];\n'
         '        outPipes->composite = psBlend;\n'
         '        return true;',
-        '        if (psBlurH && psBlurV) gPipelinesByFormat[key] = @[psBlurH, psBlurV, psBlend];\n'
+        '        if (psDown && psBlurH && psBlurV) gPipelinesByFormat[key] = @[psDown, psBlurH, psBlurV, psBlend];\n'
+        '        outPipes->down = psDown;\n'
         '        outPipes->blurH = psBlurH;\n'
         '        outPipes->blurV = psBlurV;\n'
         '        outPipes->composite = psBlend;\n'
@@ -1517,7 +1557,7 @@ def _optimize_dock_renderer(ng_renderer):
     }
 
     BOOL blurReady = NO;
-    if (pipes.blurH && pipes.blurV && blurA && blurB) {
+    if (pipes.down && pipes.blurH && pipes.blurV && blurA && blurB) {
         NSUInteger qw = (NSUInteger)lroundf(vpW * 0.25f);
         NSUInteger qh = (NSUInteger)lroundf(vpH * 0.25f);
         if (qw < 16) qw = 16; else if (qw > kNGQTexW) qw = kNGQTexW;
@@ -1533,48 +1573,69 @@ def _optimize_dock_renderer(ng_renderer):
         const float blurMaxV = ((float)qh - 0.5f) * invQTexH;
         const float srcHalfX = 0.5f / (float)srcW;
         const float srcHalfY = 0.5f / (float)srcH;
-        const float blurStepScale = 0.82f;
+        const float blurStepScale = 0.72f;
+        const float targetPxPerStep = 4.0f * blurStepScale * (pixelsPerPoint / 3.0f);
+        const float stepTexX = fminf(targetPxPerStep * (float)qw / fmaxf(vpW, 1.0f), 0.95f);
+        const float stepTexY = fminf(targetPxPerStep * (float)qh / fmaxf(vpH, 1.0f), 0.95f);
 
         MTLRenderPassDescriptor *bPass = ThreadLocalDockBlurPassDesc(thread);
         MTLRenderPassColorAttachmentDescriptor *bAtt = bPass.colorAttachments[0];
         @try {
-            NGQuarterBlurParams pH{};
-            pH.srcRect = simd_make_float4(0.0f, 0.0f, 1.0f, 1.0f);
-            pH.uvLimits = simd_make_float4(srcHalfX, srcHalfY,
-                                           fmaxf(1.0f - srcHalfX, srcHalfX),
-                                           fmaxf(1.0f - srcHalfY, srcHalfY));
-            pH.stepInfo = simd_make_float4(blurStepScale / (float)qw, 0.0f, 0.25f / (float)qh, 0.0f);
+            MTLViewport qvp = { 0.0, 0.0, (double)qw, (double)qh, 0.0, 1.0 };
+            NGQuarterBlurParams pDown{};
+            pDown.srcRect = simd_make_float4(0.0f, 0.0f, 1.0f, 1.0f);
+            pDown.uvLimits = simd_make_float4(srcHalfX, srcHalfY,
+                                              fmaxf(1.0f - srcHalfX, srcHalfX),
+                                              fmaxf(1.0f - srcHalfY, srcHalfY));
+            pDown.stepInfo = simd_make_float4(0.0f, 0.0f,
+                                              0.25f / (float)qw,
+                                              0.25f / (float)qh);
             bAtt.texture = blurA;
             bAtt.loadAction = MTLLoadActionDontCare;
             bAtt.storeAction = MTLStoreActionStore;
-            id<MTLRenderCommandEncoder> encH = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
-            if (encH) {
-                MTLViewport qvp = { 0.0, 0.0, (double)qw, (double)qh, 0.0, 1.0 };
-                [encH setViewport:qvp];
-                [encH setRenderPipelineState:pipes.blurH];
-                [encH setVertexBuffer:quadBuffer offset:0 atIndex:0];
-                [encH setFragmentTexture:sourceTexture atIndex:0];
-                [encH setFragmentBytes:&pH length:sizeof(pH) atIndex:0];
-                [encH drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-                [encH endEncoding];
+            id<MTLRenderCommandEncoder> encD = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
+            if (encD) {
+                [encD setViewport:qvp];
+                [encD setRenderPipelineState:pipes.down];
+                [encD setVertexBuffer:quadBuffer offset:0 atIndex:0];
+                [encD setFragmentTexture:sourceTexture atIndex:0];
+                [encD setFragmentBytes:&pDown length:sizeof(pDown) atIndex:0];
+                [encD drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                [encD endEncoding];
 
-                NGQuarterBlurParams pV{};
-                pV.srcRect = simd_make_float4(0.0f, 0.0f, blurScaleU, blurScaleV);
-                pV.uvLimits = simd_make_float4(blurMinU, blurMinV, blurMaxU, blurMaxV);
-                pV.stepInfo = simd_make_float4(0.0f, blurStepScale * invQTexH, 0.0f, 0.0f);
+                NGQuarterBlurParams pH{};
+                pH.srcRect = simd_make_float4(0.0f, 0.0f, blurScaleU, blurScaleV);
+                pH.uvLimits = simd_make_float4(blurMinU, blurMinV, blurMaxU, blurMaxV);
+                pH.stepInfo = simd_make_float4(stepTexX * invQTexW, 0.0f, 0.0f, 0.0f);
                 bAtt.texture = blurB;
-                id<MTLRenderCommandEncoder> encV = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
-                if (encV) {
-                    [encV setViewport:qvp];
-                    [encV setRenderPipelineState:pipes.blurV];
-                    [encV setVertexBuffer:quadBuffer offset:0 atIndex:0];
-                    [encV setFragmentTexture:blurA atIndex:0];
-                    [encV setFragmentBytes:&pV length:sizeof(pV) atIndex:0];
-                    [encV drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-                    [encV endEncoding];
-                    uniforms.glass.lens26Green0 = simd_make_float4(blurScaleU, blurScaleV, blurMinU, blurMinV);
-                    uniforms.glass.lens26Blue0 = simd_make_float4(0.0f, 0.0f, blurMaxU, blurMaxV);
-                    blurReady = YES;
+                id<MTLRenderCommandEncoder> encH = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
+                if (encH) {
+                    [encH setViewport:qvp];
+                    [encH setRenderPipelineState:pipes.blurH];
+                    [encH setVertexBuffer:quadBuffer offset:0 atIndex:0];
+                    [encH setFragmentTexture:blurA atIndex:0];
+                    [encH setFragmentBytes:&pH length:sizeof(pH) atIndex:0];
+                    [encH drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                    [encH endEncoding];
+
+                    NGQuarterBlurParams pV{};
+                    pV.srcRect = simd_make_float4(0.0f, 0.0f, blurScaleU, blurScaleV);
+                    pV.uvLimits = simd_make_float4(blurMinU, blurMinV, blurMaxU, blurMaxV);
+                    pV.stepInfo = simd_make_float4(0.0f, stepTexY * invQTexH, 0.0f, 0.0f);
+                    bAtt.texture = blurA;
+                    id<MTLRenderCommandEncoder> encV = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
+                    if (encV) {
+                        [encV setViewport:qvp];
+                        [encV setRenderPipelineState:pipes.blurV];
+                        [encV setVertexBuffer:quadBuffer offset:0 atIndex:0];
+                        [encV setFragmentTexture:blurB atIndex:0];
+                        [encV setFragmentBytes:&pV length:sizeof(pV) atIndex:0];
+                        [encV drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                        [encV endEncoding];
+                        uniforms.glass.lens26Green0 = simd_make_float4(blurScaleU, blurScaleV, blurMinU, blurMinV);
+                        uniforms.glass.lens26Blue0 = simd_make_float4(0.0f, 0.0f, blurMaxU, blurMaxV);
+                        blurReady = YES;
+                    }
                 }
             }
         } @finally {
@@ -1601,7 +1662,7 @@ def _optimize_dock_renderer(ng_renderer):
 
     [enc setRenderPipelineState:pipes.composite];
     [enc setVertexBuffer:quadBuffer offset:0 atIndex:0];
-    id<MTLTexture> sampledBlur = blurReady ? blurB : sourceTexture;
+    id<MTLTexture> sampledBlur = blurReady ? blurA : sourceTexture;
     id<MTLTexture> textures[5] = { sampledBlur, sourceTexture, clearTex, sampledBlur, clearTex };
     [enc setFragmentTextures:textures withRange:NSMakeRange(0, 5)];
     [enc setFragmentBytes:&uniforms.glass length:sizeof(uniforms.glass) atIndex:0];
@@ -1634,7 +1695,7 @@ def _add_notification_glass_to_folder(folder):
         'static void I27LDFolderQueueRefresh(BOOL reload);',
         'static void I27LDFolderQueueRefresh(BOOL reload);\n'
         '@class I27LDNotifStackState;\n'
-        'static char I27LDQuickHiddenKey, I27LDNotifStackStateKey, I27LDNotifBuriedKey;\n'
+        'static char I27LDQuickHiddenKey, I27LDNotifStackStateKey, I27LDNotifBuriedKey, I27LDBuriedDeckKey, I27LDBuriedHiddenKey;\n'
         'static BOOL I27LDNotifPrefsLoaded = NO;\n'
         'static BOOL I27LDNotifEnabledCache = NO;\n'
         'static BOOL I27LDNotifInStackRefresh = NO;\n'
@@ -1654,6 +1715,8 @@ def _add_notification_glass_to_folder(folder):
         'static BOOL I27LDNotifIsBuried(UIView *view);\n'
         'static UIView *I27LDNotifMaterial(UIView *view);\n'
         'static void I27LDNotifSyncQuickOverlays(UIView *material, CALayer *backdropLayer, BOOL hide);\n'
+        'static void I27LDNotifClearBuriedDeck(UIView *view);\n'
+        'static void I27LDNotifSyncBuriedDeck(UIView *view, BOOL buried);\n'
         'static BOOL I27LDNotifViewVisibleInList(UIView *view, UIView *list);\n'
         'static BOOL I27LDNotifCellDrawsAbove(UIView *front, UIView *rear, UIView *list);\n'
         'static void I27LDNotifRefreshStack(UIView *list, I27LDNotifStackState *state);\n'
@@ -1741,9 +1804,8 @@ def _add_notification_glass_to_folder(folder):
         '    const BOOL isQuick = isNotif && I27LDIsQuickActionView(view);\n'
         '    GFFolderBinding *binding=objc_getAssociatedObject(view,&GFBindingKey);\n'
         '    const BOOL quickSelected = isQuick && [view isKindOfClass:UIControl.class] && [(UIControl *)view isSelected];\n'
-        '    if (isNotif && !isQuick && view.window) I27LDNotifTrackStackPlatter(view);\n'
-        '    const BOOL buriedNotif = isNotif && !isQuick && I27LDNotifIsBuried(view);\n'
-        '    if (!(isNotif ? I27LDNotifEnabled() : GFEnabled()) || quickSelected || buriedNotif) {\n'
+        '    if (!(isNotif ? I27LDNotifEnabled() : GFEnabled()) || quickSelected) {\n'
+        '        if (isNotif && !isQuick) I27LDNotifClearBuriedDeck(view);\n'
         '        GFCancelRetry(lifecycle);\n'
         '        GFRestoreNativeShadow(lifecycle);\n'
         '        GFRestore(binding);\n'
@@ -1752,7 +1814,20 @@ def _add_notification_glass_to_folder(folder):
         '        ++lifecycle.previousGeneration;\n'
         '        if (!isNotif) GFRestoreSmallFolderBackdrop(view, lifecycle);\n'
         '        return;\n'
-        '    }',
+        '    }\n'
+        '    if (isNotif && !isQuick && view.window) I27LDNotifTrackStackPlatter(view);\n'
+        '    const BOOL buriedNotif = isNotif && !isQuick && I27LDNotifIsBuried(view);\n'
+        '    if (buriedNotif) {\n'
+        '        GFCancelRetry(lifecycle);\n'
+        '        GFRestoreNativeShadow(lifecycle);\n'
+        '        GFRestore(binding);\n'
+        '        GFRestore(lifecycle.previousBinding);\n'
+        '        lifecycle.previousBinding=nil;\n'
+        '        ++lifecycle.previousGeneration;\n'
+        '        I27LDNotifSyncBuriedDeck(view, YES);\n'
+        '        return;\n'
+        '    }\n'
+        '    if (isNotif && !isQuick) I27LDNotifClearBuriedDeck(view);',
     )
 
     folder = replace_once(
@@ -1763,6 +1838,7 @@ def _add_notification_glass_to_folder(folder):
         '    }',
         '    if (!view.window) {\n'
         '        if (isNotif) {\n'
+        '            if (!isQuick) I27LDNotifClearBuriedDeck(view);\n'
         '            GFCancelRetry(lifecycle);\n'
         '            GFRestore(binding);\n'
         '            GFRestore(lifecycle.previousBinding);\n'
@@ -2103,6 +2179,78 @@ def _add_notification_glass_to_folder(folder):
         '    }\n'
         '    return nil;\n'
         '}\n'
+        'static void I27LDNotifClearBuriedDeck(UIView *view) {\n'
+        '    if (!view) return;\n'
+        '    CALayer *deck = objc_getAssociatedObject(view, &I27LDBuriedDeckKey);\n'
+        '    if (deck) {\n'
+        '        [deck removeFromSuperlayer];\n'
+        '        objc_setAssociatedObject(view, &I27LDBuriedDeckKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '    }\n'
+        '    UIView *mat = I27LDNotifMaterial(view);\n'
+        '    if (mat && objc_getAssociatedObject(mat, &I27LDBuriedHiddenKey)) {\n'
+        '        mat.hidden = NO;\n'
+        '        objc_setAssociatedObject(mat, &I27LDBuriedHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '    }\n'
+        '    for (UIView *sub in view.subviews) {\n'
+        '        if (objc_getAssociatedObject(sub, &I27LDBuriedHiddenKey)) {\n'
+        '            sub.hidden = NO;\n'
+        '            objc_setAssociatedObject(sub, &I27LDBuriedHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '        }\n'
+        '    }\n'
+        '}\n'
+        'static void I27LDNotifSyncBuriedDeck(UIView *view, BOOL buried) {\n'
+        '    if (!buried || !view || !view.window || !I27LDNotifEnabled()) {\n'
+        '        I27LDNotifClearBuriedDeck(view);\n'
+        '        return;\n'
+        '    }\n'
+        '    UIView *mat = I27LDNotifMaterial(view);\n'
+        '    if (!mat || !mat.superview) {\n'
+        '        I27LDNotifClearBuriedDeck(view);\n'
+        '        return;\n'
+        '    }\n'
+        '    if (!mat.hidden) mat.hidden = YES;\n'
+        '    objc_setAssociatedObject(mat, &I27LDBuriedHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '    CALayer *deck = objc_getAssociatedObject(view, &I27LDBuriedDeckKey);\n'
+        '    if (!deck) {\n'
+        '        deck = [CALayer layer];\n'
+        '        deck.actions = @{@"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null,\n'
+        '                         @"cornerRadius": NSNull.null, @"backgroundColor": NSNull.null,\n'
+        '                         @"borderColor": NSNull.null, @"opacity": NSNull.null};\n'
+        '        CAGradientLayer *mask = [CAGradientLayer layer];\n'
+        '        mask.actions = @{@"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null};\n'
+        '        mask.startPoint = CGPointMake(0.5, 0.0);\n'
+        '        mask.endPoint = CGPointMake(0.5, 1.0);\n'
+        '        mask.colors = @[(id)UIColor.clearColor.CGColor, (id)UIColor.clearColor.CGColor,\n'
+        '                        (id)UIColor.whiteColor.CGColor, (id)UIColor.whiteColor.CGColor];\n'
+        '        mask.locations = @[@0.0, @0.60, @0.80, @1.0];\n'
+        '        deck.mask = mask;\n'
+        '        objc_setAssociatedObject(view, &I27LDBuriedDeckKey, deck, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '    }\n'
+        '    CALayer *parentLayer = mat.superview.layer;\n'
+        '    if (deck.superlayer != parentLayer) {\n'
+        '        [deck removeFromSuperlayer];\n'
+        '        [parentLayer insertSublayer:deck below:mat.layer];\n'
+        '    }\n'
+        '    CGRect frame = mat.layer.frame;\n'
+        '    CGFloat r = view.layer.cornerRadius;\n'
+        '    if (r <= 0.5) r = mat.layer.cornerRadius;\n'
+        '    if (r <= 0.5) r = MIN(23.5, MIN(frame.size.width, frame.size.height) * 0.28);\n'
+        '    BOOL isDark = view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;\n'
+        '    [CATransaction begin];\n'
+        '    [CATransaction setDisableActions:YES];\n'
+        '    deck.frame = frame;\n'
+        '    deck.cornerRadius = r;\n'
+        '    deck.cornerCurve = kCACornerCurveContinuous;\n'
+        '    deck.backgroundColor = (isDark\n'
+        '        ? [UIColor colorWithRed:0.22 green:0.24 blue:0.28 alpha:0.32]\n'
+        '        : [UIColor colorWithRed:0.96 green:0.97 blue:0.99 alpha:0.44]).CGColor;\n'
+        '    deck.borderWidth = 0.75;\n'
+        '    deck.borderColor = (isDark\n'
+        '        ? [UIColor colorWithWhite:1.0 alpha:0.28]\n'
+        '        : [UIColor colorWithWhite:1.0 alpha:0.58]).CGColor;\n'
+        '    if (deck.mask) deck.mask.frame = deck.bounds;\n'
+        '    [CATransaction commit];\n'
+        '}\n'
         'static BOOL I27LDNotifViewVisibleInList(UIView *view, UIView *list) {\n'
         '    if (!list.window || view.window != list.window) return NO;\n'
         '    for (UIView *node = view; node != nil; node = node.superview) {\n'
@@ -2137,6 +2285,7 @@ def _add_notification_glass_to_folder(folder):
         '            if (I27LDNotifIsBuried(p)) {\n'
         '                objc_setAssociatedObject(p, &I27LDNotifBuriedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
         '            }\n'
+        '            I27LDNotifClearBuriedDeck(p);\n'
         '        }\n'
         '        return;\n'
         '    }\n'
@@ -2151,6 +2300,7 @@ def _add_notification_glass_to_folder(folder):
         '            if (I27LDNotifIsBuried(p)) {\n'
         '                objc_setAssociatedObject(p, &I27LDNotifBuriedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
         '            }\n'
+        '            I27LDNotifClearBuriedDeck(p);\n'
         '            continue;\n'
         '        }\n'
         '        CGRect r = [p convertRect:p.bounds toView:list];\n'
@@ -2181,6 +2331,8 @@ def _add_notification_glass_to_folder(folder):
         '            if (I27LDNotifIsBuried(platter) != buried) {\n'
         '                objc_setAssociatedObject(platter, &I27LDNotifBuriedKey, buried ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
         '                GFRefresh(platter);\n'
+        '            } else if (buried) {\n'
+        '                I27LDNotifSyncBuriedDeck(platter, YES);\n'
         '            }\n'
         '        }\n'
         '    } @finally {\n'
@@ -2416,6 +2568,19 @@ def sources(upstream, profile=False, runtime=None):
     header = (backend / 'GFTheseusClearRenderer.h').read_text()
     header = replace_once(header, '''                                           int32_t dstWorldX = 0, int32_t dstWorldY = 0);''', '''                                           int32_t dstWorldX = 0, int32_t dstWorldY = 0,
                                            const GFTheseusSurfaceMapping * _Nullable resolved = nullptr);''')
+    # Fix App Library collapse rim flash: uniformly zoomed pods inside the screen (0.72x..0.99x)
+    # are NOT screen-edge clipped — only trigger podClip on asymmetric edge crops, top/left screen edges,
+    # or deep corner clips (<0.72x). Keeps all 4 glass rims smoothly visible during folder close zoom.
+    header = replace_once(
+        header,
+        '            const bool pod = gw >= 140.0f && gw <= 220.0f && fabsf(gw - gh) <= 4.0f;\n'
+        '            const bool podClip = pod && sx <= 1.01f * geomScale && sy <= 1.01f * geomScale;',
+        '            const bool pod = gw >= 140.0f && gw <= 220.0f && fabsf(gw - gh) <= 4.0f;\n'
+        '            const bool uniformPodZoom = fabsf(sx - sy) <= 0.03f * geomScale &&\n'
+        '                                        minAxisScale >= 0.72f * geomScale &&\n'
+        '                                        dstWorldX > 4 && dstWorldY > 4;\n'
+        '            const bool podClip = pod && !uniformPodZoom && sx <= 1.01f * geomScale && sy <= 1.01f * geomScale;',
+    )
     router = (backend / 'GFBackboardRender.mm').read_text()
     router = replace_once(router, '''    GFTheseusSurfaceStatus surfaceStatus = GFTheseusResolveSurfaceRects(
         srcW, srcH, &srcRect, dstW, dstH, &dstRect, &geometry, nullptr, boundsOffset >= 0, dstWorldX, dstWorldY);''', '''    GFTheseusSurfaceMapping resolved{};
@@ -2464,11 +2629,11 @@ def sources(upstream, profile=False, runtime=None):
         '        GFFolderBinding *existing=ownerOfLayer;')
     dock = replace_once(dock, '    CGFloat w = CGRectGetWidth(background.bounds);\n    CGFloat h = CGRectGetHeight(background.bounds);',
         '    const CGRect layoutBounds = background.bounds;\n    CGFloat w = CGRectGetWidth(layoutBounds);\n    CGFloat h = CGRectGetHeight(layoutBounds);')
-    # Enhance Dock external shadow slightly and match Folder / App Library 1:1.
+    # Balanced Dock external shadow (avoid overly black dark-mode halo).
     dock = replace_once(
         dock,
         '    return (float)((isDark ? 0.14 : 0.10) * 1.8 * 0.8 * clamped);',
-        '    return (float)((isDark ? 0.25 : 0.18) * clamped);',
+        '    return (float)((isDark ? 0.18 : 0.18) * clamped);',
     )
     ng_renderer = _optimize_dock_renderer(
         (upstream / 'Upstream/Dock/backboard/NGTheseusClearRenderer.mm').read_text())
