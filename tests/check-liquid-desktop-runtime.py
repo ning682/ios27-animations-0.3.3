@@ -28,10 +28,14 @@ assert 'I27LDIsNotifView' in release['I27LD_GFFolder.mm']
 assert 'I27LDNotifEnabled' in release['I27LD_GFFolder.mm']
 assert 'CSQuickActionsButton' in release['I27LD_GFFolder.mm']
 assert 'I27LDNotifRefreshStack' in release['I27LD_GFFolder.mm']
-assert 'I27LDNotifSyncBuriedDeck' in release['I27LD_GFFolder.mm']
+assert 'I27LDNotifSetBuriedContentHidden' in release['I27LD_GFFolder.mm']
+assert 'I27LDNotifPublishCut' in release['I27LD_GFFolder.mm']
+assert 'gI27LDOwnBgSwap' in release['I27LD_GFFolder.mm']
 assert 'uniformPodZoom' in release['GFTheseusClearRenderer.h']
+assert 'ReadNotifCutPt' in release['GFBackboardRender.mm']
 assert 'GFTheseusSetActiveSlot' in release['GFBackboardRender.mm']
 assert 'GFTheseusSetActiveSlot' in release['GFTheseusClearRenderer.mm']
+assert b'params.glassScale.z > 0.5f' in shaders['GF'], 'Folder/Notif shader must include rear-card cutY pass-through'
 assert b'fragment half4 glassQuarterDown4x4(' in shaders['NG'], 'Dock shader must include full-coverage 4x4 downsample kernel'
 assert b'fragment half4 glassQuarterBlurH(' in shaders['NG'], 'Dock shader must include isotropic 1/4-res Gaussian horizontal kernel'
 assert b'fragment half4 glassQuarterBlurV(' in shaders['NG'], 'Dock shader must include isotropic 1/4-res Gaussian vertical kernel'

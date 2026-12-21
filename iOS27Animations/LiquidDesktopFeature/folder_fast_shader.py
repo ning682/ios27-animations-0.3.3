@@ -325,6 +325,13 @@ FRAG_ENTRY_NEW = '''    constexpr sampler textureSampler(
             return half4(sourceTexture.sample(textureSampler, srcUV).rgb, 1.0h);
         }
 
+        // Stacked rear notification pass-through: pixels covered behind the front card
+        // pass unmodified bottom-most wallpaper straight through (zero double-blur / zero mud),
+        // while the exposed curved tail below renders full real blurred liquid glass.
+        if (params.glassScale.z > 0.5f && pixelPos.y < params.glassScale.z) {
+            return half4(sourceTexture.sample(textureSampler, srcUV).rgb, 1.0h);
+        }
+
         float px = max(params.glassScale.x, 0.5);
         float rimD = dist + params.chainWarp.z;
         float glowHeight = GLASS_GLOW_HEIGHT_PT * px;
