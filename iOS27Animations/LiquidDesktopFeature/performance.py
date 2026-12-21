@@ -1099,46 +1099,56 @@ BOOL GFTheseusRenderToDestinationWithRects(id<MTLDevice> device,
     }
     float blurStepScale = 0.72f;
     if (styleMode == 1U) {
-        // Notifications & action pills: differentiate front (normal) vs rear/stacked (subdued) material.
+        // iOS 27.2.1 Clear Liquid Glass for Notifications & action pills:
+        // crystal-clear low-glaze surface + airy light blur + crisp water-lens edge refraction & luminous rim.
         if (gActiveRenderSubdued) {
-            // Rear/stacked notification card: retain real 1/4-res Gaussian blur body so rear cards
-            // never turn into transparent wireframes, while subduing displacement, chromatic spread,
-            // rim glow, dark rim, and white glaze so stacked/collapsing cards never compound into
-            // a white flash or murky black mass.
-            uniforms.glass.mergeParams.w *= 0.25f;
-            uniforms.glass.chainInner.x *= 0.22f;
-            uniforms.glass.chainInner.y *= 0.45f;
-            uniforms.glass.glassOuter.x *= 0.22f;
+            // Rear/stacked notification card: clear light blur + clean subtle luminous rim,
+            // subdued refraction & zero chromatic spread so stacked cards look like two thin sheets of clear glass.
+            uniforms.glass.mergeParams.w *= 0.42f;
+            uniforms.glass.chainInner.x *= 0.38f;
+            uniforms.glass.chainInner.y *= 0.55f;
+            uniforms.glass.glassOuter.x *= 0.38f;
             uniforms.glass.chromaticSpread = 0.0f;
-            uniforms.glass.glassHighlight.x *= 0.35f;
-            uniforms.glass.glassHighlight.y *= 0.35f;
-            uniforms.glass.glassHighlight.z *= 0.35f;
-            uniforms.glass.glassShadow.x *= 0.45f;
-            uniforms.glass.glassRim.w *= 0.45f;
+            uniforms.glass.glassHighlight.x *= 0.62f;
+            uniforms.glass.glassHighlight.y *= 0.62f;
+            uniforms.glass.glassHighlight.z *= 0.62f;
+            uniforms.glass.glassShadow.x = 0.022f;
+            uniforms.glass.glassRim.w = -0.07f;
             uniforms.glass.glassFaceFill = isDark
-                ? simd_make_float4(0.16f, 0.18f, 0.22f, 0.12f)
-                : simd_make_float4(0.95f, 0.96f, 0.99f, 0.10f);
-            blurStepScale = 0.72f;
+                ? simd_make_float4(0.12f, 0.14f, 0.18f, 0.05f)
+                : simd_make_float4(0.98f, 0.98f, 1.00f, 0.03f);
+            blurStepScale = 0.32f;
         } else {
-            uniforms.glass.mergeParams.w *= 0.65f;
-            uniforms.glass.chainInner.x *= 0.58f;
-            uniforms.glass.chainInner.y *= 0.72f;
-            uniforms.glass.glassOuter.x *= 0.58f;
-            uniforms.glass.chromaticSpread = 0.8f;
+            uniforms.glass.mergeParams.w *= 1.00f;
+            uniforms.glass.chainInner.x *= 0.95f;
+            uniforms.glass.chainInner.y *= 0.95f;
+            uniforms.glass.glassOuter.x *= 0.95f;
+            uniforms.glass.chromaticSpread = 1.15f;
+            uniforms.glass.glassHighlight.x *= 1.18f;
+            uniforms.glass.glassHighlight.y *= 1.18f;
+            uniforms.glass.glassHighlight.z *= 1.18f;
+            uniforms.glass.glassShadow.x = 0.032f;
+            uniforms.glass.glassRim.w = -0.10f;
             uniforms.glass.glassFaceFill = isDark
-                ? simd_make_float4(0.22f, 0.24f, 0.28f, 0.20f)
-                : simd_make_float4(0.96f, 0.97f, 0.99f, 0.34f);
-            blurStepScale = 0.85f;
+                ? simd_make_float4(0.14f, 0.16f, 0.20f, 0.07f)
+                : simd_make_float4(0.98f, 0.98f, 1.00f, 0.05f);
+            blurStepScale = 0.36f;
         }
     } else if (styleMode == 2U) {
-        // Lock Screen Quick Action orbs (Flashlight / Camera): crisp orb bevel + airy translucent smoke for white glyphs.
-        uniforms.glass.mergeParams.w *= 0.80f;
-        uniforms.glass.chainInner.x *= 0.72f;
-        uniforms.glass.glassOuter.x *= 0.72f;
+        // Lock Screen Quick Action orbs (Flashlight / Camera): iOS 27.2.1 crystal-clear orb + crisp luminous white rim.
+        uniforms.glass.mergeParams.w *= 1.00f;
+        uniforms.glass.chainInner.x *= 0.95f;
+        uniforms.glass.glassOuter.x *= 0.95f;
+        uniforms.glass.chromaticSpread = 1.10f;
+        uniforms.glass.glassHighlight.x *= 1.22f;
+        uniforms.glass.glassHighlight.y *= 1.22f;
+        uniforms.glass.glassHighlight.z *= 1.22f;
+        uniforms.glass.glassShadow.x = 0.030f;
+        uniforms.glass.glassRim.w = -0.09f;
         uniforms.glass.glassFaceFill = isDark
-            ? simd_make_float4(0.22f, 0.24f, 0.28f, 0.22f)
-            : simd_make_float4(0.18f, 0.20f, 0.24f, 0.18f);
-        blurStepScale = 0.78f;
+            ? simd_make_float4(0.16f, 0.18f, 0.22f, 0.08f)
+            : simd_make_float4(0.96f, 0.97f, 1.00f, 0.06f);
+        blurStepScale = 0.34f;
     }
     uniforms.glass.glassScale.z = 0.0f;
 
