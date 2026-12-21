@@ -661,17 +661,6 @@ static uint64_t gGeometryGeneration[GF_FOLDER_MAX_SLOTS]{};''')
         if (token >= 0) notify_cancel(token);
         os_unfair_lock_unlock(&gNotifyLocks[i]);
     }''')
-    router = replace_once(router, '''    int64_t diffX = (int64_t)sx - (int64_t)dx;
-    int64_t diffY = (int64_t)sy - (int64_t)dy;
-    if (diffX < -512 || diffX > 512 || diffY < -512 || diffY > 512) return false;''', '''    int64_t diffX = (int64_t)sx - (int64_t)dx;
-    int64_t diffY = (int64_t)sy - (int64_t)dy;
-    const bool closeOrigin = (diffX >= -512 && diffX <= 512 && diffY >= -512 && diffY <= 512);
-    const bool dstInsideSrc = (s.w >= d.w && s.h >= d.h &&
-                               (int64_t)dx >= (int64_t)sx - 64 &&
-                               (int64_t)dy >= (int64_t)sy - 64 &&
-                               (int64_t)dx + (int64_t)d.w <= (int64_t)sx + (int64_t)s.w + 64 &&
-                               (int64_t)dy + (int64_t)d.h <= (int64_t)sy + (int64_t)s.h + 64);
-    if (!closeOrigin && !dstInsideSrc) return false;''')
     router = replace_once(router, '#import "GFTheseusClearRenderer.h"',
                           '#import "GFTheseusClearRenderer.h"\nextern "C" void GFTheseusSetActiveSlot(uint32_t slot);')
     router = replace_once(router, '    if (!GFTheseusRenderToDestinationWithRects(device, nil, command, source, destination,',
@@ -1064,31 +1053,38 @@ BOOL GFTheseusRenderToDestinationWithRects(id<MTLDevice> device,
                                   geometry->screenScale <= 4.0f)
         ? geometry->screenScale
         : mapping.pixelsPerPoint;
+    const uint32_t styleMode = (gActiveRenderSlot >= 480U) ? 2U
+                             : (gActiveRenderSlot >= 320U ? 1U : 0U);
     const float shortSidePt = fminf(mapping.fullWidthPx, mapping.fullHeightPx) / pixelsPerPoint;
     const float fallbackRadiusPt = fminf(shortSidePt * 0.225f, 38.0f);
     float radiusPt = fallbackRadiusPt;
     bool continuousCapsule = false;
     if (geometry && geometry->valid && geometry->cornerRadiusPt > 0.5f) {
-        radiusPt = geometry->cornerRadiusPt;
         continuousCapsule = geometry->continuousCapsule;
+        // Clamp folder cornerRadiusPt to physical <= 38pt so SpringBoard's close-start
+        // model-layer jump (~74pt intended for 0.19x transform) never rounds a 330pt folder into an orb.
+        float geomRad = (styleMode == 0U && !continuousCapsule)
+            ? fminf(geometry->cornerRadiusPt, 38.0f)
+            : geometry->cornerRadiusPt;
+        radiusPt = geomRad;
         float geomShortPt = fminf(geometry->widthPt, geometry->heightPt);
         if (geomShortPt >= 1.0f && fabsf(shortSidePt - geomShortPt) > 1.0f) {
             if (shortSidePt > geomShortPt) {
                 float zoomFactor = shortSidePt / geomShortPt;
-                radiusPt = fminf(geometry->cornerRadiusPt * zoomFactor, fminf(38.0f, shortSidePt * 0.5f));
-            } else if (!continuousCapsule && geomShortPt > 100.0f) {
-                // Smoothly converge closing folder corner radius (e.g. 38pt -> 14.4pt at 64pt).
+                radiusPt = fminf(geomRad * zoomFactor, fminf(38.0f, shortSidePt * 0.5f));
+            } else if (styleMode == 0U && !continuousCapsule && geomShortPt > 100.0f) {
+                // Smoothly converge closing folder corner radius (e.g. 30..38pt -> 14.4pt at 64pt).
                 float t = fminf(fmaxf((shortSidePt - 64.0f) / fmaxf(geomShortPt - 64.0f, 1.0f), 0.0f), 1.0f);
                 float smallRadiusPt = shortSidePt * 0.225f;
-                radiusPt = smallRadiusPt + (geometry->cornerRadiusPt - smallRadiusPt) * t;
+                radiusPt = smallRadiusPt + (geomRad - smallRadiusPt) * t;
             } else {
-                radiusPt = fminf(geometry->cornerRadiusPt, shortSidePt * 0.5f);
+                radiusPt = fminf(geomRad, shortSidePt * 0.5f);
             }
+        } else if (styleMode == 0U && !continuousCapsule) {
+            radiusPt = fminf(geomRad, fminf(38.0f, shortSidePt * 0.225f));
         }
     }
 
-    const uint32_t styleMode = (gActiveRenderSlot >= 480U) ? 2U
-                             : (gActiveRenderSlot >= 320U ? 1U : 0U);
     const MTLPixelFormat destFormat = destinationTexture.pixelFormat;
     const GFRenderUniformKey uKey{mapping.fullWidthPx, mapping.fullHeightPx, radiusPt,
                                   pixelsPerPoint, pixelsPerPoint, isDark, continuousCapsule};
@@ -1716,22 +1712,24 @@ def _add_notification_glass_to_folder(folder):
     # Unify Notification Glass & Lock Screen Quick Action Orbs onto the exact same
     # 1/4-res Gaussian Metal backboard engine as Desktop Folders & App Library (5-in-1 with Dock).
     # - Slots 0..319: Desktop Folders & App Library (styleMode 0)
-    # - Slots 320..479: Notification Cards, Summary, Action Pills, Toggle/Clear-All (styleMode 1, shared backdrop groupName)
+    # - Slots 320..479: Notification Cards, Summary, Action Pills, Toggle/Clear-All (styleMode 1, isolated slot groupName)
     # - Slots 480..511: Lock Screen Flashlight & Camera CSQuickActionsButton orbs (styleMode 2)
     folder = replace_once(
         folder,
         'static void I27LDFolderQueueRefresh(BOOL reload);',
         'static void I27LDFolderQueueRefresh(BOOL reload);\n'
-        'static char I27LDQuickHiddenKey;\n'
+        'static char I27LDQuickHiddenKey, I27LDStackTailKey, I27LDLargeTintKey;\n'
         'static BOOL gI27LDOwnBgSwap = NO;\n'
         'static BOOL I27LDNotifPrefsLoaded = NO;\n'
         'static BOOL I27LDNotifEnabledCache = NO;\n'
         'static BOOL I27LDNotifEnabled(void);\n'
+        'static void I27LDSyncLargeFolderTint(UIView *view, BOOL hide);\n'
         'static int I27LDAcquireSlotInRange(bool *used, uint32_t start, uint32_t end);\n'
         'static BOOL I27LDNotifIsClass(UIView *view, const char *name);\n'
         'static UIView *I27LDNotifAncestor(UIView *view, const char *name);\n'
         'static UIView *I27LDNotifReadView(UIView *view, const char *name);\n'
         'static UIView *I27LDNotifReadIvarView(UIView *view, const char *name);\n'
+        'static BOOL I27LDNotifReadBool(id obj, const char *selName);\n'
         'static BOOL I27LDNotifHasForegroundGraphic(UIView *view);\n'
         'static void I27LDNotifFindLiveActivity(UIView *root, BOOL *hasCustom, BOOL *hasActivity, unsigned depth);\n'
         'static BOOL I27LDIsNotifPlatter(UIView *view);\n'
@@ -1741,7 +1739,10 @@ def _add_notification_glass_to_folder(folder):
         'static BOOL I27LDNotifIsCapsuleControl(UIView *view);\n'
         'static UIView *I27LDNotifMaterial(UIView *view);\n'
         'static void I27LDNotifSyncQuickOverlays(UIView *material, CALayer *backdropLayer, BOOL hide);\n'
+        'static BOOL I27LDNotifIsBuriedInStack(UIView *platter);\n'
+        'static void I27LDNotifSyncBuriedTail(UIView *platter, UIView *material, CGFloat radius, BOOL dark, BOOL buried);\n'
         'static void I27LDNotifScanHosting(UIView *root, unsigned depth);\n'
+        'static void I27LDNotifScanList(UIView *root, unsigned depth);\n'
         'static void I27LDNotifNativeCallback(UIView *s, SEL c, IMP original, UITraitCollection *previous, BOOL trait);\n'
         'static void I27LDNotifPlatterLayout(UIView *s, SEL c);\n'
         'static void I27LDNotifPlatterWindow(UIView *s, SEL c);\n'
@@ -1762,7 +1763,8 @@ def _add_notification_glass_to_folder(folder):
         'static void I27LDNotifQuickWindow(UIView *s, SEL c);\n'
         'static void I27LDNotifQuickTraits(UIView *s, SEL c, UITraitCollection *p);\n'
         'static void I27LDNotifQuickSetSelected(UIView *s, SEL c, BOOL selected);\n'
-        'static void I27LDNotifHostingLayout(UIView *s, SEL c);',
+        'static void I27LDNotifHostingLayout(UIView *s, SEL c);\n'
+        'static void I27LDNotifListLayout(UIView *s, SEL c);',
     )
 
     folder = replace_once(
@@ -1776,16 +1778,19 @@ def _add_notification_glass_to_folder(folder):
         '    if (binding.material) I27LDNotifSyncQuickOverlays(binding.material, layer, NO);',
     )
 
-    # Fix desktop small-folder 1-frame vanish ~370ms after closing (cleanupAfterFloatyFolderCrossfade):
-    # Use dedicated gI27LDOwnBgSwap so GFSmallSetBgViewHook still blocks SpringBoard's
-    # setBackgroundView:nil / MTMaterialView even while inside GFSmallCleanupHook (nativeDepth > 0).
+    # Fix desktop small-folder theme override (SnowBoard/ThemeBox ANEMFolderIconBG@3x.png UIImageView)
+    # and 1-frame vanish ~370ms after closing (cleanupAfterFloatyFolderCrossfade):
+    # - Take over both MTMaterialView and themed UIImageView folder backgrounds.
+    # - Clamp small-folder cornerRadius to <= shortSide * 0.225 (prevents themed 20.5pt corner pollution).
+    # - Use dedicated gI27LDOwnBgSwap so GFSmallSetBgViewHook blocks nil, MTMaterialView, and UIImageView swaps.
     folder = replace_once(
         folder,
         '    if (!matCls || !currentBg || ![currentBg isKindOfClass:matCls]) {\n'
         '        // Not a standard MTMaterialView folder background (e.g. Reduce Transparency\n'
         '        // solid view or indicator without background): leave untouched.\n'
         '        return nil;\n'
-        '    }',
+        '    }\n'
+        '    CGFloat nativeRadius = GFSmallFolderRadius(view, currentBg, lifecycle);',
         '    if (!currentBg && lifecycle.ownedSmallBackdropView && view.window) {\n'
         '        GFSmallBackdropView *reattach = lifecycle.ownedSmallBackdropView;\n'
         '        if (!CGRectIsEmpty(view.bounds)) {\n'
@@ -1803,10 +1808,22 @@ def _add_notification_glass_to_folder(folder):
         '        @finally { --lifecycle.nativeDepth; gI27LDOwnBgSwap = NO; }\n'
         '        if (((id(*)(id,SEL))objc_msgSend)(view, bgGet) == reattach) return reattach;\n'
         '    }\n'
-        '    if (!matCls || !currentBg || ![currentBg isKindOfClass:matCls]) {\n'
-        '        // Not a standard MTMaterialView folder background (e.g. Reduce Transparency\n'
-        '        // solid view or indicator without background): leave untouched.\n'
+        '    BOOL isReplaceableBg = (matCls && currentBg && [currentBg isKindOfClass:matCls]) ||\n'
+        '                           (currentBg && [currentBg isKindOfClass:UIImageView.class]);\n'
+        '    if (!isReplaceableBg) {\n'
+        '        // Not a standard MTMaterialView or themed UIImageView folder background\n'
+        '        // (e.g. Reduce Transparency solid view or indicator without background): leave untouched.\n'
         '        return nil;\n'
+        '    }\n'
+        '    CGFloat nativeRadius = GFSmallFolderRadius(view, currentBg, lifecycle);\n'
+        '    CGRect refRect = !CGRectIsEmpty(currentBg.bounds) ? currentBg.bounds : view.bounds;\n'
+        '    CGFloat refShort = MIN(refRect.size.width, refRect.size.height);\n'
+        '    if (refShort > 1.0) {\n'
+        '        CGFloat maxSmallRad = refShort * 0.225;\n'
+        '        if (nativeRadius <= 0.5 || nativeRadius > maxSmallRad + 0.5) {\n'
+        '            nativeRadius = maxSmallRad;\n'
+        '            lifecycle.savedSmallCornerRadius = nativeRadius;\n'
+        '        }\n'
         '    }',
     )
     folder = replace_once(
@@ -1833,10 +1850,18 @@ def _add_notification_glass_to_folder(folder):
         folder,
         '    if (s && state && !GFNativeUpdating(s) && GFEnabled() &&\n'
         '        state.ownedSmallBackdropView &&\n'
-        '        GFSmallFolderSupportsBackgroundView(s.class)) {',
+        '        GFSmallFolderSupportsBackgroundView(s.class)) {\n'
+        '        SEL bgGet = GFBackgroundViewSelector();\n'
+        '        UIView *currentBg = ((id(*)(id,SEL))objc_msgSend)(s, bgGet);\n'
+        '        Class matCls = GFMaterialClass();\n'
+        '        BOOL incomingIsStockOrNil = (!bgView || (matCls && [bgView isKindOfClass:matCls]));',
         '    if (s && state && !gI27LDOwnBgSwap && s.window && GFEnabled() &&\n'
         '        state.ownedSmallBackdropView &&\n'
-        '        GFSmallFolderSupportsBackgroundView(s.class)) {',
+        '        GFSmallFolderSupportsBackgroundView(s.class)) {\n'
+        '        SEL bgGet = GFBackgroundViewSelector();\n'
+        '        UIView *currentBg = ((id(*)(id,SEL))objc_msgSend)(s, bgGet);\n'
+        '        Class matCls = GFMaterialClass();\n'
+        '        BOOL incomingIsStockOrNil = (!bgView || (matCls && [bgView isKindOfClass:matCls]) || [bgView isKindOfClass:UIImageView.class]);',
     )
 
     folder = replace_once(
@@ -1892,7 +1917,11 @@ def _add_notification_glass_to_folder(folder):
         '        GFRestore(lifecycle.previousBinding);\n'
         '        lifecycle.previousBinding=nil;\n'
         '        ++lifecycle.previousGeneration;\n'
-        '        if (!isNotif) GFRestoreSmallFolderBackdrop(view, lifecycle);\n'
+        '        if (isNotif && !isQuick) I27LDNotifSyncBuriedTail(view, nil, 0, NO, NO);\n'
+        '        if (!isNotif) {\n'
+        '            I27LDSyncLargeFolderTint(view, NO);\n'
+        '            GFRestoreSmallFolderBackdrop(view, lifecycle);\n'
+        '        }\n'
         '        return;\n'
         '    }',
     )
@@ -1906,6 +1935,7 @@ def _add_notification_glass_to_folder(folder):
         '    if (!view.window) {\n'
         '        if (isNotif) {\n'
         '            GFCancelRetry(lifecycle);\n'
+        '            if (!isQuick) I27LDNotifSyncBuriedTail(view, nil, 0, NO, NO);\n'
         '            GFRestore(binding);\n'
         '            GFRestore(lifecycle.previousBinding);\n'
         '            lifecycle.previousBinding=nil;\n'
@@ -1919,11 +1949,33 @@ def _add_notification_glass_to_folder(folder):
 
     folder = replace_once(
         folder,
+        '    if (!layer || CGRectIsEmpty(layer.bounds)) {',
+        '    if (isNotif && !isQuick) {\n'
+        '        const BOOL buriedDark = ((view.window ? view.window.traitCollection : view.traitCollection).userInterfaceStyle == UIUserInterfaceStyleDark);\n'
+        '        if (I27LDNotifIsBuriedInStack(view)) {\n'
+        '            GFCancelRetry(lifecycle);\n'
+        '            GFRestore(binding);\n'
+        '            GFRestore(lifecycle.previousBinding);\n'
+        '            lifecycle.previousBinding = nil;\n'
+        '            ++lifecycle.previousGeneration;\n'
+        '            CGFloat buriedRad = layer ? layer.cornerRadius : material.layer.cornerRadius;\n'
+        '            if (buriedRad <= 0.5) buriedRad = MIN(23.5, MIN(material.bounds.size.width, material.bounds.size.height) * 0.28);\n'
+        '            I27LDNotifSyncBuriedTail(view, material, buriedRad, buriedDark, YES);\n'
+        '            return;\n'
+        '        }\n'
+        '        I27LDNotifSyncBuriedTail(view, material, 0, buriedDark, NO);\n'
+        '    }\n'
+        '    if (!layer || CGRectIsEmpty(layer.bounds)) {',
+    )
+
+    folder = replace_once(
+        folder,
         '            if (curFilters.count == 1 && curFilters.firstObject == binding.cachedFilter) {\n'
         '                return;\n'
         '            }',
         '            if (curFilters.count == 1 && curFilters.firstObject == binding.cachedFilter) {\n'
         '                if (isQuick) I27LDNotifSyncQuickOverlays(material, layer, YES);\n'
+        '                else if (!isNotif) I27LDSyncLargeFolderTint(view, YES);\n'
         '                return;\n'
         '            }',
     )
@@ -1944,8 +1996,11 @@ def _add_notification_glass_to_folder(folder):
         '            CGFloat shortSide = MIN(layer.bounds.size.width, layer.bounds.size.height);\n'
         '            radius = I27LDNotifIsCapsuleControl(view) ? (shortSide * 0.5) : MIN(23.5, shortSide * 0.28);\n'
         '        }\n'
-        '    } else if (radius<=0.5 && MIN(layer.bounds.size.width, layer.bounds.size.height) > 100.0) {\n'
-        '        radius = MIN(38.0, MIN(layer.bounds.size.width, layer.bounds.size.height) * 0.225);\n'
+        '    } else {\n'
+        '        CGFloat shortSide = MIN(layer.bounds.size.width, layer.bounds.size.height);\n'
+        '        CGFloat maxFolderRad = MIN(38.0, shortSide * 0.225);\n'
+        '        if (radius <= 0.5 && shortSide > 100.0) radius = maxFolderRad;\n'
+        '        else if (shortSide > 1.0 && radius > maxFolderRad) radius = maxFolderRad;\n'
         '    }',
     )
 
@@ -1962,15 +2017,7 @@ def _add_notification_glass_to_folder(folder):
     folder = replace_once(
         folder,
         '        binding.suppressVisualStyling=GFIsLibraryView(view);',
-        '        binding.suppressVisualStyling=GFIsLibraryView(view) || isNotif;',
-    )
-
-    folder = replace_once(
-        folder,
-        '        binding.groupName=[NSString stringWithFormat:@"com.ning.glassfolder.p%d.slot%u",getpid(),binding.slot];',
-        '        binding.groupName=(isNotif && !isQuick)\n'
-        '            ? [NSString stringWithFormat:@"com.ning.glassfolder.p%d.notif.shared",getpid()]\n'
-        '            : [NSString stringWithFormat:@"com.ning.glassfolder.p%d.slot%u",getpid(),binding.slot];',
+        '        binding.suppressVisualStyling=YES;',
     )
 
     folder = replace_once(
@@ -1984,6 +2031,7 @@ def _add_notification_glass_to_folder(folder):
         '        GFUpdateNativeShadow(view,material,radius,lifecycle);\n'
         '        binding.lastLayerSize = size;',
         '        if (isQuick) I27LDNotifSyncQuickOverlays(material, layer, YES);\n'
+        '        else if (!isNotif) I27LDSyncLargeFolderTint(view, YES);\n'
         '        GFUpdateNativeShadow(view,material,radius,lifecycle);\n'
         '        binding.lastLayerSize = size;',
     )
@@ -2000,8 +2048,42 @@ def _add_notification_glass_to_folder(folder):
         'static GFHooks GFSmall, GFLarge, GFAppLibrary, GFMaterialHooks;',
         'static GFHooks GFSmall, GFLarge, GFAppLibrary, GFMaterialHooks;\n'
         'static GFHooks GFNotifPlatter, GFNotifSummary, GFNotifAction, GFNotifToggle, GFNotifClearAll, GFNotifQuickAction;\n'
-        'static IMP I27LDOrigNotifHostingLayout, I27LDOrigNotifQuickSetSelected;\n'
+        'static IMP I27LDOrigNotifHostingLayout, I27LDOrigNotifQuickSetSelected, I27LDOrigNotifListLayout;\n'
         '\n'
+        '@interface I27LDStackTailState : NSObject\n'
+        '@property(nonatomic, weak) UIView *hiddenMaterial;\n'
+        '@property(nonatomic, strong) UIView *tailView;\n'
+        '@property(nonatomic, strong) CAGradientLayer *maskLayer;\n'
+        '@end\n'
+        '@implementation I27LDStackTailState\n'
+        '@end\n'
+        '\n'
+        'static void I27LDSyncLargeFolderTint(UIView *view, BOOL hide) {\n'
+        '    if (!view || !GFLarge.cls || ![view isKindOfClass:GFLarge.cls]) return;\n'
+        '    UIView *tint = objc_getAssociatedObject(view, &I27LDLargeTintKey);\n'
+        '    if (!tint) {\n'
+        '        Ivar ivar = class_getInstanceVariable([view class], "_tintView");\n'
+        '        if (ivar) {\n'
+        '            id val = object_getIvar(view, ivar);\n'
+        '            if ([val isKindOfClass:UIView.class]) {\n'
+        '                tint = (UIView *)val;\n'
+        '                objc_setAssociatedObject(view, &I27LDLargeTintKey, tint, OBJC_ASSOCIATION_ASSIGN);\n'
+        '            }\n'
+        '        }\n'
+        '    }\n'
+        '    if (!tint) return;\n'
+        '    if (hide) {\n'
+        '        if (!tint.hidden) tint.hidden = YES;\n'
+        '    } else {\n'
+        '        if (tint.hidden) tint.hidden = NO;\n'
+        '    }\n'
+        '}\n'
+        'static BOOL I27LDNotifReadBool(id obj, const char *selName) {\n'
+        '    if (!obj || !selName) return NO;\n'
+        '    SEL sel = sel_registerName(selName);\n'
+        '    if (![obj respondsToSelector:sel]) return NO;\n'
+        '    return ((BOOL(*)(id, SEL))objc_msgSend)(obj, sel);\n'
+        '}\n'
         'static int I27LDAcquireSlotInRange(bool *used, uint32_t start, uint32_t end) {\n'
         '    if (end > GF_FOLDER_MAX_SLOTS) end = GF_FOLDER_MAX_SLOTS;\n'
         '    for (uint32_t i = start; i < end; ++i) {\n'
@@ -2244,6 +2326,84 @@ def _add_notification_glass_to_folder(folder):
         '    }\n'
         '    return nil;\n'
         '}\n'
+        'static BOOL I27LDNotifIsBuriedInStack(UIView *platter) {\n'
+        '    if (!platter || !platter.window) return NO;\n'
+        '    if (I27LDIsNotifActionControl(platter) || I27LDIsQuickActionView(platter)) return NO;\n'
+        '    UIView *child = platter;\n'
+        '    for (unsigned depth = 0; depth < 8 && child.superview != nil; ++depth) {\n'
+        '        UIView *parent = child.superview;\n'
+        '        if (I27LDNotifIsClass(parent, "NCNotificationListView")) {\n'
+        '            if (I27LDNotifReadBool(parent, "isGrouped")) {\n'
+        '                if (I27LDNotifReadBool(parent, "isPerformingGroupingAnimation") ||\n'
+        '                    I27LDNotifReadBool(parent, "isPerformingRevealAnimation") ||\n'
+        '                    I27LDNotifReadBool(parent, "isPerformingRevealTransitionAnimation")) {\n'
+        '                    return NO;\n'
+        '                }\n'
+        '                CGAffineTransform t = child.transform;\n'
+        '                CGFloat sx = hypot(t.a, t.b);\n'
+        '                CGFloat sy = hypot(t.c, t.d);\n'
+        '                if (sx < 0.992 || sy < 0.992) return YES;\n'
+        '            }\n'
+        '        }\n'
+        '        child = parent;\n'
+        '    }\n'
+        '    return NO;\n'
+        '}\n'
+        'static void I27LDNotifSyncBuriedTail(UIView *platter, UIView *material, CGFloat radius, BOOL dark, BOOL buried) {\n'
+        '    if (!platter) return;\n'
+        '    I27LDStackTailState *st = objc_getAssociatedObject(platter, &I27LDStackTailKey);\n'
+        '    if (!buried) {\n'
+        '        if (!st) return;\n'
+        '        [CATransaction begin]; [CATransaction setDisableActions:YES];\n'
+        '        UIView *m = st.hiddenMaterial ?: material;\n'
+        '        if (m && m.layer.opacity < 0.99f) m.layer.opacity = 1.0f;\n'
+        '        if (st.tailView.superview) [st.tailView removeFromSuperview];\n'
+        '        [CATransaction commit];\n'
+        '        objc_setAssociatedObject(platter, &I27LDStackTailKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '        return;\n'
+        '    }\n'
+        '    if (!material || !material.superview) return;\n'
+        '    if (!st) {\n'
+        '        st = [I27LDStackTailState new];\n'
+        '        UIView *tail = [UIView new];\n'
+        '        tail.userInteractionEnabled = NO;\n'
+        '        tail.clipsToBounds = YES;\n'
+        '        tail.layer.cornerCurve = kCACornerCurveContinuous;\n'
+        '        tail.layer.borderWidth = 0.75;\n'
+        '        CAGradientLayer *mask = [CAGradientLayer layer];\n'
+        '        mask.startPoint = CGPointMake(0.5, 0.0);\n'
+        '        mask.endPoint = CGPointMake(0.5, 1.0);\n'
+        '        mask.locations = @[@0.0, @0.58, @0.72, @1.0];\n'
+        '        mask.colors = @[(id)[UIColor clearColor].CGColor,\n'
+        '                        (id)[UIColor clearColor].CGColor,\n'
+        '                        (id)[UIColor blackColor].CGColor,\n'
+        '                        (id)[UIColor blackColor].CGColor];\n'
+        '        tail.layer.mask = mask;\n'
+        '        st.tailView = tail;\n'
+        '        st.maskLayer = mask;\n'
+        '        objc_setAssociatedObject(platter, &I27LDStackTailKey, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '    }\n'
+        '    [CATransaction begin]; [CATransaction setDisableActions:YES];\n'
+        '    if (st.hiddenMaterial && st.hiddenMaterial != material && st.hiddenMaterial.layer.opacity < 0.99f) {\n'
+        '        st.hiddenMaterial.layer.opacity = 1.0f;\n'
+        '    }\n'
+        '    st.hiddenMaterial = material;\n'
+        '    if (material.layer.opacity > 0.01f) material.layer.opacity = 0.0f;\n'
+        '    UIView *tail = st.tailView;\n'
+        '    if (tail.superview != material.superview) {\n'
+        '        [material.superview insertSubview:tail belowSubview:material];\n'
+        '    }\n'
+        '    if (!CGRectEqualToRect(tail.frame, material.frame)) tail.frame = material.frame;\n'
+        '    if (fabs(tail.layer.cornerRadius - radius) > 0.1) tail.layer.cornerRadius = radius;\n'
+        '    if (!CGRectEqualToRect(st.maskLayer.frame, tail.bounds)) st.maskLayer.frame = tail.bounds;\n'
+        '    tail.backgroundColor = dark\n'
+        '        ? [UIColor colorWithRed:0.18 green:0.20 blue:0.24 alpha:0.26]\n'
+        '        : [UIColor colorWithRed:0.96 green:0.97 blue:0.99 alpha:0.24];\n'
+        '    tail.layer.borderColor = (dark\n'
+        '        ? [UIColor colorWithWhite:1.0 alpha:0.28]\n'
+        '        : [UIColor colorWithWhite:1.0 alpha:0.46]).CGColor;\n'
+        '    [CATransaction commit];\n'
+        '}\n'
         'static void I27LDNotifScanHosting(UIView *root, unsigned depth) {\n'
         '    if (!root || depth > 3) return;\n'
         '    if (GFNotifPlatter.cls && [root class] == GFNotifPlatter.cls) {\n'
@@ -2252,6 +2412,14 @@ def _add_notification_glass_to_folder(folder):
         '        return;\n'
         '    }\n'
         '    for (UIView *child in root.subviews) I27LDNotifScanHosting(child, depth + 1);\n'
+        '}\n'
+        'static void I27LDNotifScanList(UIView *root, unsigned depth) {\n'
+        '    if (!root || depth > 5) return;\n'
+        '    if (GFNotifPlatter.cls && [root isKindOfClass:GFNotifPlatter.cls]) {\n'
+        '        if (I27LDIsNotifPlatter(root)) GFRefresh(root);\n'
+        '        return;\n'
+        '    }\n'
+        '    for (UIView *child in root.subviews) I27LDNotifScanList(child, depth + 1);\n'
         '}\n'
         'static void I27LDNotifNativeCallback(UIView *s, SEL c, IMP original, UITraitCollection *previous, BOOL trait) {\n'
         '    GFFolderLifecycle *state = s ? objc_getAssociatedObject(s, &GFLifecycleKey) : nil;\n'
@@ -2293,6 +2461,10 @@ def _add_notification_glass_to_folder(folder):
         'static void I27LDNotifHostingLayout(UIView *s, SEL c) {\n'
         '    ((void(*)(id,SEL))I27LDOrigNotifHostingLayout)(s, c);\n'
         '    if (s && NSThread.isMainThread && I27LDNotifEnabled()) I27LDNotifScanHosting(s, 0);\n'
+        '}\n'
+        'static void I27LDNotifListLayout(UIView *s, SEL c) {\n'
+        '    ((void(*)(id,SEL))I27LDOrigNotifListLayout)(s, c);\n'
+        '    if (s && NSThread.isMainThread && I27LDNotifEnabled()) I27LDNotifScanList(s, 0);\n'
         '}',
     )
 
@@ -2307,7 +2479,8 @@ def _add_notification_glass_to_folder(folder):
         '    GFInstall(&GFNotifClearAll,@"NCClickInteractionPresentedControl",(IMP)I27LDNotifClearAllLayout,(IMP)I27LDNotifClearAllWindow,(IMP)I27LDNotifClearAllTraits);\n'
         '    GFInstall(&GFNotifQuickAction,@"CSQuickActionsButton",(IMP)I27LDNotifQuickLayout,(IMP)I27LDNotifQuickWindow,(IMP)I27LDNotifQuickTraits);\n'
         '    GFInstallOptionalMethod(GFNotifQuickAction.cls,@"setSelected:",3,(IMP)I27LDNotifQuickSetSelected,&I27LDOrigNotifQuickSetSelected);\n'
-        '    GFInstallOptionalVoid(NSClassFromString(@"NCNotificationListSupplementaryHostingView"),@"layoutSubviews",(IMP)I27LDNotifHostingLayout,&I27LDOrigNotifHostingLayout);\n}',
+        '    GFInstallOptionalVoid(NSClassFromString(@"NCNotificationListSupplementaryHostingView"),@"layoutSubviews",(IMP)I27LDNotifHostingLayout,&I27LDOrigNotifHostingLayout);\n'
+        '    GFInstallOptionalVoid(NSClassFromString(@"NCNotificationListView"),@"layoutSubviews",(IMP)I27LDNotifListLayout,&I27LDOrigNotifListLayout);\n}',
     )
 
     folder = replace_once(
@@ -2445,66 +2618,8 @@ def sources(upstream, profile=False, runtime=None):
                                            const GFTheseusSurfaceMapping * _Nullable resolved = nullptr);''')
     header = replace_once(
         header,
-        '    const GFFolderGeometryState * GF_NULLABLE geometry, GFTheseusSurfaceMapping * GF_NULLABLE out,\n'
-        '    bool hasWorldOrigin = false, int32_t dstWorldX = 0, int32_t dstWorldY = 0) {',
-        '    const GFFolderGeometryState * GF_NULLABLE geometry, GFTheseusSurfaceMapping * GF_NULLABLE out,\n'
-        '    bool hasWorldOrigin = false, int32_t dstWorldX = 0, int32_t dstWorldY = 0,\n'
-        '    bool allowSharedBackdrop = false, int32_t srcWorldX = 0, int32_t srcWorldY = 0) {',
-    )
-    header = replace_once(
-        header,
-        '    const bool closePair = exactMatch || (\n'
-        '        diffW <= 128ULL && diffH <= 128ULL &&\n'
-        '        maxW_pair * 2ULL <= minW * 3ULL && maxH_pair * 2ULL <= minH * 3ULL);\n'
-        '    if (!closePair) return GFTheseusSurfaceNeedsRegion;\n'
-        '\n'
-        '    // Render into the EXACT active destination rect (dstRect) so right/bottom\n'
-        '    // glass rims never get clipped by pooled backing textures and never leave\n'
-        '    // uncovered 1-2px destination border pixels. Crop source strictly inside\n'
-        '    // srcRect (centered when sW > dW or sH > dH) so pooled padding is never sampled.\n'
-        '    const uint64_t cropW = minW;\n'
-        '    const uint64_t cropH = minH;\n'
-        '    const uint64_t cropX = srcRect.x + (sW - cropW) / 2ULL;\n'
-        '    const uint64_t cropY = srcRect.y + (sH - cropH) / 2ULL;',
-        '    const bool closePair = exactMatch || (\n'
-        '        diffW <= 192ULL && diffH <= 192ULL &&\n'
-        '        maxW_pair * 2ULL <= minW * 3ULL && maxH_pair * 2ULL <= minH * 3ULL);\n'
-        '    const bool sharedBackdrop = allowSharedBackdrop && hasWorldOrigin &&\n'
-        '        sW >= dW && sH >= dH &&\n'
-        '        (int64_t)dstWorldX >= (int64_t)srcWorldX - 64 &&\n'
-        '        (int64_t)dstWorldY >= (int64_t)srcWorldY - 64 &&\n'
-        '        (int64_t)dstWorldX + (int64_t)dW <= (int64_t)srcWorldX + (int64_t)sW + 64 &&\n'
-        '        (int64_t)dstWorldY + (int64_t)dH <= (int64_t)srcWorldY + (int64_t)sH + 64;\n'
-        '    if (!closePair && !sharedBackdrop) return GFTheseusSurfaceNeedsRegion;\n'
-        '\n'
-        '    // Render into the EXACT active destination rect (dstRect) so right/bottom\n'
-        '    // glass rims never get clipped by pooled backing textures and never leave\n'
-        '    // uncovered 1-2px destination border pixels. For shared notification\n'
-        '    // backdrop groups (CABackdropLayer.groupName), crop the exact sub-rect\n'
-        '    // of the bottom-most wallpaper capture matching this card\'s world origin.\n'
-        '    const uint64_t cropW = sharedBackdrop ? dW : minW;\n'
-        '    const uint64_t cropH = sharedBackdrop ? dH : minH;\n'
-        '    uint64_t cropX = srcRect.x + (sW - cropW) / 2ULL;\n'
-        '    uint64_t cropY = srcRect.y + (sH - cropH) / 2ULL;\n'
-        '    if (sharedBackdrop) {\n'
-        '        int64_t relX = (int64_t)dstWorldX - (int64_t)srcWorldX;\n'
-        '        int64_t relY = (int64_t)dstWorldY - (int64_t)srcWorldY;\n'
-        '        if (relX < 0) relX = 0;\n'
-        '        if (relY < 0) relY = 0;\n'
-        '        if ((uint64_t)relX > sW - cropW) relX = (int64_t)(sW - cropW);\n'
-        '        if ((uint64_t)relY > sH - cropH) relY = (int64_t)(sH - cropH);\n'
-        '        cropX = srcRect.x + (uint64_t)relX;\n'
-        '        cropY = srcRect.y + (uint64_t)relY;\n'
-        '    }',
-    )
-    header = replace_once(
-        header,
-        '        if (w > maxW || h > maxH ||\n'
-        '            (float)srcTexW > maxW || (float)srcTexH > maxH ||\n'
-        '            (float)dstTexW > maxW || (float)dstTexH > maxH)',
-        '        if (w > maxW || h > maxH ||\n'
-        '            (!sharedBackdrop && ((float)srcTexW > maxW || (float)srcTexH > maxH)) ||\n'
-        '            (float)dstTexW > maxW || (float)dstTexH > maxH)',
+        '        diffW <= 128ULL && diffH <= 128ULL &&',
+        '        diffW <= 192ULL && diffH <= 192ULL &&',
     )
     # Fix App Library collapse rim flash: uniformly zoomed pods inside the screen (0.72x..0.99x)
     # are NOT screen-edge clipped — only trigger podClip on asymmetric edge crops, top/left screen edges,
@@ -2522,10 +2637,8 @@ def sources(upstream, profile=False, runtime=None):
     router = (backend / 'GFBackboardRender.mm').read_text()
     router = replace_once(router, '''    GFTheseusSurfaceStatus surfaceStatus = GFTheseusResolveSurfaceRects(
         srcW, srcH, &srcRect, dstW, dstH, &dstRect, &geometry, nullptr, boundsOffset >= 0, dstWorldX, dstWorldY);''', '''    GFTheseusSurfaceMapping resolved{};
-    const bool allowSharedBackdrop = (route.slot >= 320U && route.slot < 480U);
     GFTheseusSurfaceStatus surfaceStatus = GFTheseusResolveSurfaceRects(
-        srcW, srcH, &srcRect, dstW, dstH, &dstRect, &geometry, &resolved,
-        boundsOffset >= 0, dstWorldX, dstWorldY, allowSharedBackdrop, srcWorldX, srcWorldY);''')
+        srcW, srcH, &srcRect, dstW, dstH, &dstRect, &geometry, &resolved, boundsOffset >= 0, dstWorldX, dstWorldY);''')
     router = replace_once(router, '''                                               boundsOffset >= 0, dstWorldX, dstWorldY)) {''', '''                                               boundsOffset >= 0, dstWorldX, dstWorldY, &resolved)) {''')
     renderer = (backend / 'GFTheseusClearRenderer.mm').read_text()
 
