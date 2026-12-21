@@ -203,7 +203,6 @@ static void gsDockCollectToolbarsGS(UIView *v,UIWindow *w,UIView *root,NSInteger
                 it.searchController=held;
                 UINavigationBar *nb=self.navigation.navigationBar;
                 [nb setNeedsLayout];
-                [nb layoutIfNeeded];
             }];
         }
     }
@@ -216,7 +215,6 @@ static void gsDockCollectToolbarsGS(UIView *v,UIWindow *w,UIView *root,NSInteger
             [UIView performWithoutAnimation:^{
                 tbl.tableHeaderView=hdr;
                 [tbl setNeedsLayout];
-                [tbl layoutIfNeeded];
             }];
         }
     }
@@ -246,7 +244,6 @@ static void gsDockCollectToolbarsGS(UIView *v,UIWindow *w,UIView *root,NSInteger
             it.searchController=nil;
             UINavigationBar *nb=self.navigation.navigationBar;
             [nb setNeedsLayout];
-            [nb layoutIfNeeded];
         }];
     }else if(!sc && !self.savedTableHeader){
         UITableView *tbl=(UITableView *)ancestorGS(b,UITableView.class);
@@ -256,7 +253,6 @@ static void gsDockCollectToolbarsGS(UIView *v,UIWindow *w,UIView *root,NSInteger
             [UIView performWithoutAnimation:^{
                 tbl.tableHeaderView=[[UIView alloc] initWithFrame:CGRectMake(0,0,0,0.01)];
                 [tbl setNeedsLayout];
-                [tbl layoutIfNeeded];
             }];
         }
     }

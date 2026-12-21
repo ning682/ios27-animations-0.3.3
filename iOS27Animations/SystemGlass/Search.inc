@@ -24,6 +24,7 @@ static BOOL gsStrMatchesSearchTermGS(NSString *str){
 }
 static BOOL keepTop(UIViewController *vc){
     if(!gGSSearchOn || !gGSFloatingOn || gGSKeepTopFixedBundle || !vc || (!vc.viewIfLoaded.window && !vc.navigationController.viewIfLoaded.window) || vc.traitCollection.userInterfaceIdiom!=UIUserInterfaceIdiomPhone)return YES;
+    if(vc.presentingViewController || vc.navigationController.presentingViewController)return YES;
     UITabBar *tabBar=vc.tabBarController.tabBar;
     if(!tabBar)return NO;
     for(UITabBarItem *item in tabBar.items){

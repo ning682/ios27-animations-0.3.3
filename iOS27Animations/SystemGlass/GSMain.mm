@@ -756,7 +756,6 @@ static BOOL gsInstallHooksIfNeeded(void){
         hookLabelColorLockGS();
         afterLayoutGS(UINavigationBar.class,@selector(didMoveToWindow),^(id v){navGS(v);});
         afterLayoutGS(UINavigationBar.class,@selector(layoutSubviews),^(id v){navGS(v);});
-        afterIdGS(UINavigationBar.class,@selector(layoutSublayersOfLayer:),^(id v,__unused id layer){if(gGSNavOn)gsEnforceNavPillsHostOrderGS((UINavigationBar *)v);});
         Class navVpCls=NSClassFromString(@"_UINavigationBarVisualProviderModernIOS");
         if(navVpCls){
             afterLayoutGS(navVpCls,NSSelectorFromString(@"_enforceLayoutOrdering"),^(id vp){

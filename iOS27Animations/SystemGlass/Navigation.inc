@@ -117,7 +117,7 @@ static void syncNavTransitionFrameGS(GSUNavState *state);
 }
 @end
 
-static char navStateKey,navMaterialKey,navBreakerKey;
+static char navStateKey,navMaterialKey,navBreakerKey,navOrderBreakerKey,navTitleBreakerKey;
 static BOOL gNavRestoringColor=NO;
 static BOOL gNavBypassVevHook=NO;
 static BOOL gNavEnforcingHostOrder=NO;
@@ -321,6 +321,7 @@ static void gsEnforceNavPillsHostOrderGS(UINavigationBar *bar){
     BOOL needBelowFg=(firstFg && hIdx>firstFgIdx);
     BOOL needAboveBg=(!needBelowFg && barBg && hIdx<bgIdx && (firstFgIdx==NSNotFound || bgIdx<firstFgIdx));
     if(!needBelowFg && !needAboveBg)return;
+    if(!gsCircuitCheckGS(bar,&navOrderBreakerKey,24,1.0,@"nav-order"))return;
     gNavEnforcingHostOrder=YES;
     [UIView performWithoutAnimation:^{
         if(needBelowFg)[bar insertSubview:host belowSubview:firstFg];
@@ -1184,6 +1185,7 @@ static void navTitleAlphaChangedGS(UIView *view){
     if(!view || !gGSNavOn)return;
     UINavigationBar *bar=[view isKindOfClass:UINavigationBar.class]?(UINavigationBar *)view:(UINavigationBar *)ancestorGS(view,UINavigationBar.class);
     if(!bar || !bar.window)return;
+    if(!gsCircuitCheckGS(bar,&navTitleBreakerKey,360,1.0,@"nav-title"))return;
     gsEnforceNavPillsHostOrderGS(bar);
     GSUNavState *state=objc_getAssociatedObject(bar,&navStateKey);
     if(!state || !state.pillsHost){
