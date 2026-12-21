@@ -641,7 +641,8 @@ static uint64_t gGeometryGeneration[GF_FOLDER_MAX_SLOTS]{};''')
         }
         os_unfair_lock_unlock(&gNotifyLocks[slot]);
     }
-    return GFFolderUnpackGeometryState(gPackedGeometry[slot].load(std::memory_order_acquire));
+    const uint64_t rawPacked = gPackedGeometry[slot].load(std::memory_order_acquire);
+    return GFFolderUnpackGeometryState(rawPacked & ~(1ULL << 55));
 }''' + router[end:]
 
     router = replace_once(router, '''    for (uint32_t i = 0; i < GF_FOLDER_MAX_SLOTS; ++i) {
@@ -662,9 +663,11 @@ static uint64_t gGeometryGeneration[GF_FOLDER_MAX_SLOTS]{};''')
         os_unfair_lock_unlock(&gNotifyLocks[i]);
     }''')
     router = replace_once(router, '#import "GFTheseusClearRenderer.h"',
-                          '#import "GFTheseusClearRenderer.h"\nextern "C" void GFTheseusSetActiveSlot(uint32_t slot);')
+                          '#import "GFTheseusClearRenderer.h"\nextern "C" void GFTheseusSetActiveSlot(uint32_t slot, bool subdued);')
     router = replace_once(router, '    if (!GFTheseusRenderToDestinationWithRects(device, nil, command, source, destination,',
-                          '    GFTheseusSetActiveSlot(route.slot);\n'
+                          '    const bool slotSubdued = (route.slot < GF_FOLDER_MAX_SLOTS) &&\n'
+                          '        (((gPackedGeometry[route.slot].load(std::memory_order_acquire) >> 55) & 1ULL) != 0ULL);\n'
+                          '    GFTheseusSetActiveSlot(route.slot, slotSubdued);\n'
                           '    if (!GFTheseusRenderToDestinationWithRects(device, nil, command, source, destination,')
     return router
 
@@ -721,6 +724,7 @@ static constexpr MTLPixelFormat kQBlurFormat = MTLPixelFormatRGBA16Float;
 
 static thread_local GFExactCache<GFRenderUniformKey, RenderUniformSet, 16> gUniformCache;
 static thread_local uint32_t gActiveRenderSlot = 0;
+static thread_local bool gActiveRenderSubdued = false;
 static PipelineSet gLastPipelines{};
 static id<MTLLibrary> gPipelineLibrary = nil;
 static MTLPixelFormat gLastDestFormat = MTLPixelFormatInvalid;
@@ -1005,8 +1009,9 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
 
     # Replace render body with lock-free 1/4-res 13-tap Gaussian blur + style-aware composite.
     fn_start = renderer.index('BOOL GFTheseusRenderToDestinationWithRects(')
-    renderer = renderer[:fn_start] + """extern "C" void GFTheseusSetActiveSlot(uint32_t slot) {
+    renderer = renderer[:fn_start] + """extern "C" void GFTheseusSetActiveSlot(uint32_t slot, bool subdued) {
     gActiveRenderSlot = slot;
+    gActiveRenderSubdued = subdued;
 }
 
 BOOL GFTheseusRenderToDestinationWithRects(id<MTLDevice> device,
@@ -1094,16 +1099,37 @@ BOOL GFTheseusRenderToDestinationWithRects(id<MTLDevice> device,
     }
     float blurStepScale = 0.72f;
     if (styleMode == 1U) {
-        // Notifications & action pills: extra gentle tight-bevel refraction + airy readable frosted glaze.
-        uniforms.glass.mergeParams.w *= 0.65f;
-        uniforms.glass.chainInner.x *= 0.58f;
-        uniforms.glass.chainInner.y *= 0.72f;
-        uniforms.glass.glassOuter.x *= 0.58f;
-        uniforms.glass.chromaticSpread = 0.8f;
-        uniforms.glass.glassFaceFill = isDark
-            ? simd_make_float4(0.22f, 0.24f, 0.28f, 0.20f)
-            : simd_make_float4(0.96f, 0.97f, 0.99f, 0.34f);
-        blurStepScale = 0.85f;
+        // Notifications & action pills: differentiate front (normal) vs rear/stacked (subdued) material.
+        if (gActiveRenderSubdued) {
+            // Rear/stacked notification card: retain real 1/4-res Gaussian blur body so rear cards
+            // never turn into transparent wireframes, while subduing displacement, chromatic spread,
+            // rim glow, dark rim, and white glaze so stacked/collapsing cards never compound into
+            // a white flash or murky black mass.
+            uniforms.glass.mergeParams.w *= 0.25f;
+            uniforms.glass.chainInner.x *= 0.22f;
+            uniforms.glass.chainInner.y *= 0.45f;
+            uniforms.glass.glassOuter.x *= 0.22f;
+            uniforms.glass.chromaticSpread = 0.0f;
+            uniforms.glass.glassHighlight.x *= 0.35f;
+            uniforms.glass.glassHighlight.y *= 0.35f;
+            uniforms.glass.glassHighlight.z *= 0.35f;
+            uniforms.glass.glassShadow.x *= 0.45f;
+            uniforms.glass.glassRim.w *= 0.45f;
+            uniforms.glass.glassFaceFill = isDark
+                ? simd_make_float4(0.16f, 0.18f, 0.22f, 0.12f)
+                : simd_make_float4(0.95f, 0.96f, 0.99f, 0.10f);
+            blurStepScale = 0.72f;
+        } else {
+            uniforms.glass.mergeParams.w *= 0.65f;
+            uniforms.glass.chainInner.x *= 0.58f;
+            uniforms.glass.chainInner.y *= 0.72f;
+            uniforms.glass.glassOuter.x *= 0.58f;
+            uniforms.glass.chromaticSpread = 0.8f;
+            uniforms.glass.glassFaceFill = isDark
+                ? simd_make_float4(0.22f, 0.24f, 0.28f, 0.20f)
+                : simd_make_float4(0.96f, 0.97f, 0.99f, 0.34f);
+            blurStepScale = 0.85f;
+        }
     } else if (styleMode == 2U) {
         // Lock Screen Quick Action orbs (Flashlight / Camera): crisp orb bevel + airy translucent smoke for white glyphs.
         uniforms.glass.mergeParams.w *= 0.80f;
@@ -1718,8 +1744,10 @@ def _add_notification_glass_to_folder(folder):
         folder,
         'static void I27LDFolderQueueRefresh(BOOL reload);',
         'static void I27LDFolderQueueRefresh(BOOL reload);\n'
-        'static char I27LDQuickHiddenKey, I27LDStackTailKey, I27LDLargeTintKey;\n'
+        'static char I27LDQuickHiddenKey, I27LDLargeTintKey;\n'
+        'static char I27LDStackScaleKey, I27LDDimSuppressedKey, I27LDDimOrigAlphaKey, I27LDDimOrigHiddenKey;\n'
         'static BOOL gI27LDOwnBgSwap = NO;\n'
+        'static BOOL gI27LDOwnDimWrite = NO;\n'
         'static BOOL I27LDNotifPrefsLoaded = NO;\n'
         'static BOOL I27LDNotifEnabledCache = NO;\n'
         'static BOOL I27LDNotifEnabled(void);\n'
@@ -1739,8 +1767,10 @@ def _add_notification_glass_to_folder(folder):
         'static BOOL I27LDNotifIsCapsuleControl(UIView *view);\n'
         'static UIView *I27LDNotifMaterial(UIView *view);\n'
         'static void I27LDNotifSyncQuickOverlays(UIView *material, CALayer *backdropLayer, BOOL hide);\n'
-        'static BOOL I27LDNotifQueryStackBuried(UIView *platter, UIView *material, CGFloat *outCutY, NSInteger *outDepth);\n'
-        'static void I27LDNotifSyncBuriedTail(UIView *platter, UIView *material, CGFloat radius, BOOL dark, CGFloat cutY, NSInteger stackDepth, BOOL buried);\n'
+        'static BOOL I27LDNotifIsPureDimView(UIView *view);\n'
+        'static void I27LDNotifSuppressDimNode(UIView *dimView, BOOL suppress);\n'
+        'static void I27LDNotifReconcileDimming(UIView *platter, BOOL suppress);\n'
+        'static BOOL I27LDNotifIsSubdued(UIView *view);\n'
         'static void I27LDNotifScanHosting(UIView *root, unsigned depth);\n'
         'static void I27LDNotifScanList(UIView *root, unsigned depth);\n'
         'static void I27LDNotifNativeCallback(UIView *s, SEL c, IMP original, UITraitCollection *previous, BOOL trait);\n'
@@ -1764,7 +1794,17 @@ def _add_notification_glass_to_folder(folder):
         'static void I27LDNotifQuickTraits(UIView *s, SEL c, UITraitCollection *p);\n'
         'static void I27LDNotifQuickSetSelected(UIView *s, SEL c, BOOL selected);\n'
         'static void I27LDNotifHostingLayout(UIView *s, SEL c);\n'
-        'static void I27LDNotifListLayout(UIView *s, SEL c);',
+        'static void I27LDNotifListLayout(UIView *s, SEL c);\n'
+        'static void I27LDNotifRecordStackTransform(UIView *s, CGAffineTransform t);\n'
+        'static void I27LDNotifResetReuseSubtree(UIView *root, unsigned depth);\n'
+        'static void I27LDNotifCellDimTransform(UIView *s, SEL c, CGAffineTransform t);\n'
+        'static void I27LDNotifDimmableTransform(UIView *s, SEL c, CGAffineTransform t);\n'
+        'static void I27LDNotifShortLookTransform(UIView *s, SEL c, CGAffineTransform t);\n'
+        'static void I27LDNotifCellPrepareReuse(UIView *s, SEL c);\n'
+        'static void I27LDDimBgSetAlpha(UIView *s, SEL c, CGFloat alpha);\n'
+        'static void I27LDDimBgSetHidden(UIView *s, SEL c, BOOL hidden);\n'
+        'static void I27LDDimOverlaySetAlpha(UIView *s, SEL c, CGFloat alpha);\n'
+        'static void I27LDDimOverlaySetHidden(UIView *s, SEL c, BOOL hidden);',
     )
 
     folder = replace_once(
@@ -1917,7 +1957,7 @@ def _add_notification_glass_to_folder(folder):
         '        GFRestore(lifecycle.previousBinding);\n'
         '        lifecycle.previousBinding=nil;\n'
         '        ++lifecycle.previousGeneration;\n'
-        '        if (isNotif && !isQuick) I27LDNotifSyncBuriedTail(view, nil, 0, NO, 0, 0, NO);\n'
+        '        if (isNotif && !isQuick) I27LDNotifReconcileDimming(view, NO);\n'
         '        if (!isNotif) {\n'
         '            I27LDSyncLargeFolderTint(view, NO);\n'
         '            GFRestoreSmallFolderBackdrop(view, lifecycle);\n'
@@ -1935,7 +1975,7 @@ def _add_notification_glass_to_folder(folder):
         '    if (!view.window) {\n'
         '        if (isNotif) {\n'
         '            GFCancelRetry(lifecycle);\n'
-        '            if (!isQuick) I27LDNotifSyncBuriedTail(view, nil, 0, NO, 0, 0, NO);\n'
+        '            if (!isQuick) I27LDNotifReconcileDimming(view, NO);\n'
         '            GFRestore(binding);\n'
         '            GFRestore(lifecycle.previousBinding);\n'
         '            lifecycle.previousBinding=nil;\n'
@@ -1950,23 +1990,8 @@ def _add_notification_glass_to_folder(folder):
     folder = replace_once(
         folder,
         '    if (!layer || CGRectIsEmpty(layer.bounds)) {',
-        '    if (isNotif && !isQuick) {\n'
-        '        const BOOL buriedDark = ((view.window ? view.window.traitCollection : view.traitCollection).userInterfaceStyle == UIUserInterfaceStyleDark);\n'
-        '        CGFloat buriedCutY = 0.0;\n'
-        '        NSInteger buriedDepth = 0;\n'
-        '        if (I27LDNotifQueryStackBuried(view, material, &buriedCutY, &buriedDepth)) {\n'
-        '            GFCancelRetry(lifecycle);\n'
-        '            GFRestore(binding);\n'
-        '            GFRestore(lifecycle.previousBinding);\n'
-        '            lifecycle.previousBinding = nil;\n'
-        '            ++lifecycle.previousGeneration;\n'
-        '            CGFloat buriedRad = layer ? layer.cornerRadius : material.layer.cornerRadius;\n'
-        '            if (buriedRad <= 0.5) buriedRad = MIN(23.5, MIN(material.bounds.size.width, material.bounds.size.height) * 0.28);\n'
-        '            I27LDNotifSyncBuriedTail(view, material, buriedRad, buriedDark, buriedCutY, buriedDepth, YES);\n'
-        '            return;\n'
-        '        }\n'
-        '        I27LDNotifSyncBuriedTail(view, material, 0, buriedDark, 0, 0, NO);\n'
-        '    }\n'
+        '    const BOOL notifSubdued = (isNotif && !isQuick) ? I27LDNotifIsSubdued(view) : NO;\n'
+        '    if (isNotif && !isQuick) I27LDNotifReconcileDimming(view, YES);\n'
         '    if (!layer || CGRectIsEmpty(layer.bounds)) {',
     )
 
@@ -1975,7 +2000,9 @@ def _add_notification_glass_to_folder(folder):
         '            if (curFilters.count == 1 && curFilters.firstObject == binding.cachedFilter) {\n'
         '                return;\n'
         '            }',
-        '            if (curFilters.count == 1 && curFilters.firstObject == binding.cachedFilter) {\n'
+        '            const BOOL boundSubdued = (((binding.packed >> 55) & 1ULL) != 0ULL);\n'
+        '            if (curFilters.count == 1 && curFilters.firstObject == binding.cachedFilter &&\n'
+        '                boundSubdued == notifSubdued) {\n'
         '                if (isQuick) I27LDNotifSyncQuickOverlays(material, layer, YES);\n'
         '                else if (!isNotif) I27LDSyncLargeFolderTint(view, YES);\n'
         '                return;\n'
@@ -2040,9 +2067,21 @@ def _add_notification_glass_to_folder(folder):
 
     folder = replace_once(
         folder,
+        '            GFSetIfChanged(layer,@"groupName",binding.groupName);\n'
+        '            GFSetIfChanged(layer,@"groupNamespace",@"com.ning.glassfolder.glass");',
+        '            GFSetIfChanged(layer,@"groupName",binding.groupName);\n'
+        '            GFSetIfChanged(layer,@"groupNamespace",@"com.ning.glassfolder.glass");\n'
+        '            if (binding.slot >= 320U && binding.slot < 480U) {\n'
+        '                GFSetIfChanged(layer,@"disablesOccludedBackdropBlurs",@YES);\n'
+        '            }',
+    )
+
+    folder = replace_once(
+        folder,
         '    uint64_t packed=GFFolderPackGeometryState(width,height,radius,view.window.screen.scale,dark,false);',
         '    const bool isCapsule = isNotif && (I27LDNotifIsCapsuleControl(view) || radius >= MIN(width, height) * 0.5 - 0.5);\n'
-        '    uint64_t packed=GFFolderPackGeometryState(width,height,radius,view.window.screen.scale,dark,isCapsule);',
+        '    uint64_t packed=GFFolderPackGeometryState(width,height,radius,view.window.screen.scale,dark,isCapsule);\n'
+        '    if (notifSubdued && packed != 0ULL) packed |= (1ULL << 55);',
     )
 
     folder = replace_once(
@@ -2051,17 +2090,8 @@ def _add_notification_glass_to_folder(folder):
         'static GFHooks GFSmall, GFLarge, GFAppLibrary, GFMaterialHooks;\n'
         'static GFHooks GFNotifPlatter, GFNotifSummary, GFNotifAction, GFNotifToggle, GFNotifClearAll, GFNotifQuickAction;\n'
         'static IMP I27LDOrigNotifHostingLayout, I27LDOrigNotifQuickSetSelected, I27LDOrigNotifListLayout;\n'
-        '\n'
-        '@interface I27LDStackTailState : NSObject\n'
-        '@property(nonatomic, weak) UIView *hiddenMaterial;\n'
-        '@property(nonatomic, strong) UIView *clipView;\n'
-        '@property(nonatomic, strong) UIVisualEffectView *blurView;\n'
-        '@property(nonatomic, strong) UIView *tintView;\n'
-        '@property(nonatomic) BOOL lastDark;\n'
-        '@property(nonatomic) BOOL hasEffect;\n'
-        '@end\n'
-        '@implementation I27LDStackTailState\n'
-        '@end\n'
+        'static IMP I27LDOrigCellDimTransform, I27LDOrigDimmableTransform, I27LDOrigShortLookTransform, I27LDOrigCellPrepareReuse;\n'
+        'static IMP I27LDOrigDimBgSetAlpha, I27LDOrigDimBgSetHidden, I27LDOrigDimOverlaySetAlpha, I27LDOrigDimOverlaySetHidden;\n'
         '\n'
         'static void I27LDSyncLargeFolderTint(UIView *view, BOOL hide) {\n'
         '    if (!view || !GFLarge.cls || ![view isKindOfClass:GFLarge.cls]) return;\n'
@@ -2331,147 +2361,84 @@ def _add_notification_glass_to_folder(folder):
         '    }\n'
         '    return nil;\n'
         '}\n'
-        'static BOOL I27LDNotifQueryStackBuried(UIView *platter, UIView *material, CGFloat *outCutY, NSInteger *outDepth) {\n'
-        '    if (outCutY) *outCutY = 0.0;\n'
-        '    if (outDepth) *outDepth = 0;\n'
-        '    if (!platter || !platter.window || !material || !material.superview) return NO;\n'
-        '    if (I27LDIsNotifActionControl(platter) || I27LDIsQuickActionView(platter)) return NO;\n'
-        '    UIView *buriedList = nil;\n'
-        '    UIView *buriedChild = nil;\n'
-        '    CGFloat minScale = 1.0;\n'
-        '    UIView *child = platter;\n'
-        '    for (unsigned depth = 0; depth < 10 && child.superview != nil; ++depth) {\n'
-        '        UIView *parent = child.superview;\n'
-        '        if (I27LDNotifIsClass(parent, "NCNotificationListView")) {\n'
-        '            if (I27LDNotifReadBool(parent, "isGrouped")) {\n'
-        '                CGAffineTransform t = child.transform;\n'
-        '                CGFloat sx = hypot(t.a, t.b);\n'
-        '                CGFloat sy = hypot(t.c, t.d);\n'
-        '                CGFloat s = MIN(sx, sy);\n'
-        '                if (s < 0.992 || I27LDNotifReadBool(child, "isHiddenBelowStack")) {\n'
-        '                    buriedList = parent;\n'
-        '                    buriedChild = child;\n'
-        '                    if (s < minScale) minScale = s;\n'
-        '                }\n'
-        '            }\n'
-        '        }\n'
-        '        child = parent;\n'
+        'static BOOL I27LDNotifIsPureDimView(UIView *view) {\n'
+        '    if (!view) return NO;\n'
+        '    const char *name = class_getName([view class]);\n'
+        '    if (!name) return NO;\n'
+        '    if (strcmp(name, "NCNotificationListStackBackgroundDimmingView") != 0 &&\n'
+        '        strcmp(name, "NCNotificationListStackDimmingOverlayView") != 0) {\n'
+        '        return NO;\n'
         '    }\n'
-        '    if (!buriedList || !buriedChild) return NO;\n'
-        '    NSInteger stackDepth = (minScale < 0.90) ? 2 : 1;\n'
-        '    if (I27LDNotifReadBool(buriedChild, "isHiddenBelowStack") || buriedChild.alpha < 0.05) {\n'
-        '        stackDepth = 3;\n'
-        '    }\n'
-        '    CGRect myFrame = buriedChild.frame;\n'
-        '    CGFloat myW = CGRectGetWidth(myFrame);\n'
-        '    CGFloat myH = CGRectGetHeight(myFrame);\n'
-        '    CGFloat bestFrontMaxY = -1e9;\n'
-        '    BOOL foundCovering = NO;\n'
-        '    for (UIView *sib in buriedList.subviews) {\n'
-        '        if (sib == buriedChild || sib.hidden || sib.alpha < 0.05) continue;\n'
-        '        CGRect sf = sib.frame;\n'
-        '        if (CGRectGetWidth(sf) < 40.0 || CGRectGetHeight(sf) < 20.0) continue;\n'
-        '        if (CGRectGetWidth(sf) + 1.0 < myW) continue;\n'
-        '        CGFloat overlapX = MIN(CGRectGetMaxX(sf), CGRectGetMaxX(myFrame)) - MAX(CGRectGetMinX(sf), CGRectGetMinX(myFrame));\n'
-        '        if (overlapX < myW * 0.5) continue;\n'
-        '        if (CGRectGetMinY(sf) <= CGRectGetMinY(myFrame) + 4.0 &&\n'
-        '            CGRectGetMaxY(sf) > CGRectGetMinY(myFrame) + 4.0) {\n'
-        '            if (!foundCovering || CGRectGetMaxY(sf) > bestFrontMaxY) {\n'
-        '                bestFrontMaxY = CGRectGetMaxY(sf);\n'
-        '                foundCovering = YES;\n'
-        '            }\n'
-        '        }\n'
-        '    }\n'
-        '    CGFloat matH = material.bounds.size.height;\n'
-        '    CGFloat cutY = matH * 0.52;\n'
-        '    if (stackDepth >= 3) {\n'
-        '        cutY = matH + 4.0;\n'
-        '    } else if (foundCovering && myH > 1.0) {\n'
-        '        CGPoint frontBottom = [buriedList convertPoint:CGPointMake(CGRectGetMidX(myFrame), bestFrontMaxY)\n'
-        '                                                toView:material.superview];\n'
-        '        cutY = (frontBottom.y - material.frame.origin.y) - 3.0;\n'
-        '    }\n'
-        '    if (cutY < 0.0) cutY = 0.0;\n'
-        '    if (cutY > matH) cutY = matH;\n'
-        '    if (outCutY) *outCutY = cutY;\n'
-        '    if (outDepth) *outDepth = stackDepth;\n'
+        '    if (I27LDNotifHasForegroundGraphic(view)) return NO;\n'
         '    return YES;\n'
         '}\n'
-        'static void I27LDNotifSyncBuriedTail(UIView *platter, UIView *material, CGFloat radius, BOOL dark, CGFloat cutY, NSInteger stackDepth, BOOL buried) {\n'
+        'static void I27LDNotifSuppressDimNode(UIView *dimView, BOOL suppress) {\n'
+        '    if (!dimView || !I27LDNotifIsPureDimView(dimView)) return;\n'
+        '    BOOL currentlySuppressed = [objc_getAssociatedObject(dimView, &I27LDDimSuppressedKey) boolValue];\n'
+        '    if (suppress) {\n'
+        '        if (!currentlySuppressed) {\n'
+        '            objc_setAssociatedObject(dimView, &I27LDDimOrigAlphaKey, @(dimView.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '            objc_setAssociatedObject(dimView, &I27LDDimOrigHiddenKey, @(dimView.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '            objc_setAssociatedObject(dimView, &I27LDDimSuppressedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '        }\n'
+        '        gI27LDOwnDimWrite = YES;\n'
+        '        @try {\n'
+        '            if (dimView.alpha > 0.001) dimView.alpha = 0.0;\n'
+        '            if (!dimView.hidden) dimView.hidden = YES;\n'
+        '        } @finally { gI27LDOwnDimWrite = NO; }\n'
+        '    } else if (currentlySuppressed) {\n'
+        '        NSNumber *origAlpha = objc_getAssociatedObject(dimView, &I27LDDimOrigAlphaKey);\n'
+        '        NSNumber *origHidden = objc_getAssociatedObject(dimView, &I27LDDimOrigHiddenKey);\n'
+        '        objc_setAssociatedObject(dimView, &I27LDDimSuppressedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '        objc_setAssociatedObject(dimView, &I27LDDimOrigAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '        objc_setAssociatedObject(dimView, &I27LDDimOrigHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '        gI27LDOwnDimWrite = YES;\n'
+        '        @try {\n'
+        '            if (origAlpha) dimView.alpha = [origAlpha doubleValue];\n'
+        '            if (origHidden) dimView.hidden = [origHidden boolValue];\n'
+        '        } @finally { gI27LDOwnDimWrite = NO; }\n'
+        '    }\n'
+        '}\n'
+        'static void I27LDNotifReconcileDimming(UIView *platter, BOOL suppress) {\n'
         '    if (!platter) return;\n'
-        '    I27LDStackTailState *st = objc_getAssociatedObject(platter, &I27LDStackTailKey);\n'
-        '    if (!buried) {\n'
-        '        if (!st) return;\n'
-        '        [CATransaction begin]; [CATransaction setDisableActions:YES];\n'
-        '        UIView *m = st.hiddenMaterial ?: material;\n'
-        '        if (m && m.layer.opacity < 0.99f) m.layer.opacity = 1.0f;\n'
-        '        if (st.clipView.superview) [st.clipView removeFromSuperview];\n'
-        '        [CATransaction commit];\n'
-        '        objc_setAssociatedObject(platter, &I27LDStackTailKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
-        '        return;\n'
+        '    if (I27LDIsNotifActionControl(platter) || I27LDIsQuickActionView(platter)) return;\n'
+        '    UIView *node = platter;\n'
+        '    for (unsigned depth = 0; depth < 6 && node != nil; ++depth) {\n'
+        '        if (I27LDNotifIsClass(node, "NCNotificationListView")) break;\n'
+        '        UIView *ov = I27LDNotifReadIvarView(node, "_stackDimmingOverlayView");\n'
+        '        if (ov) I27LDNotifSuppressDimNode(ov, suppress);\n'
+        '        UIView *bg = I27LDNotifReadView(node, "backgroundDimmingView");\n'
+        '        if (!bg) bg = I27LDNotifReadIvarView(node, "_backgroundDimmingView");\n'
+        '        if (bg) I27LDNotifSuppressDimNode(bg, suppress);\n'
+        '        for (UIView *sub in node.subviews) {\n'
+        '            if (I27LDNotifIsPureDimView(sub)) I27LDNotifSuppressDimNode(sub, suppress);\n'
+        '        }\n'
+        '        if (I27LDNotifIsClass(node, "NCNotificationListCell")) break;\n'
+        '        node = node.superview;\n'
         '    }\n'
-        '    if (!material || !material.superview) return;\n'
-        '    if (!st) {\n'
-        '        st = [I27LDStackTailState new];\n'
-        '        UIView *clip = [UIView new];\n'
-        '        clip.userInteractionEnabled = NO;\n'
-        '        clip.clipsToBounds = YES;\n'
-        '        clip.backgroundColor = UIColor.clearColor;\n'
-        '        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:nil];\n'
-        '        blur.userInteractionEnabled = NO;\n'
-        '        blur.clipsToBounds = YES;\n'
-        '        blur.layer.cornerCurve = kCACornerCurveContinuous;\n'
-        '        blur.layer.borderWidth = 0.75;\n'
-        '        UIView *tint = [UIView new];\n'
-        '        tint.userInteractionEnabled = NO;\n'
-        '        [blur.contentView addSubview:tint];\n'
-        '        [clip addSubview:blur];\n'
-        '        st.clipView = clip;\n'
-        '        st.blurView = blur;\n'
-        '        st.tintView = tint;\n'
-        '        objc_setAssociatedObject(platter, &I27LDStackTailKey, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '}\n'
+        'static BOOL I27LDNotifIsSubdued(UIView *view) {\n'
+        '    if (!view || !view.window) return NO;\n'
+        '    if (I27LDIsNotifActionControl(view) || I27LDIsQuickActionView(view)) return NO;\n'
+        '    UIView *node = view;\n'
+        '    for (unsigned depth = 0; depth < 10 && node != nil; ++depth) {\n'
+        '        NSNumber *recordedScale = objc_getAssociatedObject(node, &I27LDStackScaleKey);\n'
+        '        if (recordedScale && [recordedScale doubleValue] < 0.992) return YES;\n'
+        '        if (I27LDNotifReadBool(node, "isHiddenBelowStack")) return YES;\n'
+        '        CGAffineTransform t = node.transform;\n'
+        '        CGFloat sx = hypot(t.a, t.b);\n'
+        '        CGFloat sy = hypot(t.c, t.d);\n'
+        '        if (MIN(sx, sy) < 0.992) return YES;\n'
+        '        UIView *parent = node.superview;\n'
+        '        if (!parent) break;\n'
+        '        if (I27LDNotifIsClass(parent, "NCNotificationListView")) {\n'
+        '            if (I27LDNotifReadBool(parent, "isGrouped")) {\n'
+        '                if (I27LDNotifReadBool(node, "isHiddenBelowStack") || node.alpha < 0.05) return YES;\n'
+        '            }\n'
+        '        }\n'
+        '        node = parent;\n'
         '    }\n'
-        '    [CATransaction begin]; [CATransaction setDisableActions:YES];\n'
-        '    if (st.hiddenMaterial && st.hiddenMaterial != material && st.hiddenMaterial.layer.opacity < 0.99f) {\n'
-        '        st.hiddenMaterial.layer.opacity = 1.0f;\n'
-        '    }\n'
-        '    st.hiddenMaterial = material;\n'
-        '    if (material.layer.opacity > 0.01f) material.layer.opacity = 0.0f;\n'
-        '    UIView *clip = st.clipView;\n'
-        '    if (clip.superview != material.superview) {\n'
-        '        [material.superview insertSubview:clip belowSubview:material];\n'
-        '    }\n'
-        '    CGRect mf = material.frame;\n'
-        '    CGFloat exposedH = mf.size.height - cutY;\n'
-        '    if (exposedH < 3.0 || mf.size.width < 10.0) {\n'
-        '        if (!clip.hidden) clip.hidden = YES;\n'
-        '        [CATransaction commit];\n'
-        '        return;\n'
-        '    }\n'
-        '    if (clip.hidden) clip.hidden = NO;\n'
-        '    CGRect clipRect = CGRectMake(mf.origin.x, mf.origin.y + cutY, mf.size.width, exposedH);\n'
-        '    if (!CGRectEqualToRect(clip.frame, clipRect)) clip.frame = clipRect;\n'
-        '    CGRect blurRect = CGRectMake(0.0, -cutY, mf.size.width, mf.size.height);\n'
-        '    UIVisualEffectView *blur = st.blurView;\n'
-        '    if (!CGRectEqualToRect(blur.frame, blurRect)) blur.frame = blurRect;\n'
-        '    if (fabs(blur.layer.cornerRadius - radius) > 0.1) blur.layer.cornerRadius = radius;\n'
-        '    if (!st.hasEffect || st.lastDark != dark) {\n'
-        '        UIBlurEffectStyle style = dark\n'
-        '            ? UIBlurEffectStyleSystemUltraThinMaterialDark\n'
-        '            : UIBlurEffectStyleSystemUltraThinMaterialLight;\n'
-        '        blur.effect = [UIBlurEffect effectWithStyle:style];\n'
-        '        st.lastDark = dark;\n'
-        '        st.hasEffect = YES;\n'
-        '    }\n'
-        '    if (!CGRectEqualToRect(st.tintView.frame, blur.bounds)) st.tintView.frame = blur.bounds;\n'
-        '    const BOOL deeper = (stackDepth >= 2);\n'
-        '    st.tintView.backgroundColor = dark\n'
-        '        ? [UIColor colorWithRed:0.12 green:0.14 blue:0.18 alpha:(deeper ? 0.22 : 0.14)]\n'
-        '        : [UIColor colorWithRed:0.96 green:0.97 blue:0.99 alpha:(deeper ? 0.14 : 0.08)];\n'
-        '    blur.layer.borderColor = (dark\n'
-        '        ? [UIColor colorWithWhite:1.0 alpha:(deeper ? 0.22 : 0.28)]\n'
-        '        : [UIColor colorWithWhite:1.0 alpha:(deeper ? 0.36 : 0.48)]).CGColor;\n'
-        '    [CATransaction commit];\n'
+        '    return NO;\n'
         '}\n'
         'static void I27LDNotifScanHosting(UIView *root, unsigned depth) {\n'
         '    if (!root || depth > 3) return;\n'
@@ -2534,6 +2501,68 @@ def _add_notification_glass_to_folder(folder):
         'static void I27LDNotifListLayout(UIView *s, SEL c) {\n'
         '    ((void(*)(id,SEL))I27LDOrigNotifListLayout)(s, c);\n'
         '    if (s && NSThread.isMainThread && I27LDNotifEnabled()) I27LDNotifScanList(s, 0);\n'
+        '}\n'
+        'static void I27LDNotifRecordStackTransform(UIView *s, CGAffineTransform t) {\n'
+        '    if (!s || !NSThread.isMainThread) return;\n'
+        '    CGFloat sx = hypot(t.a, t.b);\n'
+        '    CGFloat sy = hypot(t.c, t.d);\n'
+        '    CGFloat scale = MIN(sx, sy);\n'
+        '    objc_setAssociatedObject(s, &I27LDStackScaleKey, (scale < 0.992) ? @(scale) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '    if (I27LDNotifEnabled()) I27LDNotifScanList(s, 0);\n'
+        '}\n'
+        'static void I27LDNotifCellDimTransform(UIView *s, SEL c, CGAffineTransform t) {\n'
+        '    ((void(*)(id,SEL,CGAffineTransform))I27LDOrigCellDimTransform)(s, c, t);\n'
+        '    I27LDNotifRecordStackTransform(s, t);\n'
+        '}\n'
+        'static void I27LDNotifDimmableTransform(UIView *s, SEL c, CGAffineTransform t) {\n'
+        '    ((void(*)(id,SEL,CGAffineTransform))I27LDOrigDimmableTransform)(s, c, t);\n'
+        '    I27LDNotifRecordStackTransform(s, t);\n'
+        '}\n'
+        'static void I27LDNotifShortLookTransform(UIView *s, SEL c, CGAffineTransform t) {\n'
+        '    ((void(*)(id,SEL,CGAffineTransform))I27LDOrigShortLookTransform)(s, c, t);\n'
+        '    I27LDNotifRecordStackTransform(s, t);\n'
+        '}\n'
+        'static void I27LDNotifResetReuseSubtree(UIView *root, unsigned depth) {\n'
+        '    if (!root || depth > 8) return;\n'
+        '    objc_setAssociatedObject(root, &I27LDStackScaleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '    if (I27LDNotifIsPureDimView(root)) I27LDNotifSuppressDimNode(root, NO);\n'
+        '    for (UIView *child in root.subviews) I27LDNotifResetReuseSubtree(child, depth + 1);\n'
+        '}\n'
+        'static void I27LDNotifCellPrepareReuse(UIView *s, SEL c) {\n'
+        '    if (s && NSThread.isMainThread) I27LDNotifResetReuseSubtree(s, 0);\n'
+        '    ((void(*)(id,SEL))I27LDOrigCellPrepareReuse)(s, c);\n'
+        '}\n'
+        'static void I27LDDimBgSetAlpha(UIView *s, SEL c, CGFloat alpha) {\n'
+        '    if (!gI27LDOwnDimWrite && s && [objc_getAssociatedObject(s, &I27LDDimSuppressedKey) boolValue]) {\n'
+        '        objc_setAssociatedObject(s, &I27LDDimOrigAlphaKey, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '        ((void(*)(id,SEL,CGFloat))I27LDOrigDimBgSetAlpha)(s, c, 0.0);\n'
+        '        return;\n'
+        '    }\n'
+        '    ((void(*)(id,SEL,CGFloat))I27LDOrigDimBgSetAlpha)(s, c, alpha);\n'
+        '}\n'
+        'static void I27LDDimBgSetHidden(UIView *s, SEL c, BOOL hidden) {\n'
+        '    if (!gI27LDOwnDimWrite && s && [objc_getAssociatedObject(s, &I27LDDimSuppressedKey) boolValue]) {\n'
+        '        objc_setAssociatedObject(s, &I27LDDimOrigHiddenKey, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '        ((void(*)(id,SEL,BOOL))I27LDOrigDimBgSetHidden)(s, c, YES);\n'
+        '        return;\n'
+        '    }\n'
+        '    ((void(*)(id,SEL,BOOL))I27LDOrigDimBgSetHidden)(s, c, hidden);\n'
+        '}\n'
+        'static void I27LDDimOverlaySetAlpha(UIView *s, SEL c, CGFloat alpha) {\n'
+        '    if (!gI27LDOwnDimWrite && s && [objc_getAssociatedObject(s, &I27LDDimSuppressedKey) boolValue]) {\n'
+        '        objc_setAssociatedObject(s, &I27LDDimOrigAlphaKey, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '        ((void(*)(id,SEL,CGFloat))I27LDOrigDimOverlaySetAlpha)(s, c, 0.0);\n'
+        '        return;\n'
+        '    }\n'
+        '    ((void(*)(id,SEL,CGFloat))I27LDOrigDimOverlaySetAlpha)(s, c, alpha);\n'
+        '}\n'
+        'static void I27LDDimOverlaySetHidden(UIView *s, SEL c, BOOL hidden) {\n'
+        '    if (!gI27LDOwnDimWrite && s && [objc_getAssociatedObject(s, &I27LDDimSuppressedKey) boolValue]) {\n'
+        '        objc_setAssociatedObject(s, &I27LDDimOrigHiddenKey, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        '        ((void(*)(id,SEL,BOOL))I27LDOrigDimOverlaySetHidden)(s, c, YES);\n'
+        '        return;\n'
+        '    }\n'
+        '    ((void(*)(id,SEL,BOOL))I27LDOrigDimOverlaySetHidden)(s, c, hidden);\n'
         '}',
     )
 
@@ -2549,7 +2578,18 @@ def _add_notification_glass_to_folder(folder):
         '    GFInstall(&GFNotifQuickAction,@"CSQuickActionsButton",(IMP)I27LDNotifQuickLayout,(IMP)I27LDNotifQuickWindow,(IMP)I27LDNotifQuickTraits);\n'
         '    GFInstallOptionalMethod(GFNotifQuickAction.cls,@"setSelected:",3,(IMP)I27LDNotifQuickSetSelected,&I27LDOrigNotifQuickSetSelected);\n'
         '    GFInstallOptionalVoid(NSClassFromString(@"NCNotificationListSupplementaryHostingView"),@"layoutSubviews",(IMP)I27LDNotifHostingLayout,&I27LDOrigNotifHostingLayout);\n'
-        '    GFInstallOptionalVoid(NSClassFromString(@"NCNotificationListView"),@"layoutSubviews",(IMP)I27LDNotifListLayout,&I27LDOrigNotifListLayout);\n}',
+        '    GFInstallOptionalVoid(NSClassFromString(@"NCNotificationListView"),@"layoutSubviews",(IMP)I27LDNotifListLayout,&I27LDOrigNotifListLayout);\n'
+        '    Class cellCls = NSClassFromString(@"NCNotificationListCell");\n'
+        '    GFInstallOptionalMethod(cellCls,@"configureStackDimmingForTransform:",3,(IMP)I27LDNotifCellDimTransform,&I27LDOrigCellDimTransform);\n'
+        '    GFInstallOptionalVoid(cellCls,@"prepareForReuse",(IMP)I27LDNotifCellPrepareReuse,&I27LDOrigCellPrepareReuse);\n'
+        '    GFInstallOptionalMethod(NSClassFromString(@"NCDimmableView"),@"configureStackDimmingForTransform:",3,(IMP)I27LDNotifDimmableTransform,&I27LDOrigDimmableTransform);\n'
+        '    GFInstallOptionalMethod(NSClassFromString(@"NCNotificationShortLookView"),@"configureStackDimmingForTransform:",3,(IMP)I27LDNotifShortLookTransform,&I27LDOrigShortLookTransform);\n'
+        '    Class dimBgCls = NSClassFromString(@"NCNotificationListStackBackgroundDimmingView");\n'
+        '    GFInstallOptionalMethod(dimBgCls,@"setAlpha:",3,(IMP)I27LDDimBgSetAlpha,&I27LDOrigDimBgSetAlpha);\n'
+        '    GFInstallOptionalMethod(dimBgCls,@"setHidden:",3,(IMP)I27LDDimBgSetHidden,&I27LDOrigDimBgSetHidden);\n'
+        '    Class dimOvCls = NSClassFromString(@"NCNotificationListStackDimmingOverlayView");\n'
+        '    GFInstallOptionalMethod(dimOvCls,@"setAlpha:",3,(IMP)I27LDDimOverlaySetAlpha,&I27LDOrigDimOverlaySetAlpha);\n'
+        '    GFInstallOptionalMethod(dimOvCls,@"setHidden:",3,(IMP)I27LDDimOverlaySetHidden,&I27LDOrigDimOverlaySetHidden);\n}',
     )
 
     folder = replace_once(
